@@ -70,6 +70,8 @@ const EXPECTED_PATHS = [
   "dist/contracts/selection-manifest.d.ts",
   "dist/contracts/corpus-snapshot.js",
   "dist/contracts/corpus-snapshot.d.ts",
+  "dist/contracts/device-profile.js",
+  "dist/contracts/device-profile.d.ts",
   "dist/contracts/report.js",
   "dist/contracts/report.d.ts",
   "dist/publication/index.js",

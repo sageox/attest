@@ -90,6 +90,8 @@ interface FakeDaemon {
   artifacts?: unknown;
   holdArtifacts?: (release: () => void) => boolean;
   onPrepare?: () => void;
+  /** Sees each boot descriptor the guest daemon would read. */
+  onDescriptor?: (descriptor: z.infer<typeof descriptorSchema>) => void;
   invoke?: { status: number; body: unknown };
   /** A returned reply wins over `invoke`. */
   onInvoke?: (payload: unknown) => { status: number; body: unknown } | undefined;
@@ -171,6 +173,7 @@ const descriptorSchema = z
     env: z.record(z.string(), z.string()),
     secretNames: z.array(z.string()),
     baseUrl: z.string().optional(),
+    persona: z.string().optional(),
     browser: z.strictObject({ mode: z.literal("real") }).optional(),
     perInvocationTimeoutMs: z.number().optional(),
     diagnosticsEnabled: z.boolean().optional(),
@@ -220,6 +223,7 @@ function fakeLauncher(daemon: FakeDaemon): ShuruLauncher {
         if (!staged.success) {
           return send(500, { error: `malformed boot descriptor: ${staged.error.message}` });
         }
+        daemon.onDescriptor?.(staged.data);
         if (req.headers[SESSION_TOKEN_HEADER] !== staged.data.requestToken) {
           daemon.unauthenticated?.push(path ?? "");
           return send(401, { error: "missing or wrong session token" });
@@ -402,6 +406,19 @@ describe("the provisioned session carries the image's base REVISION", () => {
     );
     expect(session.baseRelease).toBeNull();
     await session.teardown();
+  });
+});
+
+describe("the boot descriptor, as WIRED into provisioning", () => {
+  it("namesThePersonaSoTheGuestCanPickItsDeviceProfile", async () => {
+    const seen: (string | undefined)[] = [];
+    const session = await provider({
+      helloFor: (sid) => freshHello(sid),
+      onDescriptor: (d) => seen.push(d.persona),
+    }).provision(spec("gate-persona", { persona: "riley" }));
+    await session.teardown();
+    expect(seen.length).toBeGreaterThan(0);
+    expect(new Set(seen)).toEqual(new Set(["riley"]));
   });
 });
 
