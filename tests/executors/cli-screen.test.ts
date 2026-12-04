@@ -16,6 +16,7 @@ import {
   terminalScreenOf,
 } from "../../src/executors/cli.js";
 import { prepareScreen } from "../../src/executors/screen.js";
+import { listArtifacts } from "../../src/runtime/daemon.js";
 import { emptyProgramObservation } from "../../src/runtime/program-observation.js";
 import { createBrowserResource, createSubprocessResource } from "../../src/runtime/resources.js";
 import { grayPng } from "../publication/png-encode.js";
@@ -58,7 +59,7 @@ async function build(withBrowser = true, sessionSecret = SECRET) {
     { subprocess: subprocess.resource, ...(browser ? { browser } : {}) },
     { API_TOKEN: sessionSecret },
   );
-  return { exec: await createCliExecutor({} as never, resources), rendered };
+  return { exec: await createCliExecutor({} as never, resources), rendered, dir };
 }
 
 function raw(overrides: Partial<CliRunRaw>): CliRunRaw {
@@ -107,7 +108,7 @@ describe("terminal screen naming", () => {
 
 describe("cli.run with screen", () => {
   it("draws the run, places it as a terminal page, and masks a session secret", async () => {
-    const { exec, rendered } = await build();
+    const { exec, rendered, dir } = await build();
     const outcome = await exec.execute(
       cliExecutor.actions.run({
         command: NODE,
@@ -118,7 +119,10 @@ describe("cli.run with screen", () => {
     );
     expect(outcome.status).toBe("completed");
     expect(outcome.evidence?.[0]).toMatchObject({ kind: "screenshot" });
-    expect(outcome.evidence?.[0]?.path).toMatch(/^cli-screen\/001-tui\.png$/);
+    expect(outcome.evidence?.[0]?.path).toBe("screen/cli-001-tui.png");
+    // The daemon pulls only what it lists; a capture it can't list never
+    // leaves the session (it once wrote cli-screen/, which nothing listed).
+    expect(listArtifacts(dir).map((artifact) => artifact.id)).toContain("screen/cli-001-tui.png");
     const page = subActionPageSchema.parse(outcome.subAction?.page);
     expect(page.surface).toBe("tui");
     expect(rendered).toHaveLength(1);

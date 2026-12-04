@@ -405,7 +405,7 @@ masking and placement match `cli` and `screen` exactly.
 
 | Export | Use it to |
 |---|---|
-| `createScreenCapturer(resources, prefix)` | Draw a `ScreenPayload` (a terminal's text, with an optional status chip) with the session's browser and get back evidence and a page to place it. Throws `MissingSessionResourceError` without a browser. |
+| `createScreenCapturer(resources, prefix)` | Draw a `ScreenPayload` (a terminal's text, with an optional status chip) with the session's browser and get back evidence and a page to place it. Captures land as `screen/<prefix>-001-tui.png`; `prefix` is a short slug such as `tui`. Throws `MissingSessionResourceError` without a browser. |
 | `ProgramStatusReader` | Feed it the raw bytes the program prints; it parses [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status) status and [OSC 7577](https://www.superlogical.com/rex/docs/build/program-resume) resume reports. |
 | `programObservation`, `maskProgramObservation` | Return the reader's state as `raw.program`, and store a masked copy in evidence. |
 | `matchesStatusWait`, `findProgramStatus` | Implement a `status: { state, kind?, id?, after? }` wait with the same meaning as `cli.waitFor`. |

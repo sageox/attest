@@ -255,7 +255,7 @@ export const createCliExecutor: InteractionExecutorFactory<CliConfig, CliAction>
   const capturer = () => {
     if (capture !== undefined) return capture;
     try {
-      capture = createScreenCapturer(resources, "cli-screen");
+      capture = createScreenCapturer(resources, "cli");
     } catch (error) {
       if (!(error instanceof MissingSessionResourceError)) throw error;
       capture = null;

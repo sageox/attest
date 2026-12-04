@@ -716,6 +716,7 @@ export interface ScreenRenderer {
 const RENDER_TIMEOUT_MS = 10_000;
 
 export const SCREEN_INVALID_CAPTURE = "attest.screen.invalid-capture";
+const CAPTURE_PREFIX = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
 export const SCREEN_RENDER_FAILED = "attest.screen.render-failed";
 
 /** What one capture produced, for the caller to turn into its own outcome. */
@@ -732,10 +733,19 @@ export interface ScreenCaptureOutcome {
  * Draws a screen with the session's browser and writes it to evidence. The
  * screen executor uses it, and so does the cli executor's `screen` option, so
  * a terminal drawn either way is masked and placed the same. `prefix` keeps
- * the two callers' evidence paths apart. Throws MissingSessionResourceError
- * when the session has no browser.
+ * callers' evidence names apart (`screen/<prefix>-001-tui.png`); omit it for
+ * the screen executor's own `screen/001-tui.png`. Throws
+ * MissingSessionResourceError when the session has no browser.
  */
-export function createScreenCapturer(resources: SessionResources, prefix = "screen") {
+export function createScreenCapturer(resources: SessionResources, prefix?: string) {
+  // Every capture lands directly in `screen/`: the daemon lists each artifact
+  // channel one level deep, so a file under another folder, or a subfolder,
+  // is written but never pulled out of the session.
+  if (prefix !== undefined && !CAPTURE_PREFIX.test(prefix))
+    throw new Error(
+      `screen capture prefix ${JSON.stringify(prefix)} must be 1-32 lowercase letters, digits or dashes`,
+    );
+  const namePrefix = prefix === undefined ? "" : `${prefix}-`;
   const browser = resources.require("browser") as BrowserSessionResource;
   // The same literal set and credential shapes the rest of the session's
   // evidence is masked with: every approved env value plus what the session
@@ -772,7 +782,7 @@ export function createScreenCapturer(resources: SessionResources, prefix = "scre
     }
     const ref: EvidenceRef = {
       kind: "screenshot",
-      path: `${prefix}/${String(++seq).padStart(3, "0")}-${screen.surface}.png`,
+      path: `screen/${namePrefix}${String(++seq).padStart(3, "0")}-${screen.surface}.png`,
       label: `capture: ${prepared.label}`,
     };
     // An email's body is masked in the tab, where it is drawn; the capture is
