@@ -1,0 +1,143 @@
+{
+  "version": 4,
+  "runId": "run_timeout",
+  "engine": {
+    "name": "@sageox/attest",
+    "version": "0.0.0-golden",
+    "corpusHash": "sha256:c2ba580dcb05462ffa14e9fae12d530c8b7ecbd094362f6898bf76a6de3f01d0",
+    "corpusRoot": "acceptance"
+  },
+  "createdAt": "2026-08-26T11:00:00.000Z",
+  "durationMs": 0,
+  "finalizeStatus": "failed",
+  "scenarios": [
+    {
+      "scenarioInstanceId": "features-timeout-the-nightly-report-never-answers-i0-5b1a8f5c",
+      "feature": "features/timeout.feature",
+      "report": {
+        "version": 2,
+        "scenario": "The nightly report never answers",
+        "rule": null,
+        "outcome": "failed",
+        "sessionStatus": "completed",
+        "startedAt": "2026-08-26T11:00:00.000Z",
+        "durationMs": 0,
+        "sessions": [
+          {
+            "persona": "tina",
+            "sessionId": "sid_timeout_1",
+            "baseRelease": null
+          }
+        ],
+        "steps": [
+          {
+            "stepText": "Tina requests the nightly report",
+            "phase": "when",
+            "persona": "tina",
+            "source": {
+              "l2File": "business-actions/request-nightly-report.md",
+              "kind": "action"
+            },
+            "status": "failed",
+            "startedAt": "2026-08-26T11:00:00.000Z",
+            "durationMs": 0,
+            "operations": [
+              {
+                "call": {
+                  "surface": "ops",
+                  "module": "reports",
+                  "verb": "fetch"
+                },
+                "status": "failed",
+                "durationMs": 0,
+                "diagnostics": [
+                  {
+                    "severity": "error",
+                    "code": "attest.runtime.invocation-timeout",
+                    "message": "invocation of ops/reports/fetch exceeded its 20ms timeout",
+                    "detail": {
+                      "offender": "ops/reports/fetch"
+                    }
+                  },
+                  {
+                    "severity": "error",
+                    "code": "attest.runner.step-failed",
+                    "message": "verb did not complete (status=timeout): invocation of ops/reports/fetch exceeded its 20ms timeout"
+                  }
+                ],
+                "evidence": [],
+                "envelope": {
+                  "version": 1,
+                  "status": "timeout",
+                  "data": null,
+                  "diagnostics": [
+                    {
+                      "severity": "error",
+                      "code": "attest.runtime.invocation-timeout",
+                      "message": "invocation of ops/reports/fetch exceeded its 20ms timeout",
+                      "detail": {
+                        "offender": "ops/reports/fetch"
+                      }
+                    }
+                  ],
+                  "evidence": [],
+                  "llm": [],
+                  "subActions": [],
+                  "verbTitle": "Fetch the nightly report",
+                  "timing": {
+                    "startedAt": "2026-08-26T11:00:00.000Z",
+                    "durationMs": 0
+                  }
+                },
+                "checks": [
+                  {
+                    "check": "verb completed",
+                    "expr": null,
+                    "outcome": "failed",
+                    "actual": "timeout"
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pulledEvidence": [],
+        "diagnostics": [
+          {
+            "severity": "error",
+            "code": "attest.runner.scenario-failed",
+            "message": "verb did not complete (status=timeout): invocation of ops/reports/fetch exceeded its 20ms timeout"
+          }
+        ],
+        "llm": {
+          "promptTokens": 0,
+          "completionTokens": 0,
+          "reasoningTokens": 0,
+          "cachedInputTokens": 0,
+          "inferenceTimeMs": 0,
+          "costUsd": 0,
+          "verbCallCount": 0,
+          "meteredCallCount": 0,
+          "llmCallCount": 0
+        }
+      }
+    }
+  ],
+  "network": {
+    "allowHosts": [],
+    "enforced": false,
+    "unrestricted": false
+  },
+  "diagnostics": [],
+  "llmTotals": {
+    "promptTokens": 0,
+    "completionTokens": 0,
+    "reasoningTokens": 0,
+    "cachedInputTokens": 0,
+    "inferenceTimeMs": 0,
+    "costUsd": 0,
+    "verbCallCount": 0,
+    "meteredCallCount": 0,
+    "llmCallCount": 0
+  }
+}

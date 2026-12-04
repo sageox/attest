@@ -1,0 +1,17 @@
+
+# Node / build artifacts
+node_modules/
+dist/
+coverage/
+*.tgz
+
+# Maintainer tooling state (issue tracker database and locks)
+.dolt/
+*.db
+.beads-credential-key
+.beads/proxieddb/
+.beads.gate.lock
+.beads/.auto-import-issues.jsonl
+
+# Tier-1 VM lifecycle scratch (mount sources must live under CWD; see scripts/attest-base/README.md)
+.attest-tier1/

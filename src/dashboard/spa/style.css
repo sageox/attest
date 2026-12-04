@@ -1,0 +1,447 @@
+/*
+ * Attest live dashboard — light theme matching the run report.
+ *
+ * Most of the visual weight (scenario body — gherkin list, verb rows,
+ * artifact bundles, badges) comes from the SHARED stylesheet at
+ * `scenario-view.ts:SCENARIO_INLINE_CSS`, served by the dashboard server
+ * at `/dashboard/scenario.css`. This file holds only the dashboard-
+ * specific chrome (app header, refresh dot, sessions table, screencast
+ * pane, live-state indicator). Keeping the two stylesheets separate
+ * avoids duplicating ~150 lines of design tokens between the report and
+ * the dashboard.
+ *
+ * Color tokens here intentionally re-declare the same `--fg`, `--bg`,
+ * `--rule` etc. as the shared CSS so dashboard-only chrome doesn't
+ * depend on the shared stylesheet load order.
+ */
+
+:root {
+  --fg: #1d1d1f;
+  --fg-muted: #6e6e73;
+  --bg: #fbfbfd;
+  --bg-elev: #f5f5f7;
+  --rule: #d2d2d7;
+  --accent: #0066cc;
+  --pass: #2d6a4f;
+  --fail: #b91c1c;
+  --warn: #b45309;
+
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono",
+    monospace;
+  --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto,
+    sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  /* Override scenario.css's `body { max-width: 1100px }` so the
+     dashboard's full-bleed sticky app-header can span the viewport.
+     The 1100px column constraint is re-applied per .view container
+     below so the scenario body still matches the report's width. */
+  max-width: none;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+a {
+  color: var(--accent);
+  text-decoration: none;
+}
+a:hover {
+  text-decoration: underline;
+}
+
+code,
+.mono {
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+/* ---------------------------------------------------------------- */
+/* App header                                                        */
+/* ---------------------------------------------------------------- */
+
+.app-header {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.75rem 1.25rem;
+  border-bottom: 1px solid var(--rule);
+  background: var(--bg-elev);
+  position: sticky;
+  top: 0;
+  z-index: 10;
+}
+
+.app-header__title {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  margin: 0;
+  font-size: 14px;
+}
+
+.app-header__title a {
+  color: var(--fg);
+}
+
+.app-header__crumb {
+  color: var(--fg-muted);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.app-header__spacer {
+  flex: 1 1 auto;
+}
+
+.app-header__github {
+  color: var(--fg-muted);
+  font-size: 12px;
+}
+
+/* Refresh dot pulses on each successful poll. The animation duration is
+   tuned to the poll interval (2s) so the pulse rhythm matches the data
+   refresh cadence — viewers learn "if the dot pulsed, the table is
+   fresh". */
+.refresh-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--rule);
+  display: inline-block;
+  margin-left: 0.5rem;
+  transition: background 120ms ease-out;
+}
+
+.refresh-dot.is-pulsing {
+  background: var(--pass);
+  animation: pulse 1.5s ease-out forwards;
+}
+
+@keyframes pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(45, 106, 79, 0.5);
+  }
+  70% {
+    box-shadow: 0 0 0 6px rgba(45, 106, 79, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(45, 106, 79, 0);
+  }
+}
+
+/* ---------------------------------------------------------------- */
+/* Layout                                                            */
+/* ---------------------------------------------------------------- */
+
+.view {
+  padding: 1rem 1.25rem 4rem;
+  max-width: 1100px;
+  margin: 0 auto;
+}
+
+.view__header {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.view__title {
+  font-size: 13px;
+  color: var(--fg-muted);
+  margin: 0;
+  font-weight: 500;
+}
+
+/* ---------------------------------------------------------------- */
+/* Pool widget — Track D                                             */
+/* ---------------------------------------------------------------- */
+
+/* Top-right of the sessions list. Rendered always so the cap is
+   visible even at idle; the queued counter goes accent-orange when
+   non-zero so a queue-induced wait is obvious without poking deeper. */
+.pool-widget {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.55rem;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--fg-muted);
+  letter-spacing: 0.02em;
+}
+
+.pool-widget__label {
+  text-transform: uppercase;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: var(--fg-muted);
+  opacity: 0.85;
+}
+
+.pool-widget__metric {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.25rem;
+  color: var(--fg);
+}
+
+.pool-widget__metric-label {
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  color: var(--fg-muted);
+  text-transform: uppercase;
+}
+
+/* Queued > 0 — accent the metric so a parallel-run wait is visible. */
+.pool-widget__metric--queued {
+  color: var(--warn);
+}
+
+/* Watchdog warning chip — a wedged queue head or a slot held too long.
+   Warn-only signal (the pool never kills); the danger color makes it
+   noticeable without the alarm of a hard failure. */
+.pool-widget__metric--warn {
+  color: var(--fail);
+  font-weight: 600;
+}
+
+.pool-widget__placeholder {
+  color: var(--fg-muted);
+  opacity: 0.6;
+}
+
+.empty {
+  padding: 2rem;
+  color: var(--fg-muted);
+  font-size: 13px;
+  border: 1px dashed var(--rule);
+  border-radius: 4px;
+}
+
+.empty code {
+  background: var(--bg-elev);
+  padding: 1px 6px;
+  border-radius: 3px;
+  color: var(--fg);
+}
+
+.error {
+  padding: 1rem;
+  color: var(--fail);
+  background: rgba(185, 28, 28, 0.08);
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
+/* The sessions list's notice strip — a peer of the table, above it. Empty
+   (and therefore invisible: no padding, no border) whenever there is nothing
+   true to say about the list as a whole. */
+.sessions-notice:not(:empty) {
+  margin-bottom: 1rem;
+}
+
+/* The run-is-over note. Deliberately NOT `.error` red: a finished run is the
+   expected end of every session, and colouring it like a failure would teach
+   the reader to distrust a run that did exactly what it was asked to. */
+.sessions-notice .note {
+  padding: 0.75rem 1rem;
+  color: var(--fg-muted);
+  background: var(--bg-elev);
+  border-left: 3px solid var(--rule);
+  border-radius: 4px;
+  font-size: 13px;
+}
+
+/* ---------------------------------------------------------------- */
+/* Sessions list table                                               */
+/* ---------------------------------------------------------------- */
+
+.sessions {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.sessions thead th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--fg-muted);
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--rule);
+  white-space: nowrap;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.sessions tbody td {
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--rule);
+  vertical-align: middle;
+}
+
+.sessions tbody tr:hover {
+  background: var(--bg-elev);
+}
+
+.sessions__sid a {
+  font-weight: 500;
+}
+
+.sessions__num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.sessions__time {
+  color: var(--fg-muted);
+}
+
+/* ---------------------------------------------------------------- */
+/* Detail view chrome — live indicator + screencast + scenario body  */
+/* ---------------------------------------------------------------- */
+
+.detail__live {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+  font-size: 11px;
+  color: var(--fg-muted);
+  font-family: var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.detail__live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--rule);
+}
+
+.detail__live-dot.is-live {
+  background: var(--pass);
+  box-shadow: 0 0 4px var(--pass);
+}
+
+.detail__live-dot.is-ended {
+  background: var(--fg-muted);
+}
+
+.detail__live-dot.is-failed {
+  background: var(--fail);
+}
+
+/* Scenario body — the shared SCENARIO_INLINE_CSS block sets all
+   typography for what's inside; we only need to give the wrapper a
+   reasonable top margin so the screencast doesn't crowd it. */
+.scenario-body {
+  margin-top: 0;
+}
+
+/* Scenario headline strip — mirrors the report's per-scenario
+   <summary> row exactly so the visual identity carries from a live
+   dashboard view into the post-mortem report. Same grid columns
+   (badge, grow, meta, meta) and same vertical rhythm as
+   .step-list summaries from the shared CSS. */
+.scenario-headline {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  margin: 12px 0 8px;
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  background: var(--bg-elev);
+  font-size: 14px;
+}
+
+.scenario-headline .grow {
+  flex: 1;
+  min-width: 200px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+}
+
+.scenario-headline .meta {
+  color: var(--fg-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.view__back {
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+.view__back:hover {
+  color: var(--accent);
+}
+
+/* ---------------------------------------------------------------- */
+/* Live SUT screencast                                               */
+/* ---------------------------------------------------------------- */
+
+.screencast {
+  margin: 12px 0 0;
+  padding: 0;
+  border-radius: 4px;
+  border: 1px solid var(--rule);
+  background: #000;
+  /* 16:9 matches the daemon's default screencast cap (1280x720). The
+   * image fills the pane width; height is derived. Letterboxes
+   * naturally if the SUT renders at a different aspect. */
+  aspect-ratio: 16 / 9;
+  position: relative;
+  overflow: hidden;
+}
+
+.screencast__img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  /* Hidden until the first frame paints — img with empty src would
+   * render the alt text overlay otherwise. */
+  visibility: hidden;
+}
+
+.screencast.is-streaming .screencast__img {
+  visibility: visible;
+}
+
+.screencast__status {
+  position: absolute;
+  bottom: 6px;
+  right: 8px;
+  padding: 2px 8px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: #d6dae0;
+  background: rgba(0, 0, 0, 0.55);
+  border-radius: 3px;
+  pointer-events: none;
+}
+
+.screencast__status.is-live {
+  color: #6cf;
+}
+
+.screencast__status.is-ended {
+  color: #888;
+}

@@ -1,0 +1,14 @@
+{
+  "name": "attest",
+  "displayName": "Attest",
+  "version": "0.1.0",
+  "description": "Compile, run, and review Attest BDD acceptance scenarios — the compile → verify → exec → report loop, app discovery, session backends, and evidence triage for @sageox/attest projects.",
+  "author": {
+    "name": "SageOx Inc.",
+    "url": "https://github.com/sageox"
+  },
+  "homepage": "https://github.com/sageox/attest#readme",
+  "repository": "https://github.com/sageox/attest",
+  "license": "MIT",
+  "keywords": ["bdd", "testing", "gherkin", "acceptance-tests", "attest", "sageox"]
+}

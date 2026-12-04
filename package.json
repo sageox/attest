@@ -1,0 +1,74 @@
+{
+  "name": "@sageox/attest",
+  "version": "0.1.0",
+  "description": "TypeScript BDD test framework: run Gherkin scenarios in isolated sandboxes and inspect visual evidence.",
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://github.com/sageox/attest#readme",
+  "bugs": {
+    "url": "https://github.com/sageox/attest/issues"
+  },
+  "author": "SageOx Inc.",
+  "keywords": ["bdd", "testing", "test-framework", "gherkin", "cucumber", "e2e", "sageox"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sageox/attest.git"
+  },
+  "engines": {
+    "node": ">=22.15"
+  },
+  "packageManager": "pnpm@10.25.0",
+  "bin": {
+    "attest": "./dist/cli.js"
+  },
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./backends/shuru": {
+      "types": "./dist/backends/shuru/index.d.ts",
+      "import": "./dist/backends/shuru/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "skills",
+    "scripts/attest-base",
+    "!scripts/attest-base/README.md",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && node src/dashboard/spa/build.mjs --outdir dist/dashboard/spa",
+    "prepack": "tsc -p tsconfig.build.json && node src/dashboard/spa/build.mjs --outdir dist/dashboard/spa",
+    "typecheck": "tsc --noEmit && tsc -p src/dashboard/spa/tsconfig.json",
+    "dashboard:build": "node src/dashboard/spa/build.mjs",
+    "dashboard:dev": "node src/dashboard/spa/build.mjs --watch",
+    "lint": "biome check .",
+    "format": "biome format --write .",
+    "pretest": "pnpm build",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^1.9.4",
+    "@types/node": "^22.10.0",
+    "esbuild": "^0.24.0",
+    "playwright": "^1.61.1",
+    "vite": "^8.3.4",
+    "vitest": "^5.0.3"
+  },
+  "dependencies": {
+    "@browserbasehq/stagehand": "3.7.3",
+    "@cucumber/gherkin": "^41.0.0",
+    "@cucumber/messages": "^34.0.1",
+    "tough-cookie": "^6.0.2",
+    "typescript": "^5.7.0",
+    "yaml": "^2.9.0",
+    "zod": "4.6.7"
+  }
+}

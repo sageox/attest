@@ -1,0 +1,130 @@
+name: Release drift check
+
+# Never a pull-request gate: a version-bump PR rightly lands before its release.
+# Daily, this checks that main's version has a published GitHub release, and
+# that it and the latest stable release are on npm. It opens or refreshes one
+# `release-drift` issue while either is false and closes it once both hold.
+on:
+  schedule:
+    - cron: '23 14 * * *' # daily, off-peak UTC
+  # release.yml publishes with its GITHUB_TOKEN, which triggers no workflows, so
+  # this fires only for a release published some other way.
+  release:
+    types: [published]
+  workflow_dispatch: {}
+
+# Two runs at once could both find no open issue and both open one.
+concurrency:
+  group: release-drift
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  check-drift:
+    if: github.repository == 'sageox/attest'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check for release drift
+        id: drift
+        # Reads main's package.json through the API: nothing is checked out,
+        # so no repository code runs next to the issues-write token.
+        run: |
+          # npm_has VERSION: 0 when npm has exactly that version, 1 when it confirms
+          # it doesn't (empty answer, or E404 for a package not yet published);
+          # any other failure is an outage and stops the step. A missing version
+          # of an existing package prints nothing and exits 0, so the answer is
+          # compared, not the exit status.
+          npm_has() {
+            local out
+            if out=$(npm view "@sageox/attest@$1" version 2>"$RUNNER_TEMP/npm-view.err"); then
+              [ "$out" = "$1" ]
+              return
+            fi
+            if grep -q "E404" "$RUNNER_TEMP/npm-view.err"; then
+              return 1
+            fi
+            echo "::error::npm lookup failed: $(cat "$RUNNER_TEMP/npm-view.err")"
+            exit 2
+          }
+          current=$(gh api "repos/$GITHUB_REPOSITORY/contents/package.json?ref=main" --jq '.content' | base64 -d | jq -r '.version')
+          if ! [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::main's package.json version '${current}' is not a release version"
+            exit 1
+          fi
+          # main's own version, looked up by tag: `releases/latest` skips
+          # prereleases, so it would report a published 1.2.3-rc.1 as missing.
+          problems=()
+          # A lookup that fails for any reason but 404 is an outage, not drift:
+          # stop without touching the issue.
+          if release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v${current}" 2>"$RUNNER_TEMP/lookup.err"); then
+            :
+          elif grep -q "HTTP 404" "$RUNNER_TEMP/lookup.err"; then
+            release='{"draft": true}'
+          else
+            echo "::error::release lookup failed: $(cat "$RUNNER_TEMP/lookup.err")"
+            exit 2
+          fi
+          if [ "$(jq -r '.draft' <<<"$release")" = "false" ]; then
+            if ! npm_has "$current"; then
+              problems+=("GitHub release v${current} is not on npm: re-run its release workflow; publish-npm skips versions npm already has.")
+            fi
+          else
+            problems+=("main is at ${current}, but there is no published GitHub release v${current}: tag it and release it, or revert the bump.")
+          fi
+          # The latest stable release must be on npm too: a missing stable
+          # version stays visible after main moves on to a later prerelease.
+          if latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>"$RUNNER_TEMP/latest.err"); then
+            latest="${latest#v}"
+            # Anything but a plain version (e.g. `attacker/repo#sha`) would make
+            # `npm view @sageox/attest@<it>` a git spec npm fetches and prepares.
+            if ! [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.+][0-9A-Za-z.-]+)?$ ]]; then
+              echo "::error::latest release tag 'v${latest}' is not a release version"
+              exit 2
+            fi
+            if [ "$latest" != "$current" ] && ! npm_has "$latest"; then
+              problems+=("Latest stable GitHub release v${latest} is not on npm: re-run its release workflow.")
+            fi
+          elif ! grep -q "HTTP 404" "$RUNNER_TEMP/latest.err"; then
+            echo "::error::latest release lookup failed: $(cat "$RUNNER_TEMP/latest.err")"
+            exit 2
+          fi
+          printf -- '- %s\n' "${problems[@]}" > "$RUNNER_TEMP/drift-problems.md"
+          {
+            echo "current=$current"
+            if [ "${#problems[@]}" -gt 0 ]; then echo "drift=true"; else echo "drift=false"; fi
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Open or refresh the drift issue
+        if: steps.drift.outputs.drift == 'true'
+        run: |
+          gh label create release-drift --force --color B60205 \
+            --description "A version on main was never released, or a release is not on npm" \
+            --repo "$GITHUB_REPOSITORY" || true
+          problems=$(cat "$RUNNER_TEMP/drift-problems.md")
+          issue=$(gh issue list --repo "$GITHUB_REPOSITORY" --label release-drift --state open \
+            --json number --jq '.[0].number // empty')
+          if [ -n "$issue" ]; then
+            gh issue comment "$issue" --repo "$GITHUB_REPOSITORY" \
+              --body "$(printf 'Still drifted as of %s:\n\n%s\n' "$(date -u +%Y-%m-%d)" "$problems")"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "Release drift detected" --label release-drift \
+              --body "$(printf '%s\n\nOpened by `.github/workflows/release-drift.yml`; it closes once every check passes.\n' "$problems")"
+          fi
+          echo "::error::Release drift detected; see the release-drift issue"
+          exit 1
+
+      - name: Close a resolved drift issue
+        if: steps.drift.outputs.drift == 'false'
+        env:
+          CURRENT: ${{ steps.drift.outputs.current }}
+        run: |
+          for number in $(gh issue list --repo "$GITHUB_REPOSITORY" --label release-drift --state open --json number --jq '.[].number'); do
+            gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "Resolved: v${CURRENT} is released on GitHub and npm."
+            gh issue close "$number" --repo "$GITHUB_REPOSITORY"
+          done

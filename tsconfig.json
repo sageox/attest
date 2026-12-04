@@ -1,0 +1,38 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2022"],
+    "types": ["node"],
+    "strict": true,
+    "declaration": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "outDir": "dist"
+  },
+  "include": ["src", "tests"],
+  // The CLI end-to-end fixtures import the framework by its published specifier
+  // ("@sageox/attest") and are transpiled and loaded at runtime by the spawned
+  // CLI, never compiled by this repo's tsc. Type-checking them here fails on
+  // the self-referential package export map (TS2209 rootDir ambiguity).
+  "exclude": [
+    // The dashboard SPA is a browser compilation unit (DOM lib, no node types)
+    // with its own tsconfig, run as the second `pnpm typecheck` pass.
+    "src/dashboard/spa",
+    "tests/fixtures/cli-app",
+    "tests/fixtures/judge-app",
+    "tests/fixtures/cli-process-app",
+    "tests/fixtures/cli-web-app",
+    "tests/fixtures/cli-gang-app",
+    "tests/fixtures/e2e-app",
+    "tests/fixtures/shuru-app",
+    "tests/fixtures/rest-targets-app",
+    "tests/fixtures/browser-rest-app",
+    "tests/fixtures/web-interaction-app",
+    "tests/fixtures/shuru-web-app",
+    "tests/fixtures/shuru-web-url-app",
+    "tests/fixtures/no-backend-app"
+  ]
+}

@@ -1,0 +1,31 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+body{margin:0;font-family:Helvetica,Arial,sans-serif;background:#16181d;color:#e8e6e1}
+.top{height:56px;background:#1f2229;display:flex;align-items:center;padding:0 24px;gap:28px;border-bottom:1px solid #2c3039}
+.logo{font-weight:700;font-size:18px;color:#7fd1b9}.nav{font-size:14px;color:#a9adb7}
+.wrap{display:flex}.side{width:180px;padding:20px 16px;background:#1a1d23;height:569px;box-sizing:border-box}
+.side div{padding:8px 10px;font-size:14px;color:#b9bdc6;border-radius:6px}.side .on{background:#2a2f3a;color:#fff}
+.main{flex:1;padding:24px 28px}h1{font-size:26px;margin:0 0 6px}p.sub{margin:0 0 20px;color:#9aa0ab;font-size:14px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}
+.card{background:#232731;border:1px solid #333845;border-radius:10px;padding:14px}
+.thumb{height:90px;border-radius:6px;margin-bottom:10px;background:linear-gradient(135deg,#e07a5f,#f2cc8f)}
+.card:nth-child(2) .thumb{background:linear-gradient(135deg,#3d5a80,#98c1d9)}
+.card:nth-child(3) .thumb{background:linear-gradient(135deg,#81b29a,#f4f1de)}
+.card:nth-child(4) .thumb{background:linear-gradient(135deg,#6d597a,#e56b6f)}
+.card:nth-child(5) .thumb{background:linear-gradient(135deg,#355070,#eaac8b)}
+.card:nth-child(6) .thumb{background:linear-gradient(135deg,#2a9d8f,#e9c46a)}
+.name{font-size:15px;font-weight:600}.price{font-size:13px;color:#9aa0ab;margin-top:4px}
+.btn{display:inline-block;margin-top:10px;padding:6px 12px;border-radius:6px;background:#7fd1b9;color:#10231d;font-size:13px;font-weight:600}
+.banner{margin-top:18px;padding:10px 14px;border-radius:8px;background:#3a2326;color:#f2a7a7;font-size:13px}
+</style></head><body>
+<div class="top"><span class="logo">Example Shop</span><span class="nav">Catalogue</span><span class="nav">Orders</span><span class="nav">Help</span><span class="nav" style="margin-left:auto">Person A</span></div>
+<div class="wrap"><div class="side"><div class="on">All items</div><div>Kitchen</div><div>Garden</div><div>Stationery</div><div>Sale</div></div>
+<div class="main"><h1>Catalogue</h1><p class="sub">Six items, sorted by newest</p>
+<div class="grid">
+<div class="card"><div class="thumb"></div><div class="name">Ceramic mug</div><div class="price">$12.00</div><span class="btn">Add to cart</span></div>
+<div class="card"><div class="thumb"></div><div class="name">Linen apron</div><div class="price">$24.50</div><span class="btn">Add to cart</span></div>
+<div class="card"><div class="thumb"></div><div class="name">Herb planter</div><div class="price">$18.00</div><span class="btn">Add to cart</span></div>
+<div class="card"><div class="thumb"></div><div class="name">Notebook set</div><div class="price">$9.75</div><span class="btn">Add to cart</span></div>
+<div class="card"><div class="thumb"></div><div class="name">Desk lamp</div><div class="price">$39.00</div><span class="btn">Add to cart</span></div>
+<div class="card"><div class="thumb"></div><div class="name">Seed sampler</div><div class="price">$6.25</div><span class="btn">Add to cart</span></div>
+</div><div class="banner">Checkout is unavailable: the payment service did not respond.</div></div></div>
+</body></html>

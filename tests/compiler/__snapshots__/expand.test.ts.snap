@@ -1,0 +1,566 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`expandCorpus — compiled artifacts → ordered RunPlan v1 (C7) > expands a Scenario Outline row-major with row values substituted (snapshot) 1`] = `
+[
+  {
+    "feature": "features/navigation/sections.feature",
+    "l2File": "business-actions/register-account.md",
+    "persona": "riley",
+    "phase": "given",
+    "plan": {
+      "planId": "riley-browses-the-workspace-sections-i0-r0-s0",
+      "scenario": "Riley browses the workspace sections",
+      "spec": {
+        "source": {
+          "id": "register-account",
+          "kind": "action",
+        },
+        "specVersion": 2,
+      },
+      "steps": [
+        {
+          "assert": [
+            {
+              "check": "registration form was submitted",
+              "expr": ".data.submitted == true",
+            },
+          ],
+          "body": {
+            "email": "$EMAIL",
+            "name": "$NAME",
+            "password": "$PASSWORD",
+          },
+          "call": {
+            "module": "registration",
+            "surface": "web",
+            "verb": "submit",
+          },
+          "exports": {
+            "ACCOUNT_ID": ".data.accountId",
+          },
+        },
+      ],
+      "version": 1,
+    },
+    "rule": null,
+    "scenarioInstanceId": "features-navigation-sections-riley-browses-the-workspace-sections-i0-r0-61f84b36",
+    "stepText": "Riley registers for an account",
+  },
+  {
+    "feature": "features/navigation/sections.feature",
+    "l2File": "business-actions/open-section.md",
+    "persona": "riley",
+    "phase": "when",
+    "plan": {
+      "planId": "riley-browses-the-workspace-sections-i0-r0-s1",
+      "scenario": "Riley browses the workspace sections",
+      "spec": {
+        "source": {
+          "id": "open-section",
+          "kind": "action",
+        },
+        "specVersion": 2,
+      },
+      "steps": [
+        {
+          "assert": [
+            {
+              "check": "navigated to the requested section",
+              "expr": ".data.section == "overview"",
+            },
+          ],
+          "body": {
+            "section": "overview",
+          },
+          "call": {
+            "module": "navigation",
+            "surface": "web",
+            "verb": "open",
+          },
+        },
+      ],
+      "version": 1,
+    },
+    "rule": null,
+    "scenarioInstanceId": "features-navigation-sections-riley-browses-the-workspace-sections-i0-r0-61f84b36",
+    "stepText": "Riley opens the overview section",
+  },
+  {
+    "feature": "features/navigation/sections.feature",
+    "l2File": "verifications/signed-in.md",
+    "persona": "riley",
+    "phase": "then",
+    "plan": {
+      "planId": "riley-browses-the-workspace-sections-i0-r0-s2",
+      "scenario": "Riley browses the workspace sections",
+      "spec": {
+        "source": {
+          "id": "signed-in",
+          "kind": "verification",
+        },
+        "specVersion": 2,
+      },
+      "steps": [
+        {
+          "assert": [
+            {
+              "check": "the account is signed in",
+              "expr": ".data.signedIn == true",
+            },
+          ],
+          "call": {
+            "module": "welcome",
+            "surface": "web",
+            "verb": "getSignedInState",
+          },
+        },
+      ],
+      "version": 1,
+    },
+    "rule": null,
+    "scenarioInstanceId": "features-navigation-sections-riley-browses-the-workspace-sections-i0-r0-61f84b36",
+    "stepText": "Riley should be signed in",
+  },
+  {
+    "feature": "features/navigation/sections.feature",
+    "l2File": "business-actions/register-account.md",
+    "persona": "riley",
+    "phase": "given",
+    "plan": {
+      "planId": "riley-browses-the-workspace-sections-i0-r1-s0",
+      "scenario": "Riley browses the workspace sections",
+      "spec": {
+        "source": {
+          "id": "register-account",
+          "kind": "action",
+        },
+        "specVersion": 2,
+      },
+      "steps": [
+        {
+          "assert": [
+            {
+              "check": "registration form was submitted",
+              "expr": ".data.submitted == true",
+            },
+          ],
+          "body": {
+            "email": "$EMAIL",
+            "name": "$NAME",
+            "password": "$PASSWORD",
+          },
+          "call": {
+            "module": "registration",
+            "surface": "web",
+            "verb": "submit",
+          },
+          "exports": {
+            "ACCOUNT_ID": ".data.accountId",
+          },
+        },
+      ],
+      "version": 1,
+    },
+    "rule": null,
+    "scenarioInstanceId": "features-navigation-sections-riley-browses-the-workspace-sections-i0-r1-61f84b36",
+    "stepText": "Riley registers for an account",
+  },
+  {
+    "feature": "features/navigation/sections.feature",
+    "l2File": "business-actions/open-section.md",
+    "persona": "riley",
+    "phase": "when",
+    "plan": {
+      "planId": "riley-browses-the-workspace-sections-i0-r1-s1",
+      "scenario": "Riley browses the workspace sections",
+      "spec": {
+        "source": {
+          "id": "open-section",
+          "kind": "action",
+        },
+        "specVersion": 2,
+      },
+      "steps": [
+        {
+          "assert": [
+            {
+              "check": "navigated to the requested section",
+              "expr": ".data.section == "members"",
+            },
+          ],
+          "body": {
+            "section": "members",
+          },
+          "call": {
+            "module": "navigation",
+            "surface": "web",
+            "verb": "open",
+          },
+        },
+      ],
+      "version": 1,
+    },
+    "rule": null,
+    "scenarioInstanceId": "features-navigation-sections-riley-browses-the-workspace-sections-i0-r1-61f84b36",
+    "stepText": "Riley opens the members section",
+  },
+  {
+    "feature": "features/navigation/sections.feature",
+    "l2File": "verifications/signed-in.md",
+    "persona": "riley",
+    "phase": "then",
+    "plan": {
+      "planId": "riley-browses-the-workspace-sections-i0-r1-s2",
+      "scenario": "Riley browses the workspace sections",
+      "spec": {
+        "source": {
+          "id": "signed-in",
+          "kind": "verification",
+        },
+        "specVersion": 2,
+      },
+      "steps": [
+        {
+          "assert": [
+            {
+              "check": "the account is signed in",
+              "expr": ".data.signedIn == true",
+            },
+          ],
+          "call": {
+            "module": "welcome",
+            "surface": "web",
+            "verb": "getSignedInState",
+          },
+        },
+      ],
+      "version": 1,
+    },
+    "rule": null,
+    "scenarioInstanceId": "features-navigation-sections-riley-browses-the-workspace-sections-i0-r1-61f84b36",
+    "stepText": "Riley should be signed in",
+  },
+  {
+    "feature": "features/navigation/sections.feature",
+    "l2File": "business-actions/register-account.md",
+    "persona": "riley",
+    "phase": "given",
+    "plan": {
+      "planId": "riley-browses-the-workspace-sections-i0-r2-s0",
+      "scenario": "Riley browses the workspace sections",
+      "spec": {
+        "source": {
+          "id": "register-account",
+          "kind": "action",
+        },
+        "specVersion": 2,
+      },
+      "steps": [
+        {
+          "assert": [
+            {
+              "check": "registration form was submitted",
+              "expr": ".data.submitted == true",
+            },
+          ],
+          "body": {
+            "email": "$EMAIL",
+            "name": "$NAME",
+            "password": "$PASSWORD",
+          },
+          "call": {
+            "module": "registration",
+            "surface": "web",
+            "verb": "submit",
+          },
+          "exports": {
+            "ACCOUNT_ID": ".data.accountId",
+          },
+        },
+      ],
+      "version": 1,
+    },
+    "rule": null,
+    "scenarioInstanceId": "features-navigation-sections-riley-browses-the-workspace-sections-i0-r2-61f84b36",
+    "stepText": "Riley registers for an account",
+  },
+  {
+    "feature": "features/navigation/sections.feature",
+    "l2File": "business-actions/open-section.md",
+    "persona": "riley",
+    "phase": "when",
+    "plan": {
+      "planId": "riley-browses-the-workspace-sections-i0-r2-s1",
+      "scenario": "Riley browses the workspace sections",
+      "spec": {
+        "source": {
+          "id": "open-section",
+          "kind": "action",
+        },
+        "specVersion": 2,
+      },
+      "steps": [
+        {
+          "assert": [
+            {
+              "check": "navigated to the requested section",
+              "expr": ".data.section == "settings"",
+            },
+          ],
+          "body": {
+            "section": "settings",
+          },
+          "call": {
+            "module": "navigation",
+            "surface": "web",
+            "verb": "open",
+          },
+        },
+      ],
+      "version": 1,
+    },
+    "rule": null,
+    "scenarioInstanceId": "features-navigation-sections-riley-browses-the-workspace-sections-i0-r2-61f84b36",
+    "stepText": "Riley opens the settings section",
+  },
+  {
+    "feature": "features/navigation/sections.feature",
+    "l2File": "verifications/signed-in.md",
+    "persona": "riley",
+    "phase": "then",
+    "plan": {
+      "planId": "riley-browses-the-workspace-sections-i0-r2-s2",
+      "scenario": "Riley browses the workspace sections",
+      "spec": {
+        "source": {
+          "id": "signed-in",
+          "kind": "verification",
+        },
+        "specVersion": 2,
+      },
+      "steps": [
+        {
+          "assert": [
+            {
+              "check": "the account is signed in",
+              "expr": ".data.signedIn == true",
+            },
+          ],
+          "call": {
+            "module": "welcome",
+            "surface": "web",
+            "verb": "getSignedInState",
+          },
+        },
+      ],
+      "version": 1,
+    },
+    "rule": null,
+    "scenarioInstanceId": "features-navigation-sections-riley-browses-the-workspace-sections-i0-r2-61f84b36",
+    "stepText": "Riley should be signed in",
+  },
+]
+`;
+
+exports[`expandCorpus — compiled artifacts → ordered RunPlan v1 (C7) > fans out multi-persona scenarios in step order with stable actor binding (snapshot) 1`] = `
+[
+  {
+    "feature": "features/workspace/team-invite.feature",
+    "l2File": "business-actions/register-account.md",
+    "persona": "gabe",
+    "phase": "given",
+    "plan": {
+      "planId": "gabe-invites-riley-who-joins-i0-s0",
+      "scenario": "Gabe invites Riley, who joins",
+      "spec": {
+        "source": {
+          "id": "register-account",
+          "kind": "action",
+        },
+        "specVersion": 2,
+      },
+      "steps": [
+        {
+          "assert": [
+            {
+              "check": "registration form was submitted",
+              "expr": ".data.submitted == true",
+            },
+          ],
+          "body": {
+            "email": "$EMAIL",
+            "name": "$NAME",
+            "password": "$PASSWORD",
+          },
+          "call": {
+            "module": "registration",
+            "surface": "web",
+            "verb": "submit",
+          },
+          "exports": {
+            "ACCOUNT_ID": ".data.accountId",
+          },
+        },
+      ],
+      "version": 1,
+    },
+    "rule": "Only invited people join a workspace",
+    "scenarioInstanceId": "features-workspace-team-invite-gabe-invites-riley-who-joins-i0-072913b5",
+    "stepText": "Gabe registers for an account",
+  },
+  {
+    "feature": "features/workspace/team-invite.feature",
+    "l2File": "business-actions/create-workspace.md",
+    "persona": "gabe",
+    "phase": "given",
+    "plan": {
+      "planId": "gabe-invites-riley-who-joins-i0-s1",
+      "scenario": "Gabe invites Riley, who joins",
+      "spec": {
+        "source": {
+          "id": "create-workspace",
+          "kind": "action",
+        },
+        "specVersion": 2,
+      },
+      "steps": [
+        {
+          "assert": [
+            {
+              "check": "workspace was created",
+              "expr": ".data.created == true",
+            },
+          ],
+          "body": {
+            "name": "Helix",
+          },
+          "call": {
+            "module": "workspace",
+            "surface": "web",
+            "verb": "create",
+          },
+          "exports": {
+            "WORKSPACE_SLUG": ".data.slug",
+          },
+        },
+      ],
+      "version": 1,
+    },
+    "rule": "Only invited people join a workspace",
+    "scenarioInstanceId": "features-workspace-team-invite-gabe-invites-riley-who-joins-i0-072913b5",
+    "stepText": "Gabe creates a workspace called "Helix"",
+  },
+  {
+    "feature": "features/workspace/team-invite.feature",
+    "l2File": "business-actions/invite-member.md",
+    "persona": "gabe",
+    "phase": "when",
+    "plan": {
+      "planId": "gabe-invites-riley-who-joins-i0-s2",
+      "scenario": "Gabe invites Riley, who joins",
+      "spec": {
+        "source": {
+          "id": "invite-member",
+          "kind": "action",
+        },
+        "specVersion": 2,
+      },
+      "steps": [
+        {
+          "assert": [
+            {
+              "check": "invitation was sent",
+              "expr": ".data.invited == true",
+            },
+          ],
+          "body": {
+            "invitee": "Riley",
+            "workspace": "$WORKSPACE_SLUG",
+          },
+          "call": {
+            "module": "workspace",
+            "surface": "web",
+            "verb": "invite",
+          },
+        },
+      ],
+      "version": 1,
+    },
+    "rule": "Only invited people join a workspace",
+    "scenarioInstanceId": "features-workspace-team-invite-gabe-invites-riley-who-joins-i0-072913b5",
+    "stepText": "Gabe invites Riley to the workspace",
+  },
+  {
+    "feature": "features/workspace/team-invite.feature",
+    "l2File": "business-actions/open-invite.md",
+    "persona": "riley",
+    "phase": "when",
+    "plan": {
+      "planId": "gabe-invites-riley-who-joins-i0-s3",
+      "scenario": "Gabe invites Riley, who joins",
+      "spec": {
+        "source": {
+          "id": "open-invite",
+          "kind": "action",
+        },
+        "specVersion": 2,
+      },
+      "steps": [
+        {
+          "assert": [
+            {
+              "check": "invitee joined the workspace",
+              "expr": ".data.joined == true",
+            },
+          ],
+          "call": {
+            "module": "invite",
+            "surface": "web",
+            "verb": "open",
+          },
+        },
+      ],
+      "version": 1,
+    },
+    "rule": "Only invited people join a workspace",
+    "scenarioInstanceId": "features-workspace-team-invite-gabe-invites-riley-who-joins-i0-072913b5",
+    "stepText": "Riley opens the invite link",
+  },
+  {
+    "feature": "features/workspace/team-invite.feature",
+    "l2File": "verifications/signed-in.md",
+    "persona": "riley",
+    "phase": "then",
+    "plan": {
+      "planId": "gabe-invites-riley-who-joins-i0-s4",
+      "scenario": "Gabe invites Riley, who joins",
+      "spec": {
+        "source": {
+          "id": "signed-in",
+          "kind": "verification",
+        },
+        "specVersion": 2,
+      },
+      "steps": [
+        {
+          "assert": [
+            {
+              "check": "the account is signed in",
+              "expr": ".data.signedIn == true",
+            },
+          ],
+          "call": {
+            "module": "welcome",
+            "surface": "web",
+            "verb": "getSignedInState",
+          },
+        },
+      ],
+      "version": 1,
+    },
+    "rule": "Only invited people join a workspace",
+    "scenarioInstanceId": "features-workspace-team-invite-gabe-invites-riley-who-joins-i0-072913b5",
+    "stepText": "Riley should be signed in",
+  },
+]
+`;

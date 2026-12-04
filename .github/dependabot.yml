@@ -1,0 +1,24 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      dev-dependencies:
+        dependency-type: development
+    ignore:
+      # TypeScript 7 (the native compiler) ships no JavaScript API, and Attest
+      # calls ts.transpileModule at runtime to load step definitions and
+      # fixtures (src/runtime/bundle.ts, src/cli/ts-loader.ts).
+      - dependency-name: typescript
+        versions: [">=7"]
+      # Biome 2 reformats Markdown and YAML repo-wide and adds lint rules: a
+      # deliberate one-off migration, not a routine weekly bump.
+      - dependency-name: "@biomejs/biome"
+        versions: [">=2"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

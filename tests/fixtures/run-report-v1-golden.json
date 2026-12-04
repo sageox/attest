@@ -1,0 +1,81 @@
+{
+  "$comment": "GOLDEN v1 dry-run RunReport (v1), captured by running the fixed-input dry-run in tests/runtime/runner/dry-run-golden.ts (captureGoldenDryRunReport) inside a worktree at the last commit whose RunReport was v1 (sourceCommit is a placeholder). Regenerate with tests/runtime/runner/generate-golden-run-report.test.ts per its header. Consumed by tests/runtime/runner/dry-run-parity.test.ts.",
+  "sourceCommit": "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c",
+  "generator": "tests/runtime/runner/generate-golden-run-report.test.ts",
+  "report": {
+    "version": 1,
+    "runId": "run_dry-run-golden",
+    "createdAt": "2026-01-01T00:00:00.000Z",
+    "durationMs": 0,
+    "finalizeStatus": "passed",
+    "scenarios": [
+      {
+        "scenarioInstanceId": "features-checkout-cart-guest-keeps-a-cart-i0",
+        "feature": "features/checkout/cart.feature",
+        "report": {
+          "version": 1,
+          "scenario": "Guest keeps a cart across steps",
+          "outcome": "passed",
+          "sessionStatus": "completed",
+          "steps": [
+            {
+              "call": {
+                "surface": "web",
+                "module": "cart",
+                "verb": "add"
+              },
+              "status": "passed",
+              "durationMs": 1,
+              "diagnostics": [],
+              "evidence": [],
+              "envelope": {
+                "version": 1,
+                "status": "completed",
+                "data": {
+                  "ok": true,
+                  "itemCount": 1
+                },
+                "diagnostics": [],
+                "evidence": [],
+                "timing": {
+                  "startedAt": "1970-01-01T00:00:00.000Z",
+                  "durationMs": 1
+                }
+              }
+            },
+            {
+              "call": {
+                "surface": "web",
+                "module": "cart",
+                "verb": "view"
+              },
+              "status": "passed",
+              "durationMs": 1,
+              "diagnostics": [],
+              "evidence": [],
+              "envelope": {
+                "version": 1,
+                "status": "completed",
+                "data": {
+                  "ok": true,
+                  "observedCount": "1"
+                },
+                "diagnostics": [],
+                "evidence": [],
+                "timing": {
+                  "startedAt": "1970-01-01T00:00:00.000Z",
+                  "durationMs": 1
+                }
+              }
+            }
+          ],
+          "diagnostics": []
+        }
+      }
+    ],
+    "network": {
+      "allowHosts": [],
+      "enforced": true
+    }
+  }
+}

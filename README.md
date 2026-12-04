@@ -1,0 +1,209 @@
+# @sageox/attest
+
+[![CI](https://github.com/sageox/attest/actions/workflows/ci.yml/badge.svg)](https://github.com/sageox/attest/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Node.js 22.15+](https://img.shields.io/badge/node-22.15%2B-brightgreen)](#install)
+
+**Attest turns plain-English Gherkin scenarios into real end-to-end tests — and hands back a verdict with the visual evidence behind it.** Each scenario runs in its own isolated sandbox against your web app, CLI, REST API, or an executor you write.
+
+## What a scenario looks like
+
+**1. Describe the behavior in plain Gherkin** (`acceptance/features/session-sanity.feature`). Each step names a persona — the user it acts as.
+
+```gherkin
+Feature: Session sanity
+
+  Scenario: Robin verifies the session runtime
+    When Robin runs a sanity command
+    Then Robin should see the session release
+```
+
+**2. Inspect the run in a static HTML report.** These two pages come from a real Chromium run against a sample shop.
+
+![Attest run page: the run verdict, totals, and one row per scenario with its own verdict and duration](docs/images/run-report.png)
+
+*Run page: every scenario with its verdict, duration, and cost.*
+
+![Attest scenario page: four Gherkin steps marked PASS, with the last step opened to show its screenshot, sub-actions and checks](docs/images/run-report-scenario.png)
+
+*Scenario page: open any step to see the exact browser screenshot each action captured and the check it passed.*
+
+## Why Attest?
+
+- **Plain English anyone can read:** Scenarios are standard Gherkin (`Given / When / Then`). Product managers, designers, and reviewers read what the product should do; CSS selectors and plumbing stay in TypeScript drivers.
+- **One isolated sandbox per persona:** Every user in a multi-user scenario gets their own filesystem, browser, and allowlisted network — discarded when the scenario ends.
+- **Visual proof, not just green checkmarks:** Open the offline HTML report with `attest report` (or `attest exec --report`) to inspect the evidence for each step, such as a browser screenshot, an HTTP exchange, or a redacted command transcript.
+- **Built for AI coding agents:** Write the scenarios, let your coding agent wire the step definitions and drivers using the shipped Attest skill, and iterate until the report proves it works.
+
+## Getting started
+
+Follow the **[Getting started guide](docs/guides/getting-started.md)** to scaffold a project, run five browser scenarios in real Chromium (no model key required), inspect the screenshots, and watch Attest catch a bug (~10 minutes).
+
+Requires **Node.js 22.15 or newer** and **Apple Silicon macOS** or **ARM64 Linux with `/dev/kvm`** ([other hosts](docs/guides/platforms.md)).
+
+## How a sentence becomes a test
+
+A Gherkin step passes through three thin layers:
+
+| Layer | File | What it owns |
+|---|---|---|
+| **1. Scenario** | `acceptance/features/*.feature` | Plain Gherkin (`Given / When / Then`) describing user behavior — what humans write and review |
+| **2. Step definition** | `acceptance/business-actions/*.md`, `verifications/*.md` | Maps a Gherkin phrase onto a typed driver call and assertions, checked once at compile time |
+| **3. Driver** | `acceptance/drivers/**/*.ts` | TypeScript verb functions that dispatch actions to a browser, CLI, REST API, or custom executor |
+
+Step matching is deterministic pattern matching during `attest compile` — no model guesses what a sentence means. Ambiguous steps fail compile, and `--strict` fails on any unmatched step (without `--strict`, scenarios with unmatched steps are warned and skipped). In day-to-day use, your coding agent writes layers 2 and 3 using the shipped Attest skill while you review the Gherkin and the HTML report.
+
+<details>
+<summary>See the step definition and TypeScript driver for the sample above</summary>
+
+**Step definition** (`acceptance/business-actions/run-sanity-command.md`, comments trimmed):
+
+````markdown
+---
+aliases:
+  primary:
+    - "{persona} runs a sanity command"
+---
+
+# Business Action: Run a sanity command
+
+```yaml runspec=primary
+version: 2
+source:
+  kind: action
+  id: run-sanity-command
+operations:
+  - call:
+      surface: smoke
+      module: session
+      verb: run
+    body:
+      note: first sanity check
+    assert:
+      - expr: ".data.ok == true"
+        check: the sanity command completed inside the session
+```
+````
+
+**TypeScript driver** (`acceptance/drivers/smoke/session.ts`, comments trimmed):
+
+```ts
+import type { CliRunAction, VerbContext } from "@sageox/attest";
+
+export const verbs = {
+  async run(ctx: VerbContext, body?: { note?: string }) {
+    const action: CliRunAction = {
+      executor: "cli",
+      kind: "run",
+      payload: {
+        command: "uname",
+        args: ["-sm"],
+        cwd: null,
+        stdin: null,
+        timeoutMs: null,
+        tag: "sanity",
+      },
+    };
+    const outcome = await ctx.dispatch(action);
+    return {
+      ok: outcome.status === "completed" && outcome.raw.exitCode === 0,
+      runtime: outcome.raw.stdout.trim(),
+      note: typeof body?.note === "string" ? body.note : null,
+    };
+  },
+};
+```
+
+</details>
+
+Ready to try it on a real browser app? Follow **[Getting started](docs/guides/getting-started.md)**.
+
+## Install
+
+Requires **Node.js 22.15 or newer**. `@sageox/attest` is on the public npm registry with no token or registry config required:
+
+```bash
+npm install @sageox/attest    # npm
+pnpm add @sageox/attest       # pnpm
+yarn add @sageox/attest       # yarn
+```
+
+Run the installed CLI with `npx --no-install attest`, `pnpm exec attest`, or `yarn attest`.
+
+> [!NOTE]
+> **Keep `--no-install` with `npx`, and include the `@sageox/` scope.** An unrelated package named `attest` exists on npm — bare `npx attest` runs that package if `@sageox/attest` isn't installed yet, and `npx sageox/attest` without `@` treats it as a GitHub repo shorthand. Under Yarn Plug'n'Play, use `yarn attest …` (there is no `node_modules/.bin`).
+
+To try the CLI without installing, run `npx --yes @sageox/attest --help` (pin `@sageox/attest@<version>` in CI scripts). Installing downloads no host browser — see [Platforms, status and known limits](docs/guides/platforms.md) for everything an install brings.
+
+## Use it in CI
+
+Compile strictly, then gate the build on `attest exec`:
+
+```bash
+npx --no-install attest compile --strict --app tests/bdd &&
+  npx --no-install attest exec --app tests/bdd
+```
+
+By default, `compile` warns and skips a scenario with an unmatched step. `--strict` exits `2` if a step matches neither a business action nor a verification; tag exclusions stay allowed. `attest exec` gives the verdict: it exits `4` when a selected scenario fails, and `2` for an infrastructure fault such as a sandbox that fails to start. `attest report` is for viewing a run, not gating CI: it exits `0` even on a failed run. See the full [exit code table](docs/guides/cli.md#exit-codes).
+
+## Commands
+
+```text
+attest <command> [options]
+
+  init      scaffold a runnable project in [dir] (default: here)
+  compile   compile the scenarios into plans and a selection manifest
+  verify    is the compiled output fresh for the current scenarios?
+  exec      check freshness, then run scenarios and write a run report
+  report    build the static HTML report for [run] (newest by default) and open it
+  prune     remove sandboxes left behind by interrupted runs
+```
+
+The CLI looks for `attest.server.ts` in the current directory only; pass `--app <path>` for an app elsewhere (parent directories are never searched because loading an app executes its code).
+
+Exit codes are stable and distinct so CI and agents can branch on them: `0` passed, `1` usage error, `2` infrastructure fault, `3` stale compiled plans, `4` scenario failure.
+
+Every command, option, and output path is in the **[CLI reference](docs/guides/cli.md)**.
+
+## Coding agents
+
+Attest ships an agent skill covering app discovery, the `compile → verify → exec → report` loop, exit codes, backends, and evidence triage.
+
+`attest init` copies it to both conventional locations: `.claude/skills/attest/` (Claude Code) and `.agents/skills/attest/` (Codex-style agents).
+
+To load it in Claude Code without scaffolding a project, install this repository as a plugin:
+
+```text
+/plugin marketplace add sageox/attest
+/plugin install attest@sageox-attest
+```
+
+The plugin and the copied skill come from the same `skills/attest/` directory shipped in the npm package.
+
+## Reports for other tools
+
+`attest exec` writes a run report and its evidence to a local directory. To hand a finished run to another tool (a dashboard, archive, or CI viewer), export a self-contained directory with `exportFrozenRun`. Attest ships the export format and SDK call, not a hosted upload service. See **[Exporting a run](docs/guides/publishing.md)**.
+
+## Documentation
+
+**Start here**
+- [Getting started](docs/guides/getting-started.md) — write five Gherkin scenarios for a browser app, let your coding agent wire them in Chromium, inspect the screenshots, and catch a real bug
+- [Glossary](docs/guides/glossary.md) — one-line definitions for every Attest term
+- [Platforms, status and known limits](docs/guides/platforms.md) — supported hosts, known limits, and bringing your own backend
+
+**Using Attest**
+- [CLI reference](docs/guides/cli.md) — every command, option, output path, and exit code
+- [Executor catalog](docs/guides/runner-catalog.md) — built-in `web`, `cli`, `rest-api`, `screen`, and `judge` executors
+- [Web actions reference](docs/guides/web-actions.md) — clicking, filling, waiting, inspecting, highlighting, and opt-in AI steps
+- [Writing a custom executor](docs/guides/writing-runners.md) — author your own executor with `defineExecutor`
+
+**Safety & architecture**
+- [What `web.*` actions guarantee](docs/guides/web-guarantees.md) — what a completed browser action proves, and where it stops
+- [What Attest masks in evidence](docs/guides/redaction.md) — what is redacted, and what to check before sharing a run
+- [Threat model](docs/security/threat-model.md) — trust boundaries, security guarantees, and known limits
+
+Browse the full categorized index in **[`docs/guides/README.md`](docs/guides/README.md)**. To build and test Attest itself, see [Contributing](CONTRIBUTING.md); to report a vulnerability, see the [security policy](SECURITY.md). Release notes live in [CHANGELOG.md](CHANGELOG.md).
+
+## License
+
+MIT © SageOx Inc. See [LICENSE](LICENSE).

@@ -1,0 +1,61 @@
+# Architecture Decision Records (ADR)
+
+Architecture decisions for the Attest framework (`@sageox/attest`) are
+documented here using the format proposed by Michael Nygard.
+
+**Governance:** any ADR change updates this index in the same commit — see
+`.claude/rules/adr/decision-records.md`. Verify with:
+
+```bash
+python3 scripts/check-decision-records.py --dir docs/adr --prefix ADR \
+    --rule-file .claude/rules/adr/decision-records.md
+```
+
+Bare `ADR-NNN` refers to this repo only; a decision from another repo is
+cited with that repo's name.
+
+## All Decisions
+
+| ADR | Title | Status | Date |
+|-----|-------|--------|------|
+| [001](001-extract-attest-as-a-standalone-framework.md) | Extract Attest as a Standalone BDD Framework (@sageox/attest) | Accepted | 2026-07-15 |
+| [002](002-session-resources-port-fixed-daemon-behavior-def.md) | Session Resources: Port Fixed Daemon Behavior, Defer Provider Interface | Accepted (amended 2026-09-09: live CLI dispatch and collection preparation) | 2026-07-16 |
+| [003](003-runner-semantics-are-contract-not-configuration.md) | Runner Semantics Are Contract, Not Configuration | Accepted | 2026-07-16 |
+| [004](004-backend-adapters-are-swappable-behind-one-contract.md) | Backend Adapters Are Swappable Behind One Contract | Accepted | 2026-08-06 |
+| [005](005-real-browser-sessions-widen-the-network-only-by-.md) | Real-browser sessions widen the network only by declared, reported channels | Accepted | 2026-08-24 |
+| [006](006-chromium-ships-in-the-attest-base-image.md) | Chromium ships in the attest-base image | Accepted | 2026-08-24 |
+| [007](007-the-runner-is-the-single-writer-of-an-event-journal.md) | The runner is the single writer of an event journal; every view is a fold | Accepted | 2026-08-24 |
+
+## ADR Template
+
+```markdown
+# ADR-NNN: Title
+
+**Status:** Proposed | Accepted | Rejected | Superseded
+**Date:** YYYY-MM-DD
+**Decision Makers:** Who made this decision
+**Related:** Links to related ADRs
+
+## Context
+
+What is the issue motivating this decision?
+
+## Decision
+
+What is the change we're making?
+
+## Consequences
+
+### Positive
+- Benefits
+
+### Negative
+- Drawbacks
+
+### Constraints
+- MUST/REQUIRED rules using RFC 2119 language
+
+## Alternatives Considered
+
+What other options were evaluated, and why were they rejected?
+```

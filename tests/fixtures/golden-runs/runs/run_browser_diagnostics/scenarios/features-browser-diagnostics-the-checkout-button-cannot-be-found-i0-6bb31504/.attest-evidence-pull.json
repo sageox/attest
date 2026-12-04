@@ -1,0 +1,9 @@
+{
+  "tina": {
+    "web/001-goto.png": "sid_browser_diagnostics_1",
+    "web/002-act.png": "sid_browser_diagnostics_1",
+    "web/002-act.html": "sid_browser_diagnostics_1",
+    "web/002-act.log": "sid_browser_diagnostics_1",
+    "web/network.jsonl": "sid_browser_diagnostics_1"
+  }
+}

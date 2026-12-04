@@ -1,0 +1,156 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# A superseded run's results never matter: cancel it instead of holding an ARM
+# runner.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Least privilege: the workflow only reads the repo.
+permissions:
+  contents: read
+
+# PNPM_VERSION must equal the `packageManager` field in package.json. Bump both
+# together.
+env:
+  PNPM_VERSION: 10.25.0
+  NODE_VERSION: 22
+  # Guard against a future playwright version adding a download hook to `pnpm
+  # install`. Only the browser job needs browsers, and it installs them
+  # explicitly.
+  PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: 1
+
+jobs:
+  build:
+    name: typecheck / lint / test / build / pack (Node ${{ matrix.node }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # The engines floor (22) and the current release (26).
+        node: [22, 26]
+    # ARM64 is required, not a cost preference: the Shuru runtime ships only for
+    # macOS (Apple Silicon) and Linux ARM64, so x86 would validate a platform
+    # the product does not run on.
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No later step pushes or fetches; don't leave the token in .git/config.
+          persist-credentials: false
+
+      # pnpm is installed before setup-node so `cache: pnpm` can locate the pnpm
+      # store.
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Test
+        # `pretest` builds first, so the pack guard (tests/pack.test.ts)
+        # inspects a fresh dist/.
+        run: pnpm test
+
+      - name: Build
+        run: pnpm build
+
+      - name: npm pack (pack guard)
+        # Runs the real `npm pack` tarball assembly (via prepack) so a packaging
+        # regression fails the job even if the Vitest pack guard is skipped or
+        # altered.
+        run: npm pack --dry-run
+
+  browser:
+    name: browser suites (Chromium)
+    # tests/browser is opt-in through ATTEST_TEST_CHROMIUM=1 and skips silently
+    # without it, so the build job never exercises it. Real-VM (tier 1) suites
+    # still skip here: hosted runners have no Shuru runtime.
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Chromium
+        # Suites launch both the full Chromium and the headless shell;
+        # `chromium` installs both.
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Install Firefox and WebKit
+        # Only the report-page suite opens these two: whether a report opened
+        # from disk shows its screenshots is each engine's own decision.
+        run: pnpm exec playwright install --with-deps firefox webkit
+
+      - name: Allow Chromium's sandbox
+        # Ubuntu 24.04 blocks unprivileged user namespaces through AppArmor, so
+        # Chromium's sandbox cannot start and every launch dies with
+        # ECONNREFUSED. This relaxes that one restriction on the throwaway
+        # runner, rather than running the browser with --no-sandbox.
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Build
+        # Some browser suites drive the built CLI and dashboard from dist/.
+        run: pnpm build
+
+      - name: Browser suites
+        env:
+          ATTEST_TEST_CHROMIUM: 1
+          ATTEST_TEST_FIREFOX: 1
+          ATTEST_TEST_WEBKIT: 1
+        # One file at a time: the runner has 2 vCPUs, and several Chromium
+        # instances side by side starve the suites' timing budgets.
+        run: pnpm exec vitest run tests/browser --no-file-parallelism
+
+  adr-gate:
+    name: ADR decision-record lint
+    # A Python stdlib lint that runs no Attest or Shuru code, so the ARM64
+    # requirement does not apply.
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No later step pushes or fetches; don't leave the token in .git/config.
+          persist-credentials: false
+
+      - name: Check decision records
+        run: >-
+          python3 scripts/check-decision-records.py
+          --dir docs/adr
+          --prefix ADR
+          --rule-file .claude/rules/adr/decision-records.md

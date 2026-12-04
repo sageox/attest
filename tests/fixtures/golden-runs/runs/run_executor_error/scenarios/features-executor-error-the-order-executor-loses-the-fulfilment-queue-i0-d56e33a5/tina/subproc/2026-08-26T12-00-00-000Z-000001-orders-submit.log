@@ -1,0 +1,15 @@
+# subproc invocation
+tag: orders-submit
+command: node ./tools/enqueue-order.mjs --sku sku-1001
+cwd: /workspace/attest-golden-runs
+env_keys: ATTEST_SESSION_ID, PATH
+exit_code: 3
+timed_out: false
+duration_ms: 1240
+
+--- stdout ---
+enqueue: reading order ord-1001 (sku-1001)
+enqueue: connecting to queue at amqp://queue.invalid:5672
+--- stderr ---
+warn: queue handshake retried once
+error: the queue connection is gone

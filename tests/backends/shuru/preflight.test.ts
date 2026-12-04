@@ -1,0 +1,135 @@
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, isAbsolute, join, resolve } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { AttestError } from "../../../src/app/errors.js";
+import {
+  SHURU_BINARY,
+  findExecutableOnPath,
+  requireShuruBinary,
+} from "../../../src/backends/shuru/preflight.js";
+import { diagnosticSchema } from "../../../src/contracts/diagnostic.js";
+
+/**
+ * The lookup is injected because mutating process.env.PATH would race every
+ * other suite in the run. The install instruction is asserted as an exact
+ * command string so it stays copy-pasteable.
+ */
+
+const INSTALL_COMMAND = "brew tap superhq-ai/tap && brew install shuru";
+const INSTALL_FALLBACK_COMMAND =
+  "curl -fsSL https://raw.githubusercontent.com/superhq-ai/shuru/main/install.sh | sh";
+
+function captureFailure(): AttestError {
+  try {
+    requireShuruBinary(() => undefined);
+  } catch (err) {
+    if (err instanceof AttestError) return err;
+    throw err;
+  }
+  throw new Error("requireShuruBinary must throw when the binary is absent");
+}
+
+describe("shuru preflight: missing binary fails fast", () => {
+  it("throwsOneStructuredDiagnosticBlamingTheBinary", () => {
+    const err = captureFailure();
+    expect(err.diagnostics).toHaveLength(1);
+
+    const diagnostic = diagnosticSchema.parse(err.diagnostics[0]);
+    expect(diagnostic.severity).toBe("error");
+    expect(diagnostic.code).toBe("attest.backend.shuru.binary-missing");
+    expect(diagnostic.detail?.offender).toBe(SHURU_BINARY);
+  });
+
+  it("carriesCopyPasteableInstallCommandsInMessageAndDetail", () => {
+    const diagnostic = diagnosticSchema.parse(captureFailure().diagnostics[0]);
+
+    expect(diagnostic.detail?.install).toBe(INSTALL_COMMAND);
+    expect(diagnostic.detail?.installFallback).toBe(INSTALL_FALLBACK_COMMAND);
+    expect(diagnostic.message).toContain(INSTALL_COMMAND);
+    expect(diagnostic.message).toContain(INSTALL_FALLBACK_COMMAND);
+  });
+
+  it("namesThePlatformLimitSoAnX86UserDoesNotInstallHomebrewForNothing", () => {
+    const diagnostic = diagnosticSchema.parse(captureFailure().diagnostics[0]);
+
+    expect(diagnostic.detail?.supportedPlatforms).toEqual([
+      "macOS 14 (Sonoma) or later on Apple Silicon",
+      "ARM64 Linux with /dev/kvm (experimental upstream, install script only)",
+    ]);
+    expect(diagnostic.message).toContain("Apple Silicon");
+    expect(diagnostic.message).toContain("ARM64 Linux");
+    expect(diagnostic.message).toContain("no x86 build");
+  });
+
+  it("statesThatAttestDoesNotInstall", () => {
+    expect(captureFailure().message).toContain("Attest does not install it for you");
+  });
+});
+
+describe("shuru preflight: present binary", () => {
+  it("looksUpExactlyTheBackendBinaryAndReturnsItsPath", () => {
+    const asked: string[] = [];
+    const resolved = requireShuruBinary((name) => {
+      asked.push(name);
+      return "/opt/homebrew/bin/shuru";
+    });
+
+    expect(asked).toEqual([SHURU_BINARY]);
+    expect(resolved).toBe("/opt/homebrew/bin/shuru");
+  });
+
+  it("makesNoVersionComparison: any resolved path passes, whatever it points at", () => {
+    // The lookup makes no version comparison: a path that could not answer
+    // `--version` still passes. The minimum-version check is a separate gate.
+    expect(requireShuruBinary(() => "/nonexistent/shuru")).toBe("/nonexistent/shuru");
+  });
+
+  it("treatsAnEmptyLookupResultAsMissing", () => {
+    expect(() => requireShuruBinary(() => "")).toThrow(AttestError);
+  });
+});
+
+describe("findExecutableOnPath", () => {
+  let dir: string;
+  let other: string;
+
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), "attest-preflight-"));
+    other = mkdtempSync(join(tmpdir(), "attest-preflight-empty-"));
+    writeFileSync(join(dir, SHURU_BINARY), "#!/bin/sh\nexit 0\n");
+    chmodSync(join(dir, SHURU_BINARY), 0o755);
+    writeFileSync(join(dir, "not-executable"), "");
+    chmodSync(join(dir, "not-executable"), 0o644);
+  });
+
+  afterAll(() => {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(other, { recursive: true, force: true });
+  });
+
+  it("findsAnExecutableInTheFirstMatchingPathEntry", () => {
+    const env = { PATH: [other, dir].join(delimiter) };
+    expect(findExecutableOnPath(SHURU_BINARY, env)).toBe(join(dir, SHURU_BINARY));
+  });
+
+  it("skipsNonExecutableFilesAndEmptyPathEntries", () => {
+    const env = { PATH: ["", dir].join(delimiter) };
+    expect(findExecutableOnPath("not-executable", env)).toBeUndefined();
+  });
+
+  it("returnsUndefinedWhenPathIsUnsetOrHasNoMatch", () => {
+    expect(findExecutableOnPath(SHURU_BINARY, {})).toBeUndefined();
+    expect(findExecutableOnPath(SHURU_BINARY, { PATH: other })).toBeUndefined();
+  });
+});
+
+describe("the shuru binary is resolved to an absolute path", () => {
+  it("absolutizesARelativePathEntrySoTheProbeAndTheLaunchRunTheSameFile", () => {
+    // A `.` or relative PATH entry would otherwise name a different file once
+    // the launch changes directory to the run root.
+    const resolved = requireShuruBinary(() => "bin/shuru");
+    expect(isAbsolute(resolved)).toBe(true);
+    expect(resolved).toBe(resolve("bin/shuru"));
+  });
+});

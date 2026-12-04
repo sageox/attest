@@ -1,0 +1,334 @@
+{
+  "version": 4,
+  "runId": "run_success",
+  "engine": {
+    "name": "@sageox/attest",
+    "version": "0.0.0-golden",
+    "corpusHash": "sha256:c2ba580dcb05462ffa14e9fae12d530c8b7ecbd094362f6898bf76a6de3f01d0",
+    "corpusRoot": "acceptance"
+  },
+  "createdAt": "2026-08-26T09:00:00.000Z",
+  "durationMs": 0,
+  "finalizeStatus": "passed",
+  "scenarios": [
+    {
+      "scenarioInstanceId": "features-success-tina-opens-the-storefront-and-reads-the-catalogue-i0-edf0a115",
+      "feature": "features/success.feature",
+      "report": {
+        "version": 2,
+        "scenario": "Tina opens the storefront and reads the catalogue",
+        "rule": "A shopper can always see what is for sale",
+        "outcome": "passed",
+        "sessionStatus": "completed",
+        "startedAt": "2026-08-26T09:00:00.000Z",
+        "durationMs": 0,
+        "sessions": [
+          {
+            "persona": "tina",
+            "sessionId": "sid_success_1",
+            "baseRelease": null
+          }
+        ],
+        "steps": [
+          {
+            "stepText": "Tina opens the storefront",
+            "phase": "when",
+            "persona": "tina",
+            "source": {
+              "l2File": "business-actions/open-storefront.md",
+              "kind": "action"
+            },
+            "status": "passed",
+            "startedAt": "2026-08-26T09:00:00.000Z",
+            "durationMs": 0,
+            "operations": [
+              {
+                "call": {
+                  "surface": "web",
+                  "module": "storefront",
+                  "verb": "open"
+                },
+                "status": "passed",
+                "durationMs": 0,
+                "body": {
+                  "path": "/"
+                },
+                "diagnostics": [
+                  {
+                    "severity": "info",
+                    "code": "attest.web.dispatch",
+                    "message": "web goto → / (timeout 30000ms)",
+                    "detail": {
+                      "action": "goto",
+                      "effectiveTimeoutMs": 30000
+                    }
+                  },
+                  {
+                    "severity": "info",
+                    "code": "attest.web.cache-decision",
+                    "message": "web cache bypass for web-goto",
+                    "detail": {
+                      "action": "goto",
+                      "slug": "web-goto",
+                      "status": "bypass",
+                      "cacheRoot": ".attest/cache/web",
+                      "promoted": false
+                    }
+                  }
+                ],
+                "evidence": [
+                  {
+                    "kind": "screenshot",
+                    "path": "web/001-goto.png",
+                    "label": "goto after-screenshot"
+                  }
+                ],
+                "envelope": {
+                  "version": 1,
+                  "status": "completed",
+                  "data": {
+                    "settled": true
+                  },
+                  "diagnostics": [
+                    {
+                      "severity": "info",
+                      "code": "attest.web.dispatch",
+                      "message": "web goto → / (timeout 30000ms)",
+                      "detail": {
+                        "action": "goto",
+                        "effectiveTimeoutMs": 30000
+                      }
+                    },
+                    {
+                      "severity": "info",
+                      "code": "attest.web.cache-decision",
+                      "message": "web cache bypass for web-goto",
+                      "detail": {
+                        "action": "goto",
+                        "slug": "web-goto",
+                        "status": "bypass",
+                        "cacheRoot": ".attest/cache/web",
+                        "promoted": false
+                      }
+                    }
+                  ],
+                  "evidence": [
+                    {
+                      "kind": "screenshot",
+                      "path": "web/001-goto.png",
+                      "label": "goto after-screenshot"
+                    }
+                  ],
+                  "llm": [],
+                  "subActions": [
+                    {
+                      "seq": 1,
+                      "executor": "web",
+                      "kind": "goto",
+                      "label": "/",
+                      "status": "completed",
+                      "durationMs": 0,
+                      "failureMessage": null,
+                      "cacheStatus": "bypass",
+                      "llm": null,
+                      "evidence": [
+                        {
+                          "kind": "screenshot",
+                          "path": "web/001-goto.png",
+                          "label": "goto after-screenshot"
+                        }
+                      ]
+                    }
+                  ],
+                  "verbTitle": "Open the storefront",
+                  "timing": {
+                    "startedAt": "2026-08-26T09:00:00.000Z",
+                    "durationMs": 0
+                  }
+                },
+                "checks": [
+                  {
+                    "check": "the storefront finished loading",
+                    "expr": ".data.settled == true",
+                    "outcome": "passed",
+                    "actual": null
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "stepText": "Tina should see the catalogue",
+            "phase": "then",
+            "persona": "tina",
+            "source": {
+              "l2File": "verifications/catalogue-listed.md",
+              "kind": "verification"
+            },
+            "status": "passed",
+            "startedAt": "2026-08-26T09:00:00.000Z",
+            "durationMs": 0,
+            "operations": [
+              {
+                "call": {
+                  "surface": "web",
+                  "module": "storefront",
+                  "verb": "readCatalogue"
+                },
+                "status": "passed",
+                "durationMs": 0,
+                "diagnostics": [
+                  {
+                    "severity": "info",
+                    "code": "attest.web.dispatch",
+                    "message": "web extract → the catalogue headings (timeout 30000ms)",
+                    "detail": {
+                      "action": "extract",
+                      "effectiveTimeoutMs": 30000
+                    }
+                  },
+                  {
+                    "severity": "info",
+                    "code": "attest.web.cache-decision",
+                    "message": "web cache miss for web-extract-the-catalogue-headings-88b47248 (promoted)",
+                    "detail": {
+                      "action": "extract",
+                      "slug": "web-extract-the-catalogue-headings-88b47248",
+                      "status": "miss",
+                      "cacheRoot": ".attest/cache/web",
+                      "promoted": true
+                    }
+                  }
+                ],
+                "evidence": [
+                  {
+                    "kind": "screenshot",
+                    "path": "web/002-extract.png",
+                    "label": "extract after-screenshot"
+                  }
+                ],
+                "envelope": {
+                  "version": 1,
+                  "status": "completed",
+                  "data": {
+                    "catalogueVisible": true
+                  },
+                  "diagnostics": [
+                    {
+                      "severity": "info",
+                      "code": "attest.web.dispatch",
+                      "message": "web extract → the catalogue headings (timeout 30000ms)",
+                      "detail": {
+                        "action": "extract",
+                        "effectiveTimeoutMs": 30000
+                      }
+                    },
+                    {
+                      "severity": "info",
+                      "code": "attest.web.cache-decision",
+                      "message": "web cache miss for web-extract-the-catalogue-headings-88b47248 (promoted)",
+                      "detail": {
+                        "action": "extract",
+                        "slug": "web-extract-the-catalogue-headings-88b47248",
+                        "status": "miss",
+                        "cacheRoot": ".attest/cache/web",
+                        "promoted": true
+                      }
+                    }
+                  ],
+                  "evidence": [
+                    {
+                      "kind": "screenshot",
+                      "path": "web/002-extract.png",
+                      "label": "extract after-screenshot"
+                    }
+                  ],
+                  "llm": [],
+                  "subActions": [
+                    {
+                      "seq": 1,
+                      "executor": "web",
+                      "kind": "extract",
+                      "label": "the catalogue headings",
+                      "status": "completed",
+                      "durationMs": 0,
+                      "failureMessage": null,
+                      "cacheStatus": "miss",
+                      "llm": {
+                        "prompt": "the catalogue headings",
+                        "actionDescription": null,
+                        "actions": []
+                      },
+                      "evidence": [
+                        {
+                          "kind": "screenshot",
+                          "path": "web/002-extract.png",
+                          "label": "extract after-screenshot"
+                        }
+                      ]
+                    }
+                  ],
+                  "verbTitle": "Read the catalogue",
+                  "timing": {
+                    "startedAt": "2026-08-26T09:00:00.000Z",
+                    "durationMs": 0
+                  }
+                },
+                "checks": [
+                  {
+                    "check": "the catalogue is visible",
+                    "expr": ".data.catalogueVisible == true",
+                    "outcome": "passed",
+                    "actual": null
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pulledEvidence": [
+          {
+            "persona": "tina",
+            "path": "web/001-goto.png"
+          },
+          {
+            "persona": "tina",
+            "path": "web/002-extract.png"
+          }
+        ],
+        "diagnostics": [],
+        "llm": {
+          "promptTokens": 0,
+          "completionTokens": 0,
+          "reasoningTokens": 0,
+          "cachedInputTokens": 0,
+          "inferenceTimeMs": 0,
+          "costUsd": 0,
+          "verbCallCount": 1,
+          "meteredCallCount": 0,
+          "llmCallCount": 0
+        }
+      }
+    }
+  ],
+  "network": {
+    "allowHosts": [],
+    "enforced": false,
+    "unrestricted": false
+  },
+  "browser": {
+    "mode": "simulated"
+  },
+  "diagnostics": [],
+  "llmTotals": {
+    "promptTokens": 0,
+    "completionTokens": 0,
+    "reasoningTokens": 0,
+    "cachedInputTokens": 0,
+    "inferenceTimeMs": 0,
+    "costUsd": 0,
+    "verbCallCount": 1,
+    "meteredCallCount": 0,
+    "llmCallCount": 0
+  }
+}

@@ -1,0 +1,764 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  CAPTURED_URL_MAX,
+  IN_FLIGHT_HORIZON_MS,
+  NETWORK_SPAN_CAP,
+  type NetworkRecord,
+  type NetworkSpanRecord,
+  createNetworkRecorder,
+  redactCapturedUrl,
+} from "../../../src/backends/shuru/guest/network-capture.js";
+
+// Driven by a fake CDP surface on purpose: these pin the recorder's merge and
+// eviction algebra, which does not depend on Chromium.
+
+function clock(start = 1_000): { now: () => number; advance: (ms: number) => void } {
+  let t = start;
+  return {
+    now: () => t,
+    advance: (ms: number) => {
+      t += ms;
+    },
+  };
+}
+
+function request(requestId: string, url: string, extra: Record<string, unknown> = {}) {
+  return { requestId, request: { method: "GET", url }, type: "XHR", ...extra };
+}
+
+function parseJsonl(jsonl: string): NetworkRecord[] {
+  return jsonl
+    .split("\n")
+    .filter((l) => l !== "")
+    .map((l) => JSON.parse(l) as NetworkRecord);
+}
+
+function parseSpans(jsonl: string): NetworkSpanRecord[] {
+  return parseJsonl(jsonl).filter((r): r is NetworkSpanRecord => !("kind" in r));
+}
+
+function markerOf<K extends "truncated" | "unavailable" | "coverage">(
+  jsonl: string,
+  kind: K,
+): Extract<NetworkRecord, { kind: K }> | undefined {
+  return parseJsonl(jsonl).find(
+    (r): r is Extract<NetworkRecord, { kind: K }> => "kind" in r && r.kind === kind,
+  );
+}
+
+describe("ambient network capture — one merged record per request", () => {
+  it("collapsesRequestAndResponseIntoASingleLineSoCountsReconcile", () => {
+    const c = clock();
+    const rec = createNetworkRecorder({ now: c.now });
+    rec.requestWillBeSent(request("r1", "https://app.example/api/items"));
+    c.advance(42);
+    rec.responseReceived({
+      requestId: "r1",
+      response: { url: "https://app.example/api/items", status: 200, statusText: "OK" },
+    });
+    const records = parseSpans(rec.toJsonl());
+    expect(records).toHaveLength(1);
+    expect(records[0]).toEqual({
+      ts: "1970-01-01T00:00:01.000Z",
+      requestId: "r1",
+      method: "GET",
+      url: "https://app.example/api/items",
+      resourceType: "XHR",
+      status: 200,
+      statusText: "OK",
+      durationMs: 42,
+      outcome: "complete",
+    });
+  });
+
+  it("aRequestWithNoResponseStaysPendingRatherThanVanishing", () => {
+    const rec = createNetworkRecorder({ now: clock().now });
+    rec.requestWillBeSent(request("r1", "https://app.example/slow"));
+    const [only] = parseSpans(rec.toJsonl());
+    expect(only).toMatchObject({ requestId: "r1", outcome: "pending" });
+    expect(only).not.toHaveProperty("status");
+  });
+
+  it("mergesTheFailureSideAndNeverLetsALaterResponseUpgradeItBack", () => {
+    const rec = createNetworkRecorder({ now: clock().now });
+    rec.requestWillBeSent(request("r1", "https://app.example/api/items"));
+    rec.loadingFailed({ requestId: "r1", errorText: "net::ERR_CONNECTION_REFUSED" });
+    rec.responseReceived({ requestId: "r1", response: { url: "x", status: 200 } });
+    const [only] = parseSpans(rec.toJsonl());
+    expect(only).toMatchObject({
+      failed: true,
+      errorText: "net::ERR_CONNECTION_REFUSED",
+      outcome: "failed",
+      status: 200,
+    });
+  });
+
+  it("synthesizesASpanForAResponseWhoseRequestWasNeverSeen", () => {
+    const rec = createNetworkRecorder({ now: clock().now });
+    rec.responseReceived({
+      requestId: "orphan",
+      response: { url: "https://app.example/late", status: 204 },
+    });
+    const [only] = parseSpans(rec.toJsonl());
+    expect(only).toMatchObject({
+      requestId: "orphan",
+      url: "https://app.example/late",
+      status: 204,
+      outcome: "complete",
+    });
+  });
+
+  it("aRedirectHopResetsEveryFieldOfThePriorLegNotJustItsStatus", () => {
+    const c = clock();
+    const rec = createNetworkRecorder({ now: c.now });
+    rec.requestWillBeSent({
+      requestId: "r1",
+      request: { method: "POST", url: "https://app.example/login", postData: "user=a" },
+      type: "Document",
+    });
+    c.advance(7);
+    rec.responseReceived({
+      requestId: "r1",
+      response: {
+        url: "https://app.example/login",
+        status: 302,
+        statusText: "Found",
+        fromDiskCache: true,
+        headers: { Location: "https://app.example/dashboard?token=abc" },
+      },
+    });
+    rec.loadingFailed({ requestId: "r1", errorText: "net::ERR_ABORTED" });
+    // Whole-record equality on purpose: a field the reset forgets would leave the
+    // previous hop's response state on a span serialized as pending.
+    rec.requestWillBeSent(request("r1", "https://app.example/dashboard"));
+    expect(parseSpans(rec.toJsonl())).toEqual([
+      {
+        ts: "1970-01-01T00:00:01.000Z",
+        requestId: "r1",
+        method: "GET",
+        url: "https://app.example/dashboard",
+        // The resource type belongs to the request, not a leg, so it is not reset.
+        resourceType: "Document",
+        outcome: "pending",
+      },
+    ]);
+  });
+
+  it("keepsTheOriginatingLegOfAFollowedRedirectTheWayChromiumReportsIt", () => {
+    // Chromium reports a followed redirect by re-firing `requestWillBeSent` for
+    // the same id with a `redirectResponse`, never as a 3xx `responseReceived`.
+    const c = clock();
+    const rec = createNetworkRecorder({ now: c.now });
+    rec.requestWillBeSent({
+      requestId: "r1",
+      request: { method: "POST", url: "https://app.example/login", postData: "user=a" },
+      type: "Document",
+    });
+    c.advance(5);
+    rec.requestWillBeSent({
+      requestId: "r1",
+      request: { method: "GET", url: "https://app.example/dashboard" },
+      type: "Document",
+      redirectResponse: {
+        url: "https://app.example/login",
+        status: 302,
+        statusText: "Found",
+        headers: { location: "https://app.example/dashboard?token=SEEKRIT" },
+      },
+    });
+    c.advance(11);
+    rec.responseReceived({
+      requestId: "r1",
+      response: { url: "https://app.example/dashboard", status: 200 },
+    });
+    const jsonl = rec.toJsonl();
+    expect(parseSpans(jsonl)).toEqual([
+      {
+        ts: "1970-01-01T00:00:01.000Z",
+        requestId: "r1",
+        method: "GET",
+        url: "https://app.example/dashboard",
+        resourceType: "Document",
+        status: 200,
+        durationMs: 11,
+        outcome: "complete",
+        redirects: [
+          {
+            method: "POST",
+            postDataLength: 6,
+            url: "https://app.example/login",
+            status: 302,
+            statusText: "Found",
+            location: "https://app.example/dashboard?<redacted>",
+          },
+        ],
+      },
+    ]);
+    expect(jsonl).not.toContain("SEEKRIT");
+  });
+
+  it("recordsEveryHopOfAMultiStepChainOldestFirst", () => {
+    const rec = createNetworkRecorder({ now: clock().now });
+    rec.requestWillBeSent(request("r1", "https://app.example/a"));
+    for (const [from, to, status] of [
+      ["https://app.example/a", "https://app.example/b", 301],
+      ["https://app.example/b", "https://app.example/c", 302],
+    ] as const) {
+      rec.requestWillBeSent({
+        requestId: "r1",
+        request: { method: "GET", url: to },
+        type: "XHR",
+        redirectResponse: { url: from, status, headers: { Location: to } },
+      });
+    }
+    const [only] = parseSpans(rec.toJsonl());
+    expect((only as { redirects: { url: string; status: number }[] }).redirects).toEqual([
+      {
+        method: "GET",
+        url: "https://app.example/a",
+        status: 301,
+        location: "https://app.example/b",
+      },
+      {
+        method: "GET",
+        url: "https://app.example/b",
+        status: 302,
+        location: "https://app.example/c",
+      },
+    ]);
+  });
+
+  it("surfacesTheRedirectLocationHeaderCaseInsensitivelyAndRedacted", () => {
+    const rec = createNetworkRecorder({ now: clock().now });
+    rec.requestWillBeSent(request("r1", "https://app.example/login"));
+    rec.responseReceived({
+      requestId: "r1",
+      response: {
+        url: "https://app.example/login",
+        status: 302,
+        headers: { "content-type": "text/html", LOCATION: "https://app.example/cb?code=SEEKRIT" },
+      },
+    });
+    const [only] = parseSpans(rec.toJsonl());
+    expect(only).toMatchObject({ redirectLocation: "https://app.example/cb?<redacted>" });
+  });
+
+  it("recordsThePostBodyLengthButNeverTheBodyItself", () => {
+    const rec = createNetworkRecorder({ now: clock().now });
+    rec.requestWillBeSent({
+      requestId: "r1",
+      request: {
+        method: "POST",
+        url: "https://app.example/api/login",
+        postData: '{"password":"hunter2"}',
+      },
+    });
+    const jsonl = rec.toJsonl();
+    expect(parseSpans(jsonl)[0]).toMatchObject({ method: "POST", postDataLength: 22 });
+    expect(jsonl).not.toContain("hunter2");
+  });
+
+  it("aNonAsciiBodyIsMeasuredInBytesNotUtf16CodeUnitsOnEveryLeg", () => {
+    // `postDataLength` is bytes, not UTF-16 code units, at both assignment sites:
+    // the fresh span and the leg a 3xx pushes onto `redirects`.
+    const body = '{"名前":"テスト","emoji":"🎉"}';
+    // Guards the premise: the two counts differ for this body.
+    expect(Buffer.byteLength(body, "utf8")).toBeGreaterThan(body.length);
+    const c = clock();
+    const rec = createNetworkRecorder({ now: c.now });
+    rec.requestWillBeSent({
+      requestId: "r1",
+      request: { method: "POST", url: "https://app.example/api/save", postData: body },
+    });
+    expect(parseSpans(rec.toJsonl())[0]).toMatchObject({
+      postDataLength: Buffer.byteLength(body, "utf8"),
+    });
+    // A 307 keeps the method and the body, so the second assignment site
+    // re-measures it.
+    c.advance(3);
+    const next = '{"名前":"テスト2"}';
+    rec.requestWillBeSent({
+      requestId: "r1",
+      request: { method: "POST", url: "https://app.example/api/save2", postData: next },
+      redirectResponse: { url: "https://app.example/api/save", status: 307 },
+    });
+    expect(parseSpans(rec.toJsonl())[0]).toMatchObject({
+      postDataLength: Buffer.byteLength(next, "utf8"),
+      redirects: [{ method: "POST", postDataLength: Buffer.byteLength(body, "utf8") }],
+    });
+  });
+
+  it("aMalformedEventIsIgnoredAndNeverBreaksTheSession", () => {
+    const rec = createNetworkRecorder({ now: clock().now });
+    rec.requestWillBeSent(undefined);
+    rec.requestWillBeSent({ requestId: 7 });
+    rec.responseReceived(null);
+    rec.loadingFailed({});
+    rec.requestWillBeSent(request("r1", "https://app.example/ok"));
+    expect(parseSpans(rec.toJsonl())).toHaveLength(1);
+  });
+
+  it("anEventWhosePropertyAccessThrowsIsContainedAndLeavesNoHalfBuiltSpan", () => {
+    // Reading the payload itself throws here (a proxied CDP transport), which no
+    // guard can reject. The handler must contain it: a throw would land on the
+    // browser's event loop and take down the session being recorded.
+    const rec = createNetworkRecorder({ now: clock().now });
+    const detached = (): never => {
+      throw new RangeError("detached CDP payload");
+    };
+    rec.requestWillBeSent({
+      requestId: "r1",
+      request: {
+        method: "GET",
+        get url() {
+          return detached();
+        },
+      },
+    });
+    rec.responseReceived({
+      requestId: "r2",
+      response: {
+        get url() {
+          return detached();
+        },
+      },
+    });
+    rec.loadingFailed({
+      get requestId() {
+        return detached();
+      },
+    });
+
+    rec.requestWillBeSent(request("r3", "https://app.example/ok"));
+    rec.responseReceived({
+      requestId: "r3",
+      response: { url: "https://app.example/ok", status: 200 },
+    });
+    expect(parseSpans(rec.toJsonl())).toEqual([
+      expect.objectContaining({ requestId: "r3", status: 200, outcome: "complete" }),
+    ]);
+  });
+
+  it("aClockThatThrowsCostsTheEventAndNotTheSession", () => {
+    // `new Date(NaN).toISOString()` throws a RangeError: a guest clock that has
+    // not synced yet.
+    let brokenClock = true;
+    const rec = createNetworkRecorder({ now: () => (brokenClock ? Number.NaN : 1_000) });
+    rec.requestWillBeSent(request("r1", "https://app.example/1"));
+    rec.responseReceived({
+      requestId: "r2",
+      response: { url: "https://app.example/2", status: 200 },
+    });
+    rec.loadingFailed({ requestId: "r3", errorText: "net::ERR_CONNECTION_REFUSED" });
+    expect(rec.toJsonl()).toBe("");
+
+    brokenClock = false;
+    rec.requestWillBeSent(request("r4", "https://app.example/4"));
+    expect(parseSpans(rec.toJsonl())).toEqual([
+      expect.objectContaining({ requestId: "r4", ts: "1970-01-01T00:00:01.000Z" }),
+    ]);
+  });
+});
+
+describe("ambient network capture — truncation honesty", () => {
+  it("evictsTheOldestWholeRequestAtCapAndSaysSoInTheLog", () => {
+    const rec = createNetworkRecorder({ cap: 3, now: clock().now });
+    for (const n of [1, 2, 3, 4, 5]) {
+      rec.requestWillBeSent(request(`r${n}`, `https://app.example/${n}`));
+    }
+    const jsonl = rec.toJsonl();
+    expect(markerOf(jsonl, "truncated")).toEqual({
+      kind: "truncated",
+      dropped: 2,
+      cap: 3,
+      note: "2 earlier request(s) evicted; the session network buffer cap (3) was reached",
+    });
+    expect(parseSpans(jsonl).map((s) => s.requestId)).toEqual(["r3", "r4", "r5"]);
+  });
+
+  it("theTruncationMarkerIsAbsentWhileNothingWasDropped", () => {
+    const rec = createNetworkRecorder({ cap: 3, now: clock().now });
+    for (const n of [1, 2, 3]) rec.requestWillBeSent(request(`r${n}`, `https://app.example/${n}`));
+    expect(parseJsonl(rec.toJsonl()).some((r) => "kind" in r && r.kind === "truncated")).toBe(
+      false,
+    );
+  });
+
+  it("anEvictedRequestStaysEvictedInsteadOfDisplacingALiveSpan", () => {
+    // A late response for an evicted request must not re-admit it: that would
+    // evict a live span and overstate the loss in the truncation marker.
+    const rec = createNetworkRecorder({ cap: 2, now: clock().now });
+    for (const n of [1, 2, 3]) rec.requestWillBeSent(request(`r${n}`, `https://app.example/${n}`));
+    rec.responseReceived({
+      requestId: "r1",
+      response: { url: "https://app.example/1", status: 200 },
+    });
+    const jsonl = rec.toJsonl();
+    expect(markerOf(jsonl, "truncated")).toMatchObject({ kind: "truncated", dropped: 1 });
+    expect(parseSpans(jsonl)).toEqual([
+      expect.objectContaining({ requestId: "r2", method: "GET", resourceType: "XHR" }),
+      expect.objectContaining({ requestId: "r3", method: "GET", resourceType: "XHR" }),
+    ]);
+  });
+
+  it("countsEachEvictedRequestExactlyOncePastTheCap", () => {
+    const rec = createNetworkRecorder({ cap: 20, now: clock().now });
+    const ids = Array.from({ length: 40 }, (_, i) => `r${i + 1}`);
+    for (const id of ids) rec.requestWillBeSent(request(id, `https://app.example/${id}`));
+    for (const id of ids) {
+      rec.responseReceived({
+        requestId: id,
+        response: { url: `https://app.example/${id}`, status: 200 },
+      });
+    }
+    const jsonl = rec.toJsonl();
+    expect(markerOf(jsonl, "truncated")).toMatchObject({ kind: "truncated", dropped: 20, cap: 20 });
+    const spans = parseSpans(jsonl);
+    expect(spans).toHaveLength(20);
+    expect(spans.map((s) => s.requestId)).toEqual(ids.slice(20));
+    expect(spans.every((s) => s.method === "GET" && s.resourceType === "XHR")).toBe(true);
+  });
+
+  it("aLoadingFailedForAnEvictedRequestNeverWritesABlankUrlRow", () => {
+    const rec = createNetworkRecorder({ cap: 2, now: clock().now });
+    for (const n of [1, 2, 3]) rec.requestWillBeSent(request(`r${n}`, `https://app.example/${n}`));
+    rec.loadingFailed({ requestId: "r1", errorText: "net::ERR_CONNECTION_REFUSED" });
+    const jsonl = rec.toJsonl();
+    expect(markerOf(jsonl, "truncated")).toMatchObject({ kind: "truncated", dropped: 1 });
+    expect(parseSpans(jsonl).map((s) => s.url)).toEqual([
+      "https://app.example/2",
+      "https://app.example/3",
+    ]);
+  });
+
+  it("aListenerThatNeverAttachedSaysSoInBandInsteadOfLookingLikeAQuietPage", () => {
+    const rec = createNetworkRecorder({ now: clock().now });
+    rec.markUnavailable("no CDP session was reachable");
+    rec.markUnavailable("something else");
+    expect(parseJsonl(rec.toJsonl())).toEqual([
+      { kind: "unavailable", note: "no CDP session was reachable" },
+    ]);
+  });
+
+  it("anAttachedListenerThatSawNothingSerializesToNothingAtAll", () => {
+    // Empty string, not an empty file: the runner's evidence sink reports a
+    // zero-byte artifact as a pull gap.
+    expect(createNetworkRecorder({ now: clock().now }).toJsonl()).toBe("");
+  });
+
+  it("theDefaultCapFitsARealRequestStormWhole", () => {
+    // Sized from a measured worst case (one step firing 168 requests); a small
+    // cap would make truncation the norm.
+    expect(NETWORK_SPAN_CAP).toBeGreaterThanOrEqual(2000);
+  });
+
+  it("snapshotsAreCopiesSoAConsumerCannotMutateLiveState", () => {
+    const rec = createNetworkRecorder({ now: clock().now });
+    rec.requestWillBeSent(request("r1", "https://app.example/1"));
+    const spanOf = (): { url: string } =>
+      rec.records().filter((r) => !("kind" in r))[0] as { url: string };
+    spanOf().url = "https://evil.example/";
+    expect(spanOf().url).toBe("https://app.example/1");
+  });
+});
+
+describe("ambient network capture — cross-origin iframe coverage honesty", () => {
+  it("twoTargetsReusingOneRequestIdStayTwoRequestsNotOneMergedFiction", () => {
+    // A CDP requestId is unique only within its target, and a cross-origin
+    // iframe is its own target.
+    const rec = createNetworkRecorder({ now: clock().now });
+    rec.requestWillBeSent(request("1000.1", "https://app.example/api/cart"));
+    rec.requestWillBeSent(request("1000.1", "https://pay.example/charge"), "iframe-1");
+    rec.responseReceived(
+      { requestId: "1000.1", response: { url: "https://pay.example/charge", status: 402 } },
+      "iframe-1",
+    );
+    const spans = parseSpans(rec.toJsonl());
+    expect(spans).toHaveLength(2);
+    expect(spans[0]).toMatchObject({ url: "https://app.example/api/cart", outcome: "pending" });
+    expect(spans[0]).not.toHaveProperty("target");
+    expect(spans[1]).toMatchObject({
+      target: "iframe-1",
+      url: "https://pay.example/charge",
+      status: 402,
+      outcome: "complete",
+    });
+  });
+
+  it("aChildTargetsFailureMergesIntoItsOwnSpanNotThePagesSameNumberedOne", () => {
+    const rec = createNetworkRecorder({ now: clock().now });
+    rec.requestWillBeSent(request("7.1", "https://app.example/api/cart"));
+    rec.requestWillBeSent(request("7.1", "https://pay.example/charge"), "iframe-1");
+    rec.loadingFailed({ requestId: "7.1", errorText: "net::ERR_BLOCKED_BY_CLIENT" }, "iframe-1");
+    const spans = parseSpans(rec.toJsonl());
+    expect(spans.map((s) => s.outcome)).toEqual(["pending", "failed"]);
+    expect(spans[1]).toMatchObject({ target: "iframe-1", errorText: "net::ERR_BLOCKED_BY_CLIENT" });
+  });
+
+  it("everyLogThatCarriesTrafficStatesTheObservedFacts", () => {
+    const rec = createNetworkRecorder({ now: clock().now });
+    rec.markMainEnable("confirmed");
+    rec.requestWillBeSent(request("r1", "https://app.example/"));
+    const coverage = markerOf(rec.toJsonl(), "coverage");
+    expect(coverage).toMatchObject({
+      mainEnable: "confirmed",
+      mainSpansPresent: true,
+      childTargetsSeen: 0,
+      childTargetsSubscribed: 0,
+      childTargetsWithSpans: 0,
+    });
+    expect(coverage?.note).toContain("main-frame Network events reached this log");
+    expect(coverage?.note).toContain("nothing is claimed about frames that were never announced");
+    // Silence about child targets must not read as full child coverage.
+    expect(coverage?.note).not.toContain("every one of");
+    expect(coverage?.note).not.toContain("capture covers");
+  });
+
+  it("aChildTargetSeenButNeverSubscribedIsCountedAsUncapturedRatherThanIgnored", () => {
+    const rec = createNetworkRecorder({ now: clock().now });
+    rec.markMainEnable("confirmed");
+    rec.markChildTargetSeen("target-pay");
+    rec.markChildTargetSeen("target-map");
+    rec.markChildSubscribed("target-map");
+    rec.requestWillBeSent(request("r1", "https://app.example/"));
+    const coverage = markerOf(rec.toJsonl(), "coverage");
+    expect(coverage).toMatchObject({
+      childTargetsSeen: 2,
+      childTargetsSubscribed: 1,
+      childTargetsWithSpans: 0,
+    });
+    expect(coverage?.note).toContain(
+      "requests made by the 1 unsubscribed target(s) are NOT in this log",
+    );
+    rec.markChildSubscribed("target-map");
+    rec.markChildTargetSeen("target-map");
+    expect(markerOf(rec.toJsonl(), "coverage")).toMatchObject({
+      childTargetsSeen: 2,
+      childTargetsSubscribed: 1,
+    });
+  });
+
+  it("aRefusedMainEnableWithNoMainSpansHedgesThePagesOwnRequestsMayBeMissing", () => {
+    // The enable is redundant (understudy pre-enables the domain), so a refusal
+    // with zero untagged spans only means the page's requests may be missing.
+    const rec = createNetworkRecorder({ now: clock().now });
+    rec.markChildTargetSeen("target-pay");
+    rec.markChildSubscribed("target-pay");
+    rec.markMainEnable("refused");
+    rec.markUnavailable("the CDP Network domain could not be enabled on the Stagehand session");
+    rec.requestWillBeSent(request("1000.1", "https://pay.example/charge"), "target-pay");
+    const coverage = markerOf(rec.toJsonl(), "coverage");
+    expect(coverage).toMatchObject({
+      mainEnable: "refused",
+      mainSpansPresent: false,
+      childTargetsSeen: 1,
+      childTargetsSubscribed: 1,
+      childTargetsWithSpans: 1,
+    });
+    expect(coverage?.note).toContain("no main-frame request was recorded");
+    expect(coverage?.note).toContain("may be missing from this log");
+    expect(coverage?.note).not.toContain("are missing from this log");
+    rec.markMainEnable("confirmed");
+    expect(markerOf(rec.toJsonl(), "coverage")).toMatchObject({ mainEnable: "refused" });
+  });
+
+  it("aRefusedRedundantEnableCannotRetractMainSpansThatActuallyArrived", () => {
+    // The enable is redundant (understudy pre-enables the domain), so its refusal
+    // proves nothing about delivery; an untagged span proves events arrived.
+    const rec = createNetworkRecorder({ now: clock().now });
+    rec.markMainEnable("refused");
+    rec.markUnavailable("transient protocol error");
+    rec.requestWillBeSent(request("r1", "https://app.example/api/items"));
+    rec.responseReceived({
+      requestId: "r1",
+      response: { url: "https://app.example/api/items", status: 200 },
+    });
+    const coverage = markerOf(rec.toJsonl(), "coverage");
+    expect(coverage).toMatchObject({ mainEnable: "refused", mainSpansPresent: true });
+    expect(coverage?.note).toContain("main-frame Network events reached this log");
+    expect(coverage?.note).not.toContain("missing from this log");
+    expect(markerOf(rec.toJsonl(), "unavailable")?.note).toBe("transient protocol error");
+  });
+
+  it("neverCallsATargetsRequestsAbsentWhenItsOwnSpansAreInTheLog", () => {
+    // A target whose subscription was never confirmed still delivers through the
+    // listeners attached before the enable. Only an announced target with no
+    // spans is one this log cannot speak for.
+    const rec = createNetworkRecorder({ now: clock().now });
+    rec.markMainEnable("confirmed");
+    rec.markChildTargetSeen("target-pay");
+    rec.markChildTargetSeen("target-map");
+    rec.requestWillBeSent(request("r1", "https://pay.example/charge"), "target-pay");
+    const coverage = markerOf(rec.toJsonl(), "coverage");
+    expect(coverage).toMatchObject({
+      childTargetsSeen: 2,
+      childTargetsSubscribed: 0,
+      childTargetsWithSpans: 1,
+    });
+    expect(coverage?.note).toContain(
+      "requests made by the 1 unsubscribed target(s) are NOT in this log",
+    );
+    expect(coverage?.note).toContain(
+      "1 target(s) whose subscription was never confirmed have requests in this log anyway",
+    );
+  });
+
+  it("anAnnouncedChildWithZeroSpansAnywhereStillYieldsTheMarker", () => {
+    const rec = createNetworkRecorder({ now: clock().now });
+    rec.markChildTargetSeen("target-pay");
+    const jsonl = rec.toJsonl();
+    expect(jsonl).not.toBe("");
+    const records = parseJsonl(jsonl);
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({
+      kind: "coverage",
+      mainEnable: "unknown",
+      mainSpansPresent: false,
+      childTargetsSeen: 1,
+      childTargetsSubscribed: 0,
+      childTargetsWithSpans: 0,
+    });
+    expect(markerOf(jsonl, "coverage")?.note).toContain(
+      "requests made by the 1 unsubscribed target(s) are NOT in this log",
+    );
+  });
+
+  it("theCoverageMarkerIsAbsentFromALogWithNoFactToState", () => {
+    const quiet = createNetworkRecorder({ now: clock().now });
+    quiet.markMainEnable("confirmed");
+    expect(quiet.toJsonl()).toBe("");
+
+    const broken = createNetworkRecorder({ now: clock().now });
+    broken.markUnavailable("no CDP session was reachable");
+    expect(markerOf(broken.toJsonl(), "coverage")).toBeUndefined();
+  });
+});
+
+describe("captured-URL redaction", () => {
+  it("keepsOriginAndPathButMarksTheQueryAndFragmentAsRedacted", () => {
+    expect(redactCapturedUrl("https://app.example/cb?code=SEEKRIT&state=xy#access_token=T")).toBe(
+      "https://app.example/cb?<redacted>#<redacted>",
+    );
+  });
+
+  it("dropsBasicAuthUserinfo", () => {
+    expect(redactCapturedUrl("https://user:pw@app.example/admin")).toBe(
+      "https://app.example/admin",
+    );
+  });
+
+  it.each([
+    ["//account:opaqueCredential@192.0.2.10/private", "//192.0.2.10/private"],
+    [
+      "//account:opaqueCredential@192.0.2.10/private?state=queryValue#fragmentValue",
+      "//192.0.2.10/private?<redacted>#<redacted>",
+    ],
+    ["//account@192.0.2.10/private", "//192.0.2.10/private"],
+    ["//:opaqueCredential@[2001:db8::1]/private", "//[2001:db8::1]/private"],
+    ["//acc%6funt:opaque%43redential@192.0.2.10/private", "//192.0.2.10/private"],
+    ["//account:opaqueCredential@192.0.2.999/private?state=x#y", "//<redacted>"],
+    ["//account:opaqueCredential@/private", "//<redacted>"],
+    ["//192.0.2.10/private", "//192.0.2.10/private"],
+    ["//192.0.2.10:443/private", "//192.0.2.10:443/private"],
+    ["//192.0.2.10:80/private", "//192.0.2.10:80/private"],
+  ])("redactsProtocolRelativeAuthoritiesAndFailsClosedOnInvalidHosts: %s", (raw, expected) => {
+    expect(redactCapturedUrl(raw)).toBe(expected);
+  });
+
+  it("leavesACleanUrlIntactSoTheLogStaysReadable", () => {
+    expect(redactCapturedUrl("https://app.example/api/items")).toBe(
+      "https://app.example/api/items",
+    );
+  });
+
+  it("neverWritesTheInlineBodyOfADataUrlWhileKeepingItsMediaType", () => {
+    // Chromium's Network domain reports `data:` requests, and the payload is the
+    // URL itself.
+    expect(redactCapturedUrl("data:text/plain;base64,c2VjcmV0LXRva2VuLTEyMw==")).toBe(
+      "data:text/plain;base64,<redacted>",
+    );
+    // For some media types the payload itself contains a `?`.
+    expect(redactCapturedUrl('data:image/svg+xml,<svg width="1"?x</svg>')).toBe(
+      "data:image/svg+xml,<redacted>",
+    );
+    expect(redactCapturedUrl("data:c2VjcmV0")).toBe("data:<redacted>");
+  });
+
+  it("keepsABlobUrlHierarchicalInsteadOfFabricatingAnAuthority", () => {
+    expect(redactCapturedUrl("blob:https://app.example/2f1b-uuid")).toBe(
+      "blob:https://app.example/2f1b-uuid",
+    );
+    expect(redactCapturedUrl("about:blank")).toBe("about:blank");
+  });
+
+  it("keepsOnlyTheSchemeOfAnOpaqueUrlThatCouldCarryAnything", () => {
+    expect(redactCapturedUrl("javascript:fetch('/x',{headers:{a:'SEEKRIT'}})")).toBe(
+      "javascript:<redacted>",
+    );
+  });
+
+  it("redactsACustomSchemeThatDoesHaveAnAuthorityLikeAnyOtherUrl", () => {
+    expect(redactCapturedUrl("myapp://auth/callback?token=SEEKRIT")).toBe(
+      "myapp://auth/callback?<redacted>",
+    );
+    expect(redactCapturedUrl("file:///srv/app/index.html")).toBe("file:///srv/app/index.html");
+  });
+
+  it("boundsACapturedUrlSoThePageCannotDecideTheArtifactSize", () => {
+    const huge = `https://app.example/${"a".repeat(CAPTURED_URL_MAX * 2)}`;
+    const out = redactCapturedUrl(huge);
+    expect(out.length).toBe(CAPTURED_URL_MAX + "…<truncated>".length);
+    expect(out.endsWith("…<truncated>")).toBe(true);
+  });
+
+  it("scrubsAnUnparseableTokenBearingUrlByStringSurgery", () => {
+    expect(redactCapturedUrl("/auth/callback?code=SEEKRIT#tok=T")).toBe(
+      "/auth/callback?<redacted>#<redacted>",
+    );
+  });
+});
+
+describe("ambient network capture — the quiet clock", () => {
+  it("isInfinitelyQuietBeforeAnyRequestAndZeroWhileOneAwaitsItsAnswer", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    expect(r.quietMs()).toBe(Number.POSITIVE_INFINITY);
+    r.requestWillBeSent(request("1", "https://app.example/api/team"));
+    c.advance(400);
+    expect(r.quietMs()).toBe(0);
+  });
+
+  it("countsQuietFromTheLastAnswerNotFromTheRequest", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    r.requestWillBeSent(request("1", "https://app.example/api/team"));
+    c.advance(300);
+    r.responseReceived({
+      requestId: "1",
+      response: { url: "https://app.example/api/team", status: 200 },
+    });
+    c.advance(120);
+    expect(r.quietMs()).toBe(120);
+  });
+
+  it("aFailedRequestSettlesTheClockLikeAnAnswer", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    r.requestWillBeSent(request("1", "https://app.example/api/team"));
+    c.advance(50);
+    r.loadingFailed({ requestId: "1", errorText: "net::ERR_ABORTED" });
+    c.advance(30);
+    expect(r.quietMs()).toBe(30);
+  });
+
+  it("stopsHoldingTheClockForARequestUnansweredPastTheHorizon", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    r.requestWillBeSent(request("poll", "https://app.example/api/events"));
+    c.advance(IN_FLIGHT_HORIZON_MS - 1);
+    expect(r.quietMs()).toBe(0);
+    c.advance(1);
+    expect(r.quietMs()).toBe(IN_FLIGHT_HORIZON_MS);
+  });
+});

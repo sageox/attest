@@ -1,0 +1,4 @@
+[attest: 4 earlier console line(s) dropped by the ring buffer]
+[2026-08-26T14:00:00.000Z] log https://storefront.example/app.js:12: cart hydrated with 1 item
+[2026-08-26T14:00:00.000Z] warning https://storefront.example/app.js:48: checkout flag is off for this build
+[2026-08-26T14:00:00.000Z] error https://storefront.example/app.js:91: Uncaught TypeError: cannot read properties of null (reading 'click')

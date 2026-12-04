@@ -1,0 +1,15 @@
+{
+  "name": "sageox-attest",
+  "owner": {
+    "name": "SageOx Inc.",
+    "url": "https://github.com/sageox"
+  },
+  "description": "Attest BDD acceptance framework — Claude Code plugin marketplace.",
+  "plugins": [
+    {
+      "name": "attest",
+      "source": "./",
+      "description": "Compile, run, and review Attest BDD acceptance scenarios — the compile → verify → exec → report loop, app discovery, session backends, and evidence triage for @sageox/attest projects."
+    }
+  ]
+}

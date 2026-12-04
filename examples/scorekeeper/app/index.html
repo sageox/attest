@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Scorekeeper</title>
+    <script defer src="scorekeeper.js"></script>
+    <style>
+      * { box-sizing: border-box; }
+      body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 1rem; background: #f4f5eb; color: #193e36; font-family: "DM Sans", system-ui, sans-serif; }
+      main { width: min(100%, 28rem); padding: 2.25rem; border: 1px solid #b5c5b1; border-radius: 1rem; background: #fffef6; }
+      h1 { margin: 0; font-size: 2rem; letter-spacing: -0.04em; }
+      .display { display: grid; justify-items: center; gap: 0.25rem; margin: 1.75rem 0 1.25rem; padding: 1.25rem; border-radius: 0.5rem; background: #163d35; color: #e6ffab; }
+      label { font-size: 0.875rem; }
+      output { font: 700 6rem/1.1 ui-monospace, monospace; }
+      .controls { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+      button { font: inherit; cursor: pointer; border: 1px solid #69887a; border-radius: 0.4rem; background: transparent; color: inherit; padding: 0.75rem; }
+      button:hover { background: #e7edda; }
+      button:focus-visible { outline: 3px solid #2479a3; outline-offset: 2px; }
+      #add { background: #194f43; color: white; }
+      #reset { margin-inline-start: auto; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Scorekeeper</h1>
+      <div class="display">
+        <label for="score">Current score</label>
+        <output id="score">0</output>
+      </div>
+      <div class="controls">
+        <button id="add" type="button">Add point</button>
+        <button id="remove" type="button">Remove point</button>
+        <button id="reset" type="button">Reset</button>
+      </div>
+    </main>
+  </body>
+</html>

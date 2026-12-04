@@ -1,0 +1,404 @@
+{
+  "version": 4,
+  "runId": "run_browser_diagnostics",
+  "engine": {
+    "name": "@sageox/attest",
+    "version": "0.0.0-golden",
+    "corpusHash": "sha256:c2ba580dcb05462ffa14e9fae12d530c8b7ecbd094362f6898bf76a6de3f01d0",
+    "corpusRoot": "acceptance"
+  },
+  "createdAt": "2026-08-26T14:00:00.000Z",
+  "durationMs": 0,
+  "finalizeStatus": "failed",
+  "scenarios": [
+    {
+      "scenarioInstanceId": "features-browser-diagnostics-the-checkout-button-cannot-be-found-i0-6bb31504",
+      "feature": "features/browser-diagnostics.feature",
+      "report": {
+        "version": 2,
+        "scenario": "The checkout button cannot be found",
+        "rule": null,
+        "outcome": "failed",
+        "sessionStatus": "completed",
+        "startedAt": "2026-08-26T14:00:00.000Z",
+        "durationMs": 0,
+        "sessions": [
+          {
+            "persona": "tina",
+            "sessionId": "sid_browser_diagnostics_1",
+            "baseRelease": null
+          }
+        ],
+        "steps": [
+          {
+            "stepText": "Tina opens the storefront",
+            "phase": "when",
+            "persona": "tina",
+            "source": {
+              "l2File": "business-actions/open-storefront.md",
+              "kind": "action"
+            },
+            "status": "passed",
+            "startedAt": "2026-08-26T14:00:00.000Z",
+            "durationMs": 0,
+            "operations": [
+              {
+                "call": {
+                  "surface": "web",
+                  "module": "storefront",
+                  "verb": "open"
+                },
+                "status": "passed",
+                "durationMs": 0,
+                "body": {
+                  "path": "/"
+                },
+                "diagnostics": [
+                  {
+                    "severity": "info",
+                    "code": "attest.web.dispatch",
+                    "message": "web goto → / (timeout 30000ms)",
+                    "detail": {
+                      "action": "goto",
+                      "effectiveTimeoutMs": 30000
+                    }
+                  },
+                  {
+                    "severity": "info",
+                    "code": "attest.web.cache-decision",
+                    "message": "web cache bypass for web-goto",
+                    "detail": {
+                      "action": "goto",
+                      "slug": "web-goto",
+                      "status": "bypass",
+                      "cacheRoot": ".attest/cache/web",
+                      "promoted": false
+                    }
+                  }
+                ],
+                "evidence": [
+                  {
+                    "kind": "screenshot",
+                    "path": "web/001-goto.png",
+                    "label": "goto after-screenshot"
+                  }
+                ],
+                "envelope": {
+                  "version": 1,
+                  "status": "completed",
+                  "data": {
+                    "settled": true
+                  },
+                  "diagnostics": [
+                    {
+                      "severity": "info",
+                      "code": "attest.web.dispatch",
+                      "message": "web goto → / (timeout 30000ms)",
+                      "detail": {
+                        "action": "goto",
+                        "effectiveTimeoutMs": 30000
+                      }
+                    },
+                    {
+                      "severity": "info",
+                      "code": "attest.web.cache-decision",
+                      "message": "web cache bypass for web-goto",
+                      "detail": {
+                        "action": "goto",
+                        "slug": "web-goto",
+                        "status": "bypass",
+                        "cacheRoot": ".attest/cache/web",
+                        "promoted": false
+                      }
+                    }
+                  ],
+                  "evidence": [
+                    {
+                      "kind": "screenshot",
+                      "path": "web/001-goto.png",
+                      "label": "goto after-screenshot"
+                    }
+                  ],
+                  "llm": [],
+                  "subActions": [
+                    {
+                      "seq": 1,
+                      "executor": "web",
+                      "kind": "goto",
+                      "label": "/",
+                      "status": "completed",
+                      "durationMs": 0,
+                      "failureMessage": null,
+                      "cacheStatus": "bypass",
+                      "llm": null,
+                      "evidence": [
+                        {
+                          "kind": "screenshot",
+                          "path": "web/001-goto.png",
+                          "label": "goto after-screenshot"
+                        }
+                      ]
+                    }
+                  ],
+                  "verbTitle": "Open the storefront",
+                  "timing": {
+                    "startedAt": "2026-08-26T14:00:00.000Z",
+                    "durationMs": 0
+                  }
+                },
+                "checks": [
+                  {
+                    "check": "the storefront finished loading",
+                    "expr": ".data.settled == true",
+                    "outcome": "passed",
+                    "actual": null
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "stepText": "Tina should reach the checkout page",
+            "phase": "then",
+            "persona": "tina",
+            "source": {
+              "l2File": "verifications/checkout-reached.md",
+              "kind": "verification"
+            },
+            "status": "failed",
+            "startedAt": "2026-08-26T14:00:00.000Z",
+            "durationMs": 0,
+            "operations": [
+              {
+                "call": {
+                  "surface": "web",
+                  "module": "storefront",
+                  "verb": "clickCheckout"
+                },
+                "status": "failed",
+                "durationMs": 0,
+                "diagnostics": [
+                  {
+                    "severity": "info",
+                    "code": "attest.web.dispatch",
+                    "message": "web act → web:fail (timeout 30000ms)",
+                    "detail": {
+                      "action": "act",
+                      "effectiveTimeoutMs": 30000
+                    }
+                  },
+                  {
+                    "severity": "info",
+                    "code": "attest.web.cache-decision",
+                    "message": "web cache miss for web-act-web-fail-74fea641",
+                    "detail": {
+                      "action": "act",
+                      "slug": "web-act-web-fail-74fea641",
+                      "status": "miss",
+                      "cacheRoot": ".attest/cache/web",
+                      "promoted": false
+                    }
+                  },
+                  {
+                    "severity": "error",
+                    "code": "attest.web.action-failed",
+                    "message": "web act could not perform its action",
+                    "detail": {
+                      "offender": "web"
+                    }
+                  },
+                  {
+                    "severity": "error",
+                    "code": "attest.runner.step-failed",
+                    "message": "the checkout button was clicked: .data.acted == true but got false"
+                  }
+                ],
+                "evidence": [
+                  {
+                    "kind": "screenshot",
+                    "path": "web/002-act.png",
+                    "label": "act failure-screenshot"
+                  },
+                  {
+                    "kind": "dom",
+                    "path": "web/002-act.html",
+                    "label": "act failure-dom"
+                  },
+                  {
+                    "kind": "console",
+                    "path": "web/002-act.log",
+                    "label": "act failure-console"
+                  }
+                ],
+                "envelope": {
+                  "version": 1,
+                  "status": "completed",
+                  "data": {
+                    "acted": false,
+                    "message": "action not performed"
+                  },
+                  "diagnostics": [
+                    {
+                      "severity": "info",
+                      "code": "attest.web.dispatch",
+                      "message": "web act → web:fail (timeout 30000ms)",
+                      "detail": {
+                        "action": "act",
+                        "effectiveTimeoutMs": 30000
+                      }
+                    },
+                    {
+                      "severity": "info",
+                      "code": "attest.web.cache-decision",
+                      "message": "web cache miss for web-act-web-fail-74fea641",
+                      "detail": {
+                        "action": "act",
+                        "slug": "web-act-web-fail-74fea641",
+                        "status": "miss",
+                        "cacheRoot": ".attest/cache/web",
+                        "promoted": false
+                      }
+                    },
+                    {
+                      "severity": "error",
+                      "code": "attest.web.action-failed",
+                      "message": "web act could not perform its action",
+                      "detail": {
+                        "offender": "web"
+                      }
+                    }
+                  ],
+                  "evidence": [
+                    {
+                      "kind": "screenshot",
+                      "path": "web/002-act.png",
+                      "label": "act failure-screenshot"
+                    },
+                    {
+                      "kind": "dom",
+                      "path": "web/002-act.html",
+                      "label": "act failure-dom"
+                    },
+                    {
+                      "kind": "console",
+                      "path": "web/002-act.log",
+                      "label": "act failure-console"
+                    }
+                  ],
+                  "llm": [],
+                  "subActions": [
+                    {
+                      "seq": 1,
+                      "executor": "web",
+                      "kind": "act",
+                      "label": "web:fail",
+                      "status": "failed",
+                      "durationMs": 0,
+                      "failureMessage": "action not performed",
+                      "cacheStatus": "miss",
+                      "llm": {
+                        "prompt": "web:fail",
+                        "actionDescription": null,
+                        "actions": []
+                      },
+                      "evidence": [
+                        {
+                          "kind": "screenshot",
+                          "path": "web/002-act.png",
+                          "label": "act failure-screenshot"
+                        },
+                        {
+                          "kind": "dom",
+                          "path": "web/002-act.html",
+                          "label": "act failure-dom"
+                        },
+                        {
+                          "kind": "console",
+                          "path": "web/002-act.log",
+                          "label": "act failure-console"
+                        }
+                      ]
+                    }
+                  ],
+                  "verbTitle": "Click through to checkout",
+                  "timing": {
+                    "startedAt": "2026-08-26T14:00:00.000Z",
+                    "durationMs": 0
+                  }
+                },
+                "checks": [
+                  {
+                    "check": "the checkout button was clicked",
+                    "expr": ".data.acted == true",
+                    "outcome": "failed",
+                    "actual": false
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pulledEvidence": [
+          {
+            "persona": "tina",
+            "path": "web/001-goto.png"
+          },
+          {
+            "persona": "tina",
+            "path": "web/002-act.png"
+          },
+          {
+            "persona": "tina",
+            "path": "web/002-act.html"
+          },
+          {
+            "persona": "tina",
+            "path": "web/002-act.log"
+          },
+          {
+            "persona": "tina",
+            "path": "web/network.jsonl"
+          }
+        ],
+        "diagnostics": [
+          {
+            "severity": "error",
+            "code": "attest.runner.scenario-failed",
+            "message": "the checkout button was clicked: .data.acted == true but got false"
+          }
+        ],
+        "llm": {
+          "promptTokens": 0,
+          "completionTokens": 0,
+          "reasoningTokens": 0,
+          "cachedInputTokens": 0,
+          "inferenceTimeMs": 0,
+          "costUsd": 0,
+          "verbCallCount": 1,
+          "meteredCallCount": 0,
+          "llmCallCount": 0
+        }
+      }
+    }
+  ],
+  "network": {
+    "allowHosts": [],
+    "enforced": false,
+    "unrestricted": false
+  },
+  "browser": {
+    "mode": "simulated"
+  },
+  "diagnostics": [],
+  "llmTotals": {
+    "promptTokens": 0,
+    "completionTokens": 0,
+    "reasoningTokens": 0,
+    "cachedInputTokens": 0,
+    "inferenceTimeMs": 0,
+    "costUsd": 0,
+    "verbCallCount": 1,
+    "meteredCallCount": 0,
+    "llmCallCount": 0
+  }
+}

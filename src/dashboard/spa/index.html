@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>Attest</title>
+    <!-- Order matters: scenario.css declares the same :root tokens the
+         dashboard chrome (style.css) uses. style.css ships overrides for
+         dashboard-only chrome (header, screencast, sessions table) and
+         must load second. -->
+    <link rel="stylesheet" href="./scenario.css" />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <!--
+      Single root node. main.ts owns all rendering — there's no static
+      shell because the two views (sessions list, session detail) share
+      no chrome and switching between them is a full re-render. Keeping
+      the HTML body minimal avoids a flash of placeholder content
+      between the document load and the first SPA render.
+    -->
+    <main id="app" data-state="boot">
+      <noscript>
+        <p style="padding: 2rem">
+          The Attest dashboard requires JavaScript. Run
+          <code>node src/dashboard/spa/build.mjs</code> if the bundle is missing.
+        </p>
+      </noscript>
+    </main>
+    <script type="module" src="./bundle.js"></script>
+  </body>
+</html>

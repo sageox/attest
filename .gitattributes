@@ -1,0 +1,4 @@
+# The golden-run fixture project is compiled at test time and its manifest
+# hash is committed into every golden report (engine.corpusHash): a CRLF
+# checkout would hash different bytes and make the fixtures unregenerable.
+tests/fixtures/golden-runs/app/** text eol=lf

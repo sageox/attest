@@ -1,0 +1,345 @@
+{
+  "version": 4,
+  "runId": "run_assertion_failure",
+  "engine": {
+    "name": "@sageox/attest",
+    "version": "0.0.0-golden",
+    "corpusHash": "sha256:c2ba580dcb05462ffa14e9fae12d530c8b7ecbd094362f6898bf76a6de3f01d0",
+    "corpusRoot": "acceptance"
+  },
+  "createdAt": "2026-08-26T10:00:00.000Z",
+  "durationMs": 0,
+  "finalizeStatus": "failed",
+  "scenarios": [
+    {
+      "scenarioInstanceId": "features-assertion-failure-tina-expects-two-items-in-the-cart-i0-c98b31d8",
+      "feature": "features/assertion-failure.feature",
+      "report": {
+        "version": 2,
+        "scenario": "Tina expects two items in the cart",
+        "rule": null,
+        "outcome": "failed",
+        "sessionStatus": "completed",
+        "startedAt": "2026-08-26T10:00:00.000Z",
+        "durationMs": 0,
+        "sessions": [
+          {
+            "persona": "tina",
+            "sessionId": "sid_assertion_failure_1",
+            "baseRelease": null
+          }
+        ],
+        "steps": [
+          {
+            "stepText": "Tina opens the storefront",
+            "phase": "when",
+            "persona": "tina",
+            "source": {
+              "l2File": "business-actions/open-storefront.md",
+              "kind": "action"
+            },
+            "status": "passed",
+            "startedAt": "2026-08-26T10:00:00.000Z",
+            "durationMs": 0,
+            "operations": [
+              {
+                "call": {
+                  "surface": "web",
+                  "module": "storefront",
+                  "verb": "open"
+                },
+                "status": "passed",
+                "durationMs": 0,
+                "body": {
+                  "path": "/"
+                },
+                "diagnostics": [
+                  {
+                    "severity": "info",
+                    "code": "attest.web.dispatch",
+                    "message": "web goto → / (timeout 30000ms)",
+                    "detail": {
+                      "action": "goto",
+                      "effectiveTimeoutMs": 30000
+                    }
+                  },
+                  {
+                    "severity": "info",
+                    "code": "attest.web.cache-decision",
+                    "message": "web cache bypass for web-goto",
+                    "detail": {
+                      "action": "goto",
+                      "slug": "web-goto",
+                      "status": "bypass",
+                      "cacheRoot": ".attest/cache/web",
+                      "promoted": false
+                    }
+                  }
+                ],
+                "evidence": [
+                  {
+                    "kind": "screenshot",
+                    "path": "web/001-goto.png",
+                    "label": "goto after-screenshot"
+                  }
+                ],
+                "envelope": {
+                  "version": 1,
+                  "status": "completed",
+                  "data": {
+                    "settled": true
+                  },
+                  "diagnostics": [
+                    {
+                      "severity": "info",
+                      "code": "attest.web.dispatch",
+                      "message": "web goto → / (timeout 30000ms)",
+                      "detail": {
+                        "action": "goto",
+                        "effectiveTimeoutMs": 30000
+                      }
+                    },
+                    {
+                      "severity": "info",
+                      "code": "attest.web.cache-decision",
+                      "message": "web cache bypass for web-goto",
+                      "detail": {
+                        "action": "goto",
+                        "slug": "web-goto",
+                        "status": "bypass",
+                        "cacheRoot": ".attest/cache/web",
+                        "promoted": false
+                      }
+                    }
+                  ],
+                  "evidence": [
+                    {
+                      "kind": "screenshot",
+                      "path": "web/001-goto.png",
+                      "label": "goto after-screenshot"
+                    }
+                  ],
+                  "llm": [],
+                  "subActions": [
+                    {
+                      "seq": 1,
+                      "executor": "web",
+                      "kind": "goto",
+                      "label": "/",
+                      "status": "completed",
+                      "durationMs": 0,
+                      "failureMessage": null,
+                      "cacheStatus": "bypass",
+                      "llm": null,
+                      "evidence": [
+                        {
+                          "kind": "screenshot",
+                          "path": "web/001-goto.png",
+                          "label": "goto after-screenshot"
+                        }
+                      ]
+                    }
+                  ],
+                  "verbTitle": "Open the storefront",
+                  "timing": {
+                    "startedAt": "2026-08-26T10:00:00.000Z",
+                    "durationMs": 0
+                  }
+                },
+                "checks": [
+                  {
+                    "check": "the storefront finished loading",
+                    "expr": ".data.settled == true",
+                    "outcome": "passed",
+                    "actual": null
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "stepText": "Tina should see two items in the cart",
+            "phase": "then",
+            "persona": "tina",
+            "source": {
+              "l2File": "verifications/cart-count.md",
+              "kind": "verification"
+            },
+            "status": "failed",
+            "startedAt": "2026-08-26T10:00:00.000Z",
+            "durationMs": 0,
+            "operations": [
+              {
+                "call": {
+                  "surface": "web",
+                  "module": "storefront",
+                  "verb": "readCart"
+                },
+                "status": "failed",
+                "durationMs": 0,
+                "diagnostics": [
+                  {
+                    "severity": "info",
+                    "code": "attest.web.dispatch",
+                    "message": "web extract → the cart badge count (timeout 30000ms)",
+                    "detail": {
+                      "action": "extract",
+                      "effectiveTimeoutMs": 30000
+                    }
+                  },
+                  {
+                    "severity": "info",
+                    "code": "attest.web.cache-decision",
+                    "message": "web cache miss for web-extract-the-cart-badge-count-d6843dba (promoted)",
+                    "detail": {
+                      "action": "extract",
+                      "slug": "web-extract-the-cart-badge-count-d6843dba",
+                      "status": "miss",
+                      "cacheRoot": ".attest/cache/web",
+                      "promoted": true
+                    }
+                  },
+                  {
+                    "severity": "error",
+                    "code": "attest.runner.step-failed",
+                    "message": "the cart badge shows two items: .data.itemCount == 2 but got 1"
+                  }
+                ],
+                "evidence": [
+                  {
+                    "kind": "screenshot",
+                    "path": "web/002-extract.png",
+                    "label": "extract after-screenshot"
+                  }
+                ],
+                "envelope": {
+                  "version": 1,
+                  "status": "completed",
+                  "data": {
+                    "itemCount": 1
+                  },
+                  "diagnostics": [
+                    {
+                      "severity": "info",
+                      "code": "attest.web.dispatch",
+                      "message": "web extract → the cart badge count (timeout 30000ms)",
+                      "detail": {
+                        "action": "extract",
+                        "effectiveTimeoutMs": 30000
+                      }
+                    },
+                    {
+                      "severity": "info",
+                      "code": "attest.web.cache-decision",
+                      "message": "web cache miss for web-extract-the-cart-badge-count-d6843dba (promoted)",
+                      "detail": {
+                        "action": "extract",
+                        "slug": "web-extract-the-cart-badge-count-d6843dba",
+                        "status": "miss",
+                        "cacheRoot": ".attest/cache/web",
+                        "promoted": true
+                      }
+                    }
+                  ],
+                  "evidence": [
+                    {
+                      "kind": "screenshot",
+                      "path": "web/002-extract.png",
+                      "label": "extract after-screenshot"
+                    }
+                  ],
+                  "llm": [],
+                  "subActions": [
+                    {
+                      "seq": 1,
+                      "executor": "web",
+                      "kind": "extract",
+                      "label": "the cart badge count",
+                      "status": "completed",
+                      "durationMs": 0,
+                      "failureMessage": null,
+                      "cacheStatus": "miss",
+                      "llm": {
+                        "prompt": "the cart badge count",
+                        "actionDescription": null,
+                        "actions": []
+                      },
+                      "evidence": [
+                        {
+                          "kind": "screenshot",
+                          "path": "web/002-extract.png",
+                          "label": "extract after-screenshot"
+                        }
+                      ]
+                    }
+                  ],
+                  "verbTitle": "Read the cart badge",
+                  "timing": {
+                    "startedAt": "2026-08-26T10:00:00.000Z",
+                    "durationMs": 0
+                  }
+                },
+                "checks": [
+                  {
+                    "check": "the cart badge shows two items",
+                    "expr": ".data.itemCount == 2",
+                    "outcome": "failed",
+                    "actual": 1
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "pulledEvidence": [
+          {
+            "persona": "tina",
+            "path": "web/001-goto.png"
+          },
+          {
+            "persona": "tina",
+            "path": "web/002-extract.png"
+          }
+        ],
+        "diagnostics": [
+          {
+            "severity": "error",
+            "code": "attest.runner.scenario-failed",
+            "message": "the cart badge shows two items: .data.itemCount == 2 but got 1"
+          }
+        ],
+        "llm": {
+          "promptTokens": 0,
+          "completionTokens": 0,
+          "reasoningTokens": 0,
+          "cachedInputTokens": 0,
+          "inferenceTimeMs": 0,
+          "costUsd": 0,
+          "verbCallCount": 1,
+          "meteredCallCount": 0,
+          "llmCallCount": 0
+        }
+      }
+    }
+  ],
+  "network": {
+    "allowHosts": [],
+    "enforced": false,
+    "unrestricted": false
+  },
+  "browser": {
+    "mode": "simulated"
+  },
+  "diagnostics": [],
+  "llmTotals": {
+    "promptTokens": 0,
+    "completionTokens": 0,
+    "reasoningTokens": 0,
+    "cachedInputTokens": 0,
+    "inferenceTimeMs": 0,
+    "costUsd": 0,
+    "verbCallCount": 1,
+    "meteredCallCount": 0,
+    "llmCallCount": 0
+  }
+}

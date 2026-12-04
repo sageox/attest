@@ -1,0 +1,19 @@
+{
+  // The SPA is a browser compilation unit: DOM lib, NO node types — anything reachable from
+  // main.ts must stay isomorphic or the bundle would drag node-only code
+  // into the page. Checked by `pnpm typecheck` (second tsc pass); bundled by
+  // build.mjs (esbuild), which does not typecheck.
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": [],
+    "strict": true,
+    "noEmit": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true
+  },
+  "include": ["main.ts"]
+}

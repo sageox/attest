@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Question or discussion
+    url: https://github.com/sageox/attest/discussions
+    about: Ask questions and share ideas with the community.
+  - name: Report a security vulnerability
+    url: https://github.com/sageox/attest/security/advisories/new
+    about: Please report suspected security vulnerabilities privately instead of opening a public issue.
