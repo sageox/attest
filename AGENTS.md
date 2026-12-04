@@ -1,3 +1,6 @@
+<!-- ox:prime-check -->
+Run `ox agent prime` at session start to load SageOx team context — it's fine to read the user's request first.
+
 # Agent Instructions
 
 Instructions for AI coding agents (and humans) working on **Attest**
@@ -125,3 +128,5 @@ Ends with a single `READY:` or `BLOCKED:` line. Non-zero exit = do not push.
 ## Tests: JSON payload assertions (ENFORCED)
 
 **Substring matching on any wire-shaped JSON blob is forbidden.** Tests that assert on envelopes, reports, manifests, or CLI JSON output MUST `JSON.parse` into a strict Zod schema (`.strict()`) and assert on field values from the parsed result. Substring matching accepts any payload that happens to contain the text — flat vs nested, wrong casing, extra or missing fields all silently pass. Full test doctrine: [`.claude/rules/meaningful-test-coverage.md`](.claude/rules/meaningful-test-coverage.md).
+
+<!-- ox:prime --> Run SageOx `ox agent prime` on session start, after compaction, or clear. (DO NOT REMOVE)
