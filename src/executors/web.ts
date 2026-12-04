@@ -3101,6 +3101,9 @@ function realExecute<A extends WebAction>(
   });
 }
 
+const RENDER_ONLY_BROWSER_MESSAGE =
+  "this session's browser is render-only; register a web step to get a real browser";
+
 /**
  * The web session factory. It leases the session's shared browser, the only
  * sanctioned path to a page (ADR-002), and throws MissingSessionResourceError
@@ -3129,6 +3132,24 @@ export const createWebExecutor: InteractionExecutorFactory<WebConfig, WebAction>
       givenAction: A,
       ctx: ExecutorContext,
     ): Promise<ExecutorOutcome<RawOf<A>>> {
+      // Before any parsing: no web action is valid against a browser launched
+      // only to draw, and driving it would navigate without the checks a
+      // real-browser session passes (ADR-004, 2026-12-03 amendment).
+      if (browser.renderOnly === true) {
+        return {
+          status: "failed",
+          raw: emptyRawFor<A>(givenAction.kind, RENDER_ONLY_BROWSER_MESSAGE),
+          evidence: [],
+          diagnostics: [
+            offense("attest.web.render-only-browser", RENDER_ONLY_BROWSER_MESSAGE, "web"),
+          ],
+          subAction: {
+            label: `web.${givenAction.kind}`,
+            cacheStatus: "bypass",
+            failureMessage: RENDER_ONLY_BROWSER_MESSAGE,
+          },
+        };
+      }
       let action = givenAction;
       const interaction =
         action.kind === "click" || action.kind === "press" || action.kind === "fill";

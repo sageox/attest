@@ -515,7 +515,9 @@ export async function execCommand(opts: CommandOptions): Promise<number> {
     files = resolveBundleSessionFiles(bundleDir);
     // Read from the project's install, the same one the bundle's provenance
     // came from, and shipped as content: the backend never gets a host path.
-    executorPackages = collectExecutorPackages(generated.manifest, appDir);
+    executorPackages = collectExecutorPackages(generated.manifest, appDir, (diagnostic) =>
+      opts.stderr(`attest exec: warning: ${diagnostic.message}\n`),
+    );
   } catch (err) {
     opts.stderr(`attest exec: could not build the session bundle: ${(err as Error).message}\n`);
     return EXIT.INFRA;

@@ -1065,6 +1065,8 @@ export async function launchStagehandBrowser(config: StagehandLaunchConfig): Pro
   page: unknown;
   filesystem: "shared";
   cookies?: BrowserCookies;
+  /** Carried to the session's browser resource, where `web` refuses every action. */
+  renderOnly?: true;
   close(): Promise<void>;
   cdpSession: GuestCdpSession | null;
 }> {
@@ -1107,6 +1109,7 @@ export async function launchStagehandBrowser(config: StagehandLaunchConfig): Pro
       : {}),
     // env:LOCAL launches Chromium inside the same guest filesystem.
     filesystem: "shared",
+    ...(config.renderOnly === true ? { renderOnly: true as const } : {}),
     close: async () => {
       handle.dispose();
       await stagehand.close();

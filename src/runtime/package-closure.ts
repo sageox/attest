@@ -10,6 +10,10 @@ import { dirname, join } from "node:path";
 export interface PackageManifest {
   name?: unknown;
   version?: unknown;
+  // Read from disk, so typed as unknown until checked.
+  main?: unknown;
+  exports?: unknown;
+  files?: unknown;
   dependencies?: Record<string, string>;
   optionalDependencies?: Record<string, string>;
   peerDependencies?: Record<string, string>;
@@ -140,42 +144,68 @@ export function walkPackageClosure(
 }
 
 /**
- * npm-style nested placement: one root winner per name, and every edge the
- * root slot does not satisfy nested under its dependent, so two versions of a
- * name coexist (a flat copy of a pnpm store would collapse them). Parents come
- * before their children, so a caller that copies in order and then clears each
- * copy's own `node_modules` never removes a child it already placed.
+ * npm-style nested placement: one root winner per name, and every edge nested
+ * under its dependent unless the copy Node would resolve from the dependent's
+ * slot (its own `node_modules`, then each enclosing package's, then the root)
+ * is already the instance the host resolved. The root slot alone is not enough:
+ * a nearer copy of another version shadows it. Two versions of a name coexist
+ * (a flat copy of a pnpm store would collapse them). Parents come before their
+ * children, so a caller that copies in order and then clears each copy's own
+ * `node_modules` never removes a child it already placed.
  */
 export function closureLayout(closure: PackageClosure): PlacedPackage[] {
   const { instances, rootPick } = closure;
   const out: PlacedPackage[] = [];
-  const placed = new Set<string>();
+  // dest → the instance dir staged there.
+  const slots = new Map<string, string>();
   const place = (instance: PackageInstance, dest: string): void => {
-    if (placed.has(dest)) return;
-    placed.add(dest);
+    slots.set(dest, instance.dir);
     out.push({ instance, dest });
+  };
+  // What Node finds for `name` from the package staged at `dest`.
+  const visibleFrom = (dest: string, name: string): string | undefined => {
+    const enclosing = dest.split("/node_modules/");
+    for (let depth = enclosing.length; depth > 0; depth -= 1) {
+      const hit = slots.get(
+        `${enclosing.slice(0, depth).join("/node_modules/")}/node_modules/${name}`,
+      );
+      if (hit !== undefined) return hit;
+    }
+    return slots.get(name);
+  };
+  // `path` is the instance dirs from the root slot down to `dest`.
+  const placeNested = (instance: PackageInstance, dest: string, path: readonly string[]): void => {
+    // Every child slot is filled before any child is walked, so a descendant
+    // deciding what it can see never misses a sibling placed after it.
+    const children: { child: PackageInstance; childDest: string }[] = [];
+    for (const [name, dir] of instance.deps) {
+      if (visibleFrom(dest, name) === dir) continue;
+      const child = instances.get(dir);
+      if (child === undefined) continue;
+      // A cycle across two versions (a@1 → … → a@2 → … → a@1) nests a copy
+      // inside its own copy. One repeat can still close, the inner copy finding
+      // what it needs above it; a third copy on one path is taken as a loop and
+      // refused rather than recursed into until the stack runs out.
+      if (path.filter((seen) => seen === dir).length >= 2) {
+        throw new Error(
+          `cannot lay out ${child.name} (${dir}) under ${dest}: its dependencies cycle across two versions of a package, which a nested node_modules tree cannot hold. Dedupe the install (\`npm dedupe\` or \`pnpm dedupe\`) and retry.`,
+        );
+      }
+      const childDest = `${dest}/node_modules/${name}`;
+      place(child, childDest);
+      children.push({ child, childDest });
+    }
+    for (const { child, childDest } of children) {
+      placeNested(child, childDest, [...path, child.dir]);
+    }
   };
   for (const [name, dir] of rootPick) {
     const instance = instances.get(dir);
     if (instance !== undefined) place(instance, name);
   }
-  const nested = new Set<string>();
-  const placeNested = (instance: PackageInstance, dest: string): void => {
-    const key = `${dest}::${instance.dir}`;
-    if (nested.has(key)) return;
-    nested.add(key);
-    for (const [name, dir] of instance.deps) {
-      if (rootPick.get(name) === dir) continue; // the root slot serves it
-      const child = instances.get(dir);
-      if (child === undefined) continue;
-      const childDest = `${dest}/node_modules/${name}`;
-      place(child, childDest);
-      placeNested(child, childDest);
-    }
-  };
   for (const [name, dir] of rootPick) {
     const instance = instances.get(dir);
-    if (instance !== undefined) placeNested(instance, name);
+    if (instance !== undefined) placeNested(instance, name, [dir]);
   }
   return out;
 }

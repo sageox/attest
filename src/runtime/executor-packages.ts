@@ -9,9 +9,10 @@
 
 import { createHash } from "node:crypto";
 import { type Dirent, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { join, posix } from "node:path";
+import { join, matchesGlob, posix, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AttestError, offense } from "../app/errors.js";
+import type { Diagnostic } from "../contracts/diagnostic.js";
 import {
   type ExecutorPackageProvenance,
   type ProjectBundleManifest,
@@ -20,6 +21,7 @@ import {
 import { FRAMEWORK_PACKAGE } from "./framework-package.js";
 import {
   type ClosureEdge,
+  type PackageInstance,
   type PackageManifest,
   STRIPPED_SUFFIXES,
   closureLayout,
@@ -113,14 +115,17 @@ export function resolveExecutorPackage(
 /**
  * Followed: `dependencies` and required peers. Not followed:
  *  - `optionalDependencies`: usually host-platform native addons that cannot
- *    load in a Linux guest; a package must work without them.
+ *    load in a Linux guest; a package must work without them. A name listed
+ *    there is optional even when `dependencies` or `peerDependencies` names it
+ *    too: npm lets the optional entry win.
  *  - the framework: the session runtime IS `@sageox/attest`, so a package's
  *    peer on it resolves to the daemon's own modules, never a second copy.
  *  - `@types/*`: nothing at runtime.
  */
 function executorPackageEdges(manifest: PackageManifest): ClosureEdge[] {
+  const optional = new Set(Object.keys(manifest.optionalDependencies ?? {}));
   const skipped = (name: string): boolean =>
-    name === FRAMEWORK_PACKAGE || name.startsWith("@types/");
+    name === FRAMEWORK_PACKAGE || name.startsWith("@types/") || optional.has(name);
   const edges = new Map<string, boolean>();
   for (const name of Object.keys(manifest.dependencies ?? {})) edges.set(name, true);
   for (const name of Object.keys(manifest.peerDependencies ?? {})) {
@@ -133,43 +138,143 @@ function executorPackageEdges(manifest: PackageManifest): ClosureEdge[] {
 }
 
 /**
- * Every file of one installed instance, minus its own `node_modules` (the
- * layout decides where its dependencies go) and the stripped suffixes.
- * Symlinks are followed, as a copy with `dereference` would.
+ * Never collected, at any depth: version control and the files that hold a
+ * developer's credentials. A linked or workspace package is a working tree, not
+ * a published tarball, and every session of the run would receive these bytes.
  */
-function readInstanceFiles(dir: string): { rel: string; bytes: Uint8Array; executable: boolean }[] {
-  const out: { rel: string; bytes: Uint8Array; executable: boolean }[] = [];
+const NEVER_COLLECTED = new Set([
+  ".git",
+  ".hg",
+  ".svn",
+  ".npmrc",
+  ".yarnrc",
+  ".yarnrc.yml",
+  ".netrc",
+  ".pypirc",
+  ".aws",
+  ".ssh",
+]);
+
+function neverCollected(name: string): boolean {
+  return NEVER_COLLECTED.has(name) || name === ".env" || name.startsWith(".env.");
+}
+
+// `./dist/` and `/dist` name the same entry as `dist`.
+function packagePathOf(entry: string): string {
+  return entry.replace(/^\.?\/+/, "").replace(/\/+$/, "");
+}
+
+/** Whether `rel`, or a directory above it, is `pattern` or matches it as a glob. */
+function covers(pattern: string, rel: string): boolean {
+  if (pattern === "") return true;
+  let path = rel;
+  for (;;) {
+    if (path === pattern || matchesGlob(path, pattern)) return true;
+    const slash = path.lastIndexOf("/");
+    if (slash === -1) return false;
+    path = path.slice(0, slash);
+  }
+}
+
+/** Every string leaf of an `exports` value: conditions, arrays and subpaths alike. */
+function exportTargets(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap(exportTargets);
+  if (typeof value === "object" && value !== null)
+    return Object.values(value).flatMap(exportTargets);
+  return [];
+}
+
+/**
+ * Whether npm would publish `rel`, when the package lists `files`: the listed
+ * entries (a file, a directory and everything under it, or a glob), plus
+ * `package.json`, `README*`, `LICENSE*`/`LICENCE*` and the `main` and `exports`
+ * targets. Undefined without `files`: every file is a candidate, as npm packs
+ * everything it does not ignore.
+ */
+function publishedBy(manifest: PackageManifest): ((rel: string) => boolean) | undefined {
+  if (!Array.isArray(manifest.files)) return undefined;
+  const listed = manifest.files
+    .filter((entry): entry is string => typeof entry === "string")
+    .map(packagePathOf);
+  if (typeof manifest.main === "string") listed.push(packagePathOf(manifest.main));
+  // An export target is a literal path, or a subpath pattern whose one `*`
+  // stands for any string, `/` included (Node's resolution, not a glob).
+  const exported = exportTargets(manifest.exports)
+    .filter((target) => target.startsWith("./"))
+    .map(packagePathOf);
+  return (rel) =>
+    rel === "package.json" ||
+    (!rel.includes("/") && /^(readme|license|licence)/i.test(rel)) ||
+    listed.some((entry) => covers(entry, rel)) ||
+    exported.some((target) => {
+      const star = target.indexOf("*");
+      if (star === -1) return covers(target, rel);
+      const before = target.slice(0, star);
+      const after = target.slice(star + 1);
+      return (
+        rel.length >= before.length + after.length && rel.startsWith(before) && rel.endsWith(after)
+      );
+    });
+}
+
+interface InstanceFiles {
+  files: { rel: string; bytes: Uint8Array; executable: boolean }[];
+  /** Instance-relative paths of links whose target is outside the instance. */
+  linksOutside: string[];
+}
+
+/**
+ * The files of one installed instance a session receives: what npm would
+ * publish from it, minus its own `node_modules` (the layout decides where its
+ * dependencies go), the stripped suffixes, and anything {@link neverCollected}.
+ * Symlinks are followed, as a copy with `dereference` would, but only to a
+ * target inside the instance's own real directory: a link out of it is left
+ * out and reported, never read.
+ */
+function readInstanceFiles(instance: PackageInstance): InstanceFiles {
+  // Already a real path: the closure walk dedupes instances on it.
+  const root = instance.dir;
+  const published = publishedBy(instance.manifest);
+  const out: InstanceFiles = { files: [], linksOutside: [] };
   const seenDirs = new Set<string>();
-  const walk = (abs: string, rel: string): void => {
-    const real = realpathSync(abs);
+  const walk = (real: string, rel: string): void => {
     // A symlink cycle inside a package would otherwise never end.
     if (seenDirs.has(real)) return;
     seenDirs.add(real);
     let entries: Dirent[];
     try {
-      entries = readdirSync(abs, { withFileTypes: true });
+      entries = readdirSync(real, { withFileTypes: true });
     } catch {
       return;
     }
     entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     for (const entry of entries) {
       if (rel === "" && entry.name === "node_modules") continue;
-      const childAbs = join(abs, entry.name);
+      if (neverCollected(entry.name)) continue;
       const childRel = rel === "" ? entry.name : `${rel}/${entry.name}`;
-      const stat = statSync(childAbs);
+      const childReal = realpathSync(join(real, entry.name));
+      if (childReal !== root && !childReal.startsWith(`${root}${sep}`)) {
+        out.linksOutside.push(childRel);
+        continue;
+      }
+      // An innocently named link to a credential file is still that file.
+      if (relative(root, childReal).split(sep).some(neverCollected)) continue;
+      const stat = statSync(childReal);
       if (stat.isDirectory()) {
-        walk(childAbs, childRel);
+        walk(childReal, childRel);
       } else if (stat.isFile()) {
         if (STRIPPED_SUFFIXES.some((suffix) => entry.name.endsWith(suffix))) continue;
-        out.push({
+        if (published !== undefined && !published(childRel)) continue;
+        out.files.push({
           rel: childRel,
-          bytes: readFileSync(childAbs),
+          bytes: readFileSync(childReal),
           executable: (stat.mode & 0o111) !== 0,
         });
       }
     }
   };
-  walk(dir, "");
+  walk(root, "");
   return out;
 }
 
@@ -180,6 +285,7 @@ function readInstanceFiles(dir: string): { rel: string; bytes: Uint8Array; execu
 function collectPackage(
   executorId: string,
   resolved: ExecutorPackageProvenance & { dir: string },
+  onDiagnostic: (diagnostic: Diagnostic) => void,
 ): ExecutorPackage {
   const closure = walkPackageClosure(
     [{ name: resolved.name, dir: resolved.dir }],
@@ -191,6 +297,7 @@ function collectPackage(
       ),
   );
   const files: ExecutorPackageFile[] = [];
+  const linksOutside: string[] = [];
   for (const placed of closureLayout(closure)) {
     // The package itself is the root of its own tree; everything else lands
     // in that tree's node_modules, so its dependencies never contend with the
@@ -199,13 +306,25 @@ function collectPackage(
       placed.instance.dir === resolved.dir && placed.dest === resolved.name
         ? ""
         : `node_modules/${placed.dest}`;
-    for (const file of readInstanceFiles(placed.instance.dir)) {
+    const at = (rel: string): string => (base === "" ? rel : `${base}/${rel}`);
+    const read = readInstanceFiles(placed.instance);
+    for (const file of read.files) {
       files.push({
-        path: base === "" ? file.rel : `${base}/${file.rel}`,
+        path: at(file.rel),
         content: { kind: "bytes", bytes: file.bytes },
         ...(file.executable ? { executable: true as const } : {}),
       });
     }
+    linksOutside.push(...read.linksOutside.map(at));
+  }
+  if (linksOutside.length > 0) {
+    linksOutside.sort();
+    onDiagnostic({
+      severity: "warning",
+      code: "attest.executor-package.link-outside-package",
+      message: `executor package ${resolved.name}: left out ${linksOutside.length} symlink(s) whose target is outside the installed package (${linksOutside.join(", ")}). A session receives only files inside each package; if one is needed at runtime, make it a real file of the package.`,
+      detail: { offender: resolved.name, count: linksOutside.length, paths: linksOutside },
+    });
   }
   files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return { name: resolved.name, version: resolved.version, files };
@@ -215,11 +334,13 @@ function collectPackage(
  * The executor packages a generated bundle declares, as content, resolved
  * from the project again and checked against the bundle's provenance: a
  * reinstall between generation and this read must not ship a version the
- * manifest does not name.
+ * manifest does not name. What was left out of a package for its own safety
+ * (a link outside it) reaches `onDiagnostic` as a warning.
  */
 export function collectExecutorPackages(
   manifest: ProjectBundleManifest,
   appDir: URL,
+  onDiagnostic: (diagnostic: Diagnostic) => void = () => undefined,
 ): ExecutorPackage[] {
   const out: ExecutorPackage[] = [];
   const seen = new Set<string>();
@@ -233,7 +354,7 @@ export function collectExecutorPackages(
         entry.id,
       );
     }
-    out.push(collectPackage(entry.id, resolved));
+    out.push(collectPackage(entry.id, resolved, onDiagnostic));
   }
   return out.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }

@@ -28,6 +28,12 @@ export interface BrowserSessionResource extends BrowserResource {
    * Absence refuses path selection, including remote/borrowed browsers. */
   readonly filesystem?: "shared";
   readonly cookies?: BrowserCookies;
+  /**
+   * Chromium launched only to draw screens (`browser: "render"`). Navigating
+   * it would skip every check a real-browser session passes, so `web` refuses
+   * every action against it.
+   */
+  readonly renderOnly?: true;
   readonly page: unknown;
   /**
    * Absent when the session was built without an artifacts directory; the
@@ -216,6 +222,7 @@ export function createBrowserResource(
     page: unknown;
     filesystem?: "shared";
     cookies?: BrowserCookies;
+    renderOnly?: true;
     close(): Promise<void>;
   }>,
   evidenceOpts?: BrowserEvidenceOptions,
@@ -223,7 +230,7 @@ export function createBrowserResource(
   const evidence =
     evidenceOpts !== undefined ? { evidence: createBrowserEvidenceWriter(evidenceOpts) } : {};
   if (launch) {
-    return launch().then(({ page, close, filesystem, cookies }) => {
+    return launch().then(({ page, close, filesystem, cookies, renderOnly }) => {
       let closing: Promise<void> | undefined;
       const closeOnce = () => {
         closing ??= Promise.resolve().then(close);
@@ -237,6 +244,7 @@ export function createBrowserResource(
           page,
           filesystem,
           cookies,
+          ...(renderOnly === true ? { renderOnly } : {}),
           operations,
           ...evidence,
         },

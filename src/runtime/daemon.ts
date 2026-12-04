@@ -275,11 +275,16 @@ export interface CreateDaemonSessionOptions {
    * a host-process harness points it at the tree it materialized.
    */
   executorPackages?: ExecutorPackageSource;
-  /** Builds a real browser page. When omitted the browser resource is the ADR-002 dry-run stub. */
+  /**
+   * Builds a real browser page. When omitted the browser resource is the
+   * ADR-002 dry-run stub. `renderOnly` marks a browser launched only to draw
+   * screens: nothing may navigate it, and `web` refuses every action.
+   */
   launchBrowser?: () => Promise<{
     page: unknown;
     filesystem?: "shared";
     cookies?: BrowserCookies;
+    renderOnly?: true;
     close(): Promise<void>;
   }>;
 }

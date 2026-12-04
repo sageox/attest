@@ -641,7 +641,8 @@ Decision 10 gains a third provenance:
   only at the manifest's version.
 
 **Still refused:** a bare specifier without that provenance, a package subpath,
-`optionalDependencies`, and a second copy of the framework.
+`optionalDependencies`, a package's credential and VCS files, and a second copy
+of the framework.
 
 **A render-only browser.** An executor declaring `browser: "render"` makes each
 session start Chromium only to draw screens: nothing navigates, no model, no new
@@ -662,10 +663,30 @@ command.
 
 **The closure.** `dependencies` and required peers, in npm's nested layout,
 self-contained under the package's own `node_modules` so they never contend
-with the runtime's packages for a root slot. Types, source maps and Markdown
-are stripped. `optionalDependencies` are never staged: they are usually native
-addons built for the host, which cannot load in a Linux guest, so a package
-must work without them. The framework peer is never followed.
+with the runtime's packages for a root slot. A dependency is nested under its
+dependent unless the copy Node would resolve from there (the nearest
+`node_modules/<name>` walking up the staged tree) is already the one the host
+resolved: a root copy of the right version does not count when a nearer copy
+of another version hides it. A cycle across two versions that would need its
+copies nested without end is refused, naming a dedupe. Types, source maps and
+Markdown are stripped. `optionalDependencies` are never staged, even when
+`dependencies` or `peerDependencies` names the same package (npm lets the
+optional entry win): they are usually native addons built for the host, which
+cannot load in a Linux guest, so a package must work without them. The
+framework peer is never followed.
+
+**Which files.** A linked or workspace package is a working tree, not a
+published tarball, and every session receives what is collected. So each
+package in the closure contributes what npm would publish from it: with a
+`files` list, the listed entries (a file, a directory, or a glob) plus
+`package.json`, `README*`, `LICENSE*`/`LICENCE*` and the `main` and `exports`
+targets; without one, everything outside its own `node_modules`. Never
+collected, at any depth or through a link: `.git`, `.hg`, `.svn`, `.env`,
+`.env.*`, `.npmrc`, `.yarnrc`, `.yarnrc.yml`, `.netrc`, `.pypirc`, `.aws` and
+`.ssh`. Every entry's real path is resolved; a symlink whose target is outside
+its package is left out and counted in an
+`attest.executor-package.link-outside-package` warning, which `attest exec`
+prints.
 
 **The framework peer.** `@sageox/attest` inside a session is a two-file alias
 that re-exports the runtime's own root entry, so a package and the daemon share
@@ -691,6 +712,10 @@ that wants `cli`'s `screen: true` registers `screenExecutor`. The descriptor
 asks for `{ mode: "render" }`; the guest launches with no model and no
 `baseUrl` (so no insecure-origin flag), skips the warm-up navigation, and
 offers no live view. The renderer's tab was already script-free and offline.
+The browser resource is marked render-only, and `web` fails every action
+against it (`attest.web.render-only-browser`) before touching the page: a
+driver that dispatches `web.goto` in a session that asked only to draw would
+otherwise navigate without the real-browser checks below.
 The Shuru adapter skips its web-only refusals (loopback or secret-bound
 `baseUrl`, unset model key, fake microphone) for it. On a backend that cannot
 stand up a browser, a render request is not made, and captures complete with
@@ -721,7 +746,10 @@ addon still fails to load in the guest; that is the package's to fix.
   the staged version equals the manifest's.
 - A backend MUST NOT stage `optionalDependencies` or a second copy of the
   framework for an executor package.
+- Executor package content MUST NOT include a file whose real path is outside
+  its installed package, or a VCS or credential file.
 - Executor package content MUST reach a backend as content, never a host path.
+- `web` MUST fail every action against a render-only browser.
 - A render-only browser MUST NOT navigate, call a model, or widen the session's
   network.
 

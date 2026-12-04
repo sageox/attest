@@ -453,7 +453,8 @@ the sections below explain each rule.
 |---|---|
 | `peerDependencies` | `@sageox/attest`, never a dependency. In a session it resolves to the session runtime itself. |
 | `dependencies` | Staged with the package. Keep them pure JavaScript: they run in a Linux guest. |
-| `optionalDependencies` | Never staged. Put native addons here and fall back without them. |
+| `optionalDependencies` | Never staged, even when `dependencies` also names the package. Put native addons here and fall back without them. |
+| `files` | What sessions receive, as npm would publish it. Credential and VCS files never ship. |
 | `exports` | The factory is a named export of the root entry. Subpaths are not importable. |
 
 <details><summary>Why dependencies must be pure JavaScript</summary>
@@ -466,6 +467,21 @@ the sections below explain each rule.
 - Attest copies the package and its `dependencies` closure from the adopter's
   install into the session, without type declarations, source maps or
   Markdown. The adopter's lockfile decides every version.
+
+</details>
+
+<details><summary>Which of your package's files reach a session</summary>
+
+- **With `files`:** what npm would publish. That is the listed entries, plus
+  `package.json`, `README*`, `LICENSE*` and the `main` and `exports` targets.
+- **Without `files`:** everything outside the package's own `node_modules`.
+- **Never:** `.git`, `.hg`, `.svn`, `.env`, `.env.*`, `.npmrc`, `.yarnrc`,
+  `.yarnrc.yml`, `.netrc`, `.pypirc`, `.aws` or `.ssh`, at any depth.
+- **A symlink out of the package** is left out, and `attest exec` warns
+  (`attest.executor-package.link-outside-package`). Make a file the session
+  needs a real file of the package.
+- This matters most for a linked or workspace checkout, which is a working
+  tree rather than a published tarball.
 
 </details>
 
@@ -546,6 +562,8 @@ export function createSerialExecutor(
 
 - Chromium launched only to draw. It never navigates, calls no model, and
   opens no network channel the session did not already have.
+- A `web` action against it fails with `attest.web.render-only-browser`. Web
+  steps in the run get the session a real browser instead.
 - `screenExecutor` declares it. `cli` does not, so a project using `cli`'s
   `screen: true` registers `screenExecutor` to get the pictures.
 - On a backend that cannot launch a browser, or under `--dry-run`, captures

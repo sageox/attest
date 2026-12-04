@@ -35,7 +35,10 @@ The human guide is
 - [ ] `dependencies` are pure JavaScript: the Shuru backend runs sessions in a
       Linux guest.
 - [ ] Native addons are `optionalDependencies` with a working fallback: they
-      are never staged.
+      are never staged, even when `dependencies` names them too.
+- [ ] `files` lists everything the factory loads at runtime. Sessions get only
+      what npm would publish, never `.env`, `.npmrc` or VCS files, and no
+      symlink out of the package.
 - [ ] `browser: "render"` only if the factory draws with
       `createScreenCapturer`. It costs every session a Chromium launch.
 - [ ] `"type": "module"` and an `exports` map with an `import` condition.
@@ -50,7 +53,10 @@ The human guide is
   --save-dev <package>".
 - **Staging** copies the package and its `dependencies` closure into the
   session runtime, minus `.d.ts`, `.map` and `.md`, beside an `@sageox/attest`
-  that is the runtime itself.
+  that is the runtime itself. From each package it copies only what npm would
+  publish (`files`, `package.json`, README, LICENSE, `main` and `exports`
+  targets), never credential or VCS files. A symlink out of a package is
+  left out: `attest.executor-package.link-outside-package`.
 - **Binding** imports the package only at the recorded version. Another
   version: `attest.runtime.executor-package-version-mismatch`. Not staged:
   `attest.runtime.executor-package-unavailable`. Wrong export:
@@ -58,6 +64,7 @@ The human guide is
 - **Backend** without `capabilities.supportsExecutorPackages`: `attest exec`
   refuses before any session and names the packages.
 - **Render-only browser:** no navigation, no model, no new network channel.
+  A `web` action against it fails: `attest.web.render-only-browser`.
   Without a browser (`--dry-run`, or a backend that cannot launch one)
   captures complete with `captured: false`.
 
