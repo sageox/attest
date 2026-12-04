@@ -93,16 +93,35 @@ export {
 export { DEFAULT_BUSY_SELECTORS, DEFAULT_HIDE_SELECTORS } from "./web-capture.js";
 
 export {
+  createScreenCapturer,
   createScreenExecutor,
   type EmailScreen,
   type RenderedScreen,
   screenExecutor,
   type ScreenAction,
   type ScreenCaptureAction,
+  type ScreenCaptureOutcome,
   type ScreenCaptureRaw,
+  type ScreenPayload,
   type TerminalScreen,
   type TerminalStatus,
 } from "./screen.js";
+
+// For executors in other packages that read a program's OSC 7501 / 7577
+// reports (a terminal driver): the same reader, observation shape and status
+// waits the cli executor uses, so every executor reports status identically.
+export {
+  ProgramStatusReader,
+  type ProgramStatusReaderOptions,
+  newProgramResumeToken,
+} from "../runtime/program-status.js";
+export {
+  PROGRAM_RESUME_TOKEN_ENV,
+  findProgramStatus,
+  maskProgramObservation,
+  matchesStatusWait,
+  programObservation,
+} from "../runtime/program-observation.js";
 
 export * from "./cli-actions.js";
 export {

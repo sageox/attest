@@ -114,6 +114,8 @@ export {
   type RestCallRaw,
   type ScreenAction,
   type ScreenCaptureAction,
+  type ScreenCaptureOutcome,
+  type ScreenPayload,
   type ScreenCaptureRaw,
   type TerminalScreen,
   type TerminalStatus,
@@ -159,6 +161,7 @@ export {
   createCliExecutor,
   createJudgeExecutor,
   createRestApiExecutor,
+  createScreenCapturer,
   createScreenExecutor,
   createWebExecutor,
   judgeExecutor,
@@ -167,6 +170,14 @@ export {
   screenExecutor,
   webExecutor,
   webSurface,
+  ProgramStatusReader,
+  type ProgramStatusReaderOptions,
+  newProgramResumeToken,
+  PROGRAM_RESUME_TOKEN_ENV,
+  findProgramStatus,
+  maskProgramObservation,
+  matchesStatusWait,
+  programObservation,
 } from "./executors/index.js";
 
 export {
