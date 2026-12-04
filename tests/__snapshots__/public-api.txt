@@ -1,4 +1,4 @@
-# @sageox/attest (251)
+# @sageox/attest (259)
 type  ActionConstructor
 type  ActionConstructors
 type  AliasCorpus
@@ -140,6 +140,13 @@ type  ProcessOutput
 type  ProcessRange
 type  ProcessResult
 type  ProcessStream
+type  ProgramBlockedKind
+type  ProgramEvent
+type  ProgramEventRecord
+type  ProgramObservation
+type  ProgramResumeEvent
+type  ProgramState
+type  ProgramStatusEvent
 type  ProjectBundleManifest
 type  ProjectFixture
 type  ProvisionedSession
@@ -201,6 +208,7 @@ type  SurfaceDefinition
 type  SurfaceId
 type  SurfaceRef
 type  TerminalScreen
+type  TerminalStatus
 type  TimelineWriter
 type  VerbContext
 type  VerbFn

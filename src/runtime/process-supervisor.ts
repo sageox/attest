@@ -9,10 +9,19 @@ import type {
   ProcessActionResult,
   ProcessObservation,
   ProcessStartOptions,
+  ProcessStatusWait,
   ProcessSupervisor,
   ProcessWait,
   ProcessWriteRaw,
 } from "./process-types.js";
+import {
+  PROGRAM_RESUME_TOKEN_ENV,
+  describeStatusWait,
+  findProgramStatus,
+  maskProgramObservation,
+  programObservation,
+} from "./program-observation.js";
+import { ProgramStatusReader, newProgramResumeToken } from "./program-status.js";
 import type { CreateSubprocRunnerOptions } from "./subproc.js";
 
 // Give cooperative shutdown one second, then bound even broken pipe cleanup.
@@ -35,6 +44,10 @@ interface Entry {
   spawnError: NodeJS.ErrnoException | null;
   stdout: ProcessOutputHistory;
   stderr: ProcessOutputHistory;
+  /** OSC 7501 / 7577 reports read from both streams as they arrive. */
+  program: ProgramStatusReader;
+  /** This process's OSC 7577 token; "" when the caller opted out. */
+  resumeToken: string;
   completion: ProcessObservation["completion"];
   listeners: Set<() => void>;
   revision: number;
@@ -112,6 +125,7 @@ export function createProcessSupervisor(
         stdout: e?.stdout.range() ?? { start: 0, end: 0, truncated: false },
         stderr: e?.stderr.range() ?? { start: 0, end: 0, truncated: false },
       },
+      program: programObservation(e?.program),
     };
   }
   function lookup(handle: string): Entry {
@@ -142,6 +156,7 @@ export function createProcessSupervisor(
       stdout: e.stdout.evidenceText(),
       stderr: e.stderr.evidenceText(),
       ranges: observation(e).ranges,
+      program: maskProgramObservation(programObservation(e.program), redact),
     };
     // Freeze bytes before the first await: subsequent output cannot rewrite history.
     const bytes = JSON.stringify(data, null, 2);
@@ -264,6 +279,12 @@ export function createProcessSupervisor(
     )
       throw new ProcessFault("process-limit", `Session already owns ${maxLive} live processes`);
     const ordinal = reserveOrdinal();
+    // Every process gets its own OSC 7577 token, replacing any the host
+    // inherited from a real terminal (Rex sets one): a program under test
+    // must never be able to register a resume command with the terminal
+    // Attest itself runs in. A caller's own value is kept, and "" opts out.
+    const given = options.env?.[PROGRAM_RESUME_TOKEN_ENV];
+    const resumeToken = given ?? newProgramResumeToken();
     const e: Entry = {
       handle: `${generation}-${ordinal}`,
       ordinal,
@@ -282,6 +303,8 @@ export function createProcessSupervisor(
       spawnError: null,
       stdout: new ProcessOutputHistory(redact, knownSecrets, !legacy && !opts.suppressLogs),
       stderr: new ProcessOutputHistory(redact, knownSecrets, !legacy && !opts.suppressLogs),
+      program: new ProgramStatusReader(resumeToken ? { resumeToken } : {}),
+      resumeToken,
       completion: null,
       listeners: new Set(),
       revision: 0,
@@ -302,9 +325,12 @@ export function createProcessSupervisor(
       evict();
     };
     try {
+      const env: NodeJS.ProcessEnv = { ...process.env, ...opts.defaultEnv, ...options.env };
+      if (e.resumeToken) env[PROGRAM_RESUME_TOKEN_ENV] = e.resumeToken;
+      else delete env[PROGRAM_RESUME_TOKEN_ENV];
       const child = spawn(options.command, options.args ?? [], {
         cwd: options.cwd,
-        env: { ...process.env, ...opts.defaultEnv, ...options.env },
+        env,
         detached: process.platform !== "win32",
         stdio: ["pipe", "pipe", "pipe"],
       });
@@ -327,14 +353,17 @@ export function createProcessSupervisor(
       for (const stream of ["stdout", "stderr"] as const) {
         child[stream].on("data", (chunk: Buffer) => {
           e[stream].append(chunk);
+          e.program.feed(stream, chunk);
           notify(e);
         });
         child[stream].once("end", () => {
           e[stream].finish();
+          e.program.end(stream);
           notify(e);
         });
         child[stream].on("error", () => {
           e[stream].finish();
+          e.program.end(stream);
           notify(e);
         });
       }
@@ -465,6 +494,22 @@ export function createProcessSupervisor(
         throw new ProcessFault(
           "output-not-observed",
           `Selected output stream ended before the requested output was observed${e.exit ? `; child exit ${e.exit.code ?? e.exit.signal}` : ""}`,
+        );
+      return undefined;
+    });
+  }
+  async function statusMatch(
+    e: Entry,
+    options: ProcessStatusWait & { timeoutMs?: number; signal?: AbortSignal },
+  ) {
+    return awaitCondition(e, options, () => {
+      const found = findProgramStatus(programObservation(e.program), options.status);
+      if (found) return found;
+      // Both streams closed: nothing more can be reported.
+      if (e.stdout.ended && e.stderr.ended)
+        throw new ProcessFault(
+          "status-not-observed",
+          `Output ended before the program reported ${describeStatusWait(options.status)}${e.exit ? `; child exit ${e.exit.code ?? e.exit.signal}` : ""}`,
         );
       return undefined;
     });
@@ -686,8 +731,14 @@ export function createProcessSupervisor(
       perform(
         "waitFor",
         options,
-        { match: null } as { match: Awaited<ReturnType<typeof match>> | null },
-        async (e) => ({ match: await match(e, options) }),
+        { match: null, statusMatch: null } as {
+          match: Awaited<ReturnType<typeof match>> | null;
+          statusMatch: Awaited<ReturnType<typeof statusMatch>> | null;
+        },
+        async (e) =>
+          "status" in options
+            ? { match: null, statusMatch: await statusMatch(e, options) }
+            : { match: await match(e, options), statusMatch: null },
       ),
     write: (options) =>
       perform("write", options, { bytesWritten: 0, stdinEnded: false }, async (e) => ({

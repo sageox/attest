@@ -16,6 +16,7 @@ import type { Diagnostic, EvidenceRef } from "../contracts/diagnostic.js";
 import type { SubActionPage } from "../contracts/runtime-envelope.js";
 import type { InteractionExecutorFactory } from "../executor/define-executor.js";
 import { defineExecutor } from "../executor/define-executor.js";
+import type { SessionResources } from "../executor/resources.js";
 import type {
   ExecutorContext,
   ExecutorOutcome,
@@ -55,6 +56,15 @@ export interface TerminalScreen {
   rows: number;
   /** Sub-action row label; defaults to the command. */
   label?: string;
+  /** What the program reported over OSC 7501, drawn as a chip above the text. */
+  status?: TerminalStatus | null;
+}
+
+/** The part of an OSC 7501 report a terminal screenshot shows. */
+export interface TerminalStatus {
+  state: "idle" | "working" | "done" | "blocked" | "error";
+  kind?: "permission" | "question" | "auth" | null;
+  progress?: number | null;
 }
 
 export type RenderedScreen = EmailScreen | TerminalScreen;
@@ -96,6 +106,16 @@ export const screenPayloadSchema = z.discriminatedUnion("surface", [
     columns: z.number().int().min(1).max(MAX_COLUMNS),
     rows: z.number().int().min(1).max(MAX_ROWS),
     rowLabel: z.string().min(1).nullable(),
+    // Closed vocabularies only (OSC 7501 rev 0.4): nothing here is free text,
+    // so nothing here needs masking.
+    status: z
+      .strictObject({
+        state: z.enum(["idle", "working", "done", "blocked", "error"]),
+        kind: z.enum(["permission", "question", "auth"]).nullable().optional(),
+        progress: z.number().int().min(0).max(100).nullable().optional(),
+      })
+      .nullable()
+      .optional(),
   }),
 ]);
 
@@ -627,7 +647,8 @@ export function prepareScreen(
   // redacted whole (a secret may span lines), then redacted again once its
   // own controls are spaces (a tab may split one inside the line).
   const firstLine = visible.find((line) => line.trim() !== "") ?? "";
-  const document = `<!doctype html>${NO_NETWORK_CSP}<style>html,body{margin:0;background:#0d1117}pre{display:block;box-sizing:content-box;margin:0;padding:12px 16px;width:${screen.columns}ch;height:${screen.rows * TERMINAL_LINE_PX}px;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:8;color:#e6edf3;background:#0d1117;font:13px/${TERMINAL_LINE_PX}px ui-monospace,SFMono-Regular,Menlo,Consolas,"DejaVu Sans Mono","Liberation Mono",monospace}</style><pre>${escapeHtml(visible.join("\n"))}</pre>`;
+  const status = screen.status ? statusChip(screen.status) : "";
+  const document = `<!doctype html>${NO_NETWORK_CSP}<style>html,body{margin:0;background:#0d1117}${status ? STATUS_CHIP_CSS : ""}pre{display:block;box-sizing:content-box;margin:0;padding:12px 16px;width:${screen.columns}ch;height:${screen.rows * TERMINAL_LINE_PX}px;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:8;color:#e6edf3;background:#0d1117;font:13px/${TERMINAL_LINE_PX}px ui-monospace,SFMono-Regular,Menlo,Consolas,"DejaVu Sans Mono","Liberation Mono",monospace}</style>${status}<pre>${escapeHtml(visible.join("\n"))}</pre>`;
   return {
     document,
     width: undefined,
@@ -641,6 +662,28 @@ export function prepareScreen(
     },
     label: boundedText(redact(oneLine(screen.rowLabel ?? `Terminal: ${command}`)), MAX_LABEL_BYTES),
   };
+}
+
+// One color per state, each paired with its word so the state never rests on
+// color alone. Hues from the GitHub dark palette the terminal itself uses.
+const STATUS_COLORS: Record<TerminalStatus["state"], string> = {
+  idle: "#8b949e",
+  working: "#58a6ff",
+  done: "#3fb950",
+  blocked: "#d29922",
+  error: "#f85149",
+};
+const STATUS_CHIP_CSS =
+  ".status{display:flex;gap:8px;align-items:center;padding:8px 16px 0;font:12px/18px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}.status b{font-weight:600;padding:0 8px;border:1px solid currentColor;border-radius:9px}";
+
+/** The chip drawn above a terminal: "blocked · permission", "working · 40%". */
+function statusChip(status: TerminalStatus): string {
+  const words = [
+    status.state,
+    status.kind ?? "",
+    status.progress === null || status.progress === undefined ? "" : `${status.progress}%`,
+  ].filter(Boolean);
+  return `<div class="status" style="color:${STATUS_COLORS[status.state]}"><b>${escapeHtml(words.join(" · "))}</b></div>`;
 }
 
 /** Width and height from a PNG's IHDR, or undefined for bytes that are not a PNG. */
@@ -675,12 +718,24 @@ const RENDER_TIMEOUT_MS = 10_000;
 export const SCREEN_INVALID_CAPTURE = "attest.screen.invalid-capture";
 export const SCREEN_RENDER_FAILED = "attest.screen.render-failed";
 
-export const createScreenExecutor: InteractionExecutorFactory<ScreenConfig, ScreenAction> = (
-  config,
-  resources,
-) => {
-  if (!screenConfigSchema.safeParse(config).success)
-    throw new Error("screen executor config is invalid: it takes no options");
+/** What one capture produced, for the caller to turn into its own outcome. */
+export interface ScreenCaptureOutcome {
+  status: "completed" | "failed" | "timeout";
+  captured: boolean;
+  label: string;
+  evidence?: EvidenceRef[];
+  page?: SubActionPage;
+  diagnostic?: Diagnostic;
+}
+
+/**
+ * Draws a screen with the session's browser and writes it to evidence. The
+ * screen executor uses it, and so does the cli executor's `screen` option, so
+ * a terminal drawn either way is masked and placed the same. `prefix` keeps
+ * the two callers' evidence paths apart. Throws MissingSessionResourceError
+ * when the session has no browser.
+ */
+export function createScreenCapturer(resources: SessionResources, prefix = "screen") {
   const browser = resources.require("browser") as BrowserSessionResource;
   // The same literal set and credential shapes the rest of the session's
   // evidence is masked with: every approved env value plus what the session
@@ -689,6 +744,97 @@ export const createScreenExecutor: InteractionExecutorFactory<ScreenConfig, Scre
   const learned = sessionSecrets(resources);
   const redact = learned.evidenceRedactorWith(envSecrets);
   let seq = 0;
+  const done = (
+    status: ScreenCaptureOutcome["status"],
+    captured: boolean,
+    label: string,
+    extra: Omit<ScreenCaptureOutcome, "status" | "captured" | "label"> = {},
+  ): ScreenCaptureOutcome => ({ status, captured, label, ...extra });
+  return async function capture(
+    screen: ScreenPayload,
+    signal: AbortSignal,
+  ): Promise<ScreenCaptureOutcome> {
+    const prepared = prepareScreen(screen, redact, [...envSecrets, ...learned.values]);
+    // Dry-run has no browser to draw with, and no writer means nothing can
+    // land: both record the row and no capture, which is the honest answer.
+    if (browser.dryRun || browser.evidence === undefined)
+      return done("completed", false, prepared.label);
+    const evidence = browser.evidence;
+    const render = (browser.page as ScreenRenderer).renderHtml;
+    if (render === undefined) {
+      return done("failed", false, prepared.label, {
+        diagnostic: {
+          severity: "warning",
+          code: SCREEN_RENDER_FAILED,
+          message: `this session's browser cannot render ${screen.surface} captures`,
+        },
+      });
+    }
+    const ref: EvidenceRef = {
+      kind: "screenshot",
+      path: `${prefix}/${String(++seq).padStart(3, "0")}-${screen.surface}.png`,
+      label: `capture: ${prepared.label}`,
+    };
+    // An email's body is masked in the tab, where it is drawn; the capture is
+    // refused unless the renderer ran that step to the end.
+    let masked = screen.surface !== "email";
+    const prepare =
+      screen.surface === "email"
+        ? async (evaluate: (expression: string) => Promise<unknown>) => {
+            await maskEmailInTab(evaluate, [...envSecrets, ...learned.values]);
+            masked = true;
+          }
+        : undefined;
+    const draw = () =>
+      withDeadline(
+        render.call(browser.page, prepared.document, prepared.width, prepare),
+        RENDER_TIMEOUT_MS,
+        `${screen.surface} render`,
+      );
+    try {
+      // HTML attribute names are literal, not entity-decoded. Refuse ANY
+      // remaining spelling before parsing: browser error recovery can find
+      // declarations this lightweight sanitizer missed. This deliberately
+      // also refuses residual mentions in text or comments; a closed root
+      // cannot be checked by the in-tab mask after it has been created.
+      if (screen.surface === "email" && /shadowroot/i.test(prepared.document))
+        throw new Error("the email may contain an unsupported shadow root");
+      // Queued with the web executor's actions: one browser, one operation at a time.
+      const png = await (browser.operations ? browser.operations.run(signal, draw) : draw());
+      if (!masked) throw new Error("the renderer captured the email without masking it");
+      const size = pngSize(png);
+      if (size === undefined) throw new Error("the renderer returned bytes that are not a PNG");
+      if (signal.aborted) return done("timeout", false, prepared.label);
+      if ((await evidence.write(ref.path, png)) !== "written")
+        return done("completed", false, prepared.label);
+      return done("completed", true, prepared.label, {
+        evidence: [ref],
+        // A page with no route fails the envelope's own parse, which would
+        // fail the whole verb; the screenshot stays, unplaced.
+        ...(prepared.facts.route === ""
+          ? {}
+          : { page: { ...prepared.facts, viewport: prepared.viewport ?? size } }),
+      });
+    } catch (error) {
+      return done(signal.aborted ? "timeout" : "failed", false, prepared.label, {
+        diagnostic: {
+          severity: "warning",
+          code: SCREEN_RENDER_FAILED,
+          message: `${screen.surface} capture could not be rendered: ${redact(error instanceof Error ? error.message : String(error))}`,
+          detail: { path: ref.path },
+        },
+      });
+    }
+  };
+}
+
+export const createScreenExecutor: InteractionExecutorFactory<ScreenConfig, ScreenAction> = (
+  config,
+  resources,
+) => {
+  if (!screenConfigSchema.safeParse(config).success)
+    throw new Error("screen executor config is invalid: it takes no options");
+  const capture = createScreenCapturer(resources);
 
   const instance: InteractionExecutor<ScreenAction> = {
     id: "screen",
@@ -727,77 +873,8 @@ export const createScreenExecutor: InteractionExecutorFactory<ScreenConfig, Scre
           },
         });
       }
-      const prepared = prepareScreen(parsed.data, redact, [...envSecrets, ...learned.values]);
-      // Dry-run has no browser to draw with, and no writer means nothing can
-      // land: both record the row and no capture, which is the honest answer.
-      if (browser.dryRun || browser.evidence === undefined)
-        return settle("completed", false, prepared.label);
-      const evidence = browser.evidence;
-      const render = (browser.page as ScreenRenderer).renderHtml;
-      if (render === undefined) {
-        return settle("failed", false, prepared.label, {
-          diagnostic: {
-            severity: "warning",
-            code: SCREEN_RENDER_FAILED,
-            message: `this session's browser cannot render ${parsed.data.surface} captures`,
-          },
-        });
-      }
-      const ref: EvidenceRef = {
-        kind: "screenshot",
-        path: `screen/${String(++seq).padStart(3, "0")}-${parsed.data.surface}.png`,
-        label: `capture: ${prepared.label}`,
-      };
-      // An email's body is masked in the tab, where it is drawn; the capture is
-      // refused unless the renderer ran that step to the end.
-      let masked = parsed.data.surface !== "email";
-      const prepare =
-        parsed.data.surface === "email"
-          ? async (evaluate: (expression: string) => Promise<unknown>) => {
-              await maskEmailInTab(evaluate, [...envSecrets, ...learned.values]);
-              masked = true;
-            }
-          : undefined;
-      const draw = () =>
-        withDeadline(
-          render.call(browser.page, prepared.document, prepared.width, prepare),
-          RENDER_TIMEOUT_MS,
-          `${parsed.data.surface} render`,
-        );
-      try {
-        // HTML attribute names are literal, not entity-decoded. Refuse ANY
-        // remaining spelling before parsing: browser error recovery can find
-        // declarations this lightweight sanitizer missed. This deliberately
-        // also refuses residual mentions in text or comments; a closed root
-        // cannot be checked by the in-tab mask after it has been created.
-        if (parsed.data.surface === "email" && /shadowroot/i.test(prepared.document))
-          throw new Error("the email may contain an unsupported shadow root");
-        // Queued with the web executor's actions: one browser, one operation at a time.
-        const png = await (browser.operations ? browser.operations.run(ctx.signal, draw) : draw());
-        if (!masked) throw new Error("the renderer captured the email without masking it");
-        const size = pngSize(png);
-        if (size === undefined) throw new Error("the renderer returned bytes that are not a PNG");
-        if (ctx.signal.aborted) return settle("timeout", false, prepared.label);
-        if ((await evidence.write(ref.path, png)) !== "written")
-          return settle("completed", false, prepared.label);
-        return settle("completed", true, prepared.label, {
-          evidence: [ref],
-          // A page with no route fails the envelope's own parse, which would
-          // fail the whole verb; the screenshot stays, unplaced.
-          ...(prepared.facts.route === ""
-            ? {}
-            : { page: { ...prepared.facts, viewport: prepared.viewport ?? size } }),
-        });
-      } catch (error) {
-        return settle(ctx.signal.aborted ? "timeout" : "failed", false, prepared.label, {
-          diagnostic: {
-            severity: "warning",
-            code: SCREEN_RENDER_FAILED,
-            message: `${parsed.data.surface} capture could not be rendered: ${redact(error instanceof Error ? error.message : String(error))}`,
-            detail: { path: ref.path },
-          },
-        });
-      }
+      const outcome = await capture(parsed.data, ctx.signal);
+      return settle(outcome.status, outcome.captured, outcome.label, outcome);
     },
   };
   return instance;
@@ -843,6 +920,7 @@ export const screenExecutor = defineExecutor({
               columns: screen.columns,
               rows: screen.rows,
               rowLabel: screen.label ?? null,
+              ...(screen.status ? { status: screen.status } : {}),
             },
       ),
     }),

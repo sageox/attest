@@ -101,6 +101,7 @@ export {
   type ScreenCaptureAction,
   type ScreenCaptureRaw,
   type TerminalScreen,
+  type TerminalStatus,
 } from "./screen.js";
 
 export * from "./cli-actions.js";

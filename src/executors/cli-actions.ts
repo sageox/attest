@@ -12,7 +12,16 @@ export type {
   ProcessRange,
   ProcessResult,
   ProcessStream,
+  ProgramEventRecord,
+  ProgramObservation,
 } from "../runtime/process-types.js";
+export type {
+  ProgramBlockedKind,
+  ProgramEvent,
+  ProgramResumeEvent,
+  ProgramState,
+  ProgramStatusEvent,
+} from "../runtime/program-status.js";
 
 const timeout = z.number().int().positive();
 const pattern = z.strictObject({
@@ -40,11 +49,27 @@ export const cliStartPayloadSchema = z.strictObject({
   maxLifetimeMs: timeout.optional(),
   until: z.strictObject(waitFields).optional(),
 });
-export const cliWaitForPayloadSchema = z.strictObject({
-  handle: z.string().min(1),
-  ...waitFields,
-  timeoutMs: timeout.optional(),
+const programState = z.enum(["idle", "working", "done", "blocked", "error"]);
+// OSC 7501's vocabulary (Superlogical Program Status rev 0.4); `clear` is not
+// a state anything can wait for.
+const statusWait = z.strictObject({
+  state: z.union([programState, z.array(programState).min(1)]),
+  kind: z.enum(["permission", "question", "auth"]).optional(),
+  id: z.string().max(128).optional(),
+  after: z.number().int().nonnegative().optional(),
 });
+export const cliWaitForPayloadSchema = z.union([
+  z.strictObject({
+    handle: z.string().min(1),
+    ...waitFields,
+    timeoutMs: timeout.optional(),
+  }),
+  z.strictObject({
+    handle: z.string().min(1),
+    status: statusWait,
+    timeoutMs: timeout.optional(),
+  }),
+]);
 export const cliWritePayloadSchema = z.strictObject({
   handle: z.string().min(1),
   text: z.string(),

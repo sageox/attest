@@ -2,7 +2,9 @@ import { mkdir, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { withTrimmed } from "./process-output.js";
 import { createProcessSupervisor } from "./process-supervisor.js";
-import type { ProcessSupervisor } from "./process-types.js";
+import type { ProcessSupervisor, ProgramObservation } from "./process-types.js";
+import { programObservation } from "./program-observation.js";
+import { readProgramEvents } from "./program-status.js";
 import { stripTerminalStyling } from "./redaction.js";
 
 export interface SubprocRunOptions {
@@ -46,6 +48,8 @@ export interface SubprocResult {
   args: string[];
   /** Monotonic 1-based invocation index across the runner's lifetime. */
   ordinal: number;
+  /** What the program reported about itself over OSC 7501 / 7577. */
+  program: ProgramObservation;
 }
 
 export interface SubprocRecordInput {
@@ -276,6 +280,7 @@ export function createSubprocRunner(opts: CreateSubprocRunnerOptions): SubprocRu
       timedOut: result.timedOut,
       spawnFailed: result.spawnErrorCode !== null,
       spawnErrorCode: result.spawnErrorCode,
+      program: result.entry.program,
       ...(runOpts.tag !== undefined ? { tag: runOpts.tag } : {}),
     };
     pushRecent(legacy);
@@ -321,6 +326,9 @@ export function createSubprocRunner(opts: CreateSubprocRunnerOptions): SubprocRu
       command: input.command,
       args: [...input.args],
       ordinal: totalCounter,
+      // Read from the full streams before the cap: a report near the start
+      // of a long log still counts.
+      program: programObservation(readProgramEvents(input.stdout, input.stderr)),
     };
     pushRecent(result);
     if (!opts.suppressLogs) {

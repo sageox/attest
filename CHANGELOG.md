@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Attest reads the program status ([OSC 7501](https://www.superlogical.com/rex/docs/build/program-status))
+  and program resume ([OSC 7577](https://www.superlogical.com/rex/docs/build/program-resume))
+  sequences a program prints, from every `cli` `run` and live process. They
+  arrive as `raw.program`: the current status, every status record, the
+  latest verified resume declaration, and counts of rejected reports.
+  `cli.waitFor` takes `status: { state, kind?, id?, after? }` to wait on a
+  program's own report instead of its output text. Each process gets its
+  own `OSC7577_TOKEN`, so a program under test cannot register a resume
+  command with the terminal Attest runs in, and Attest never runs one.
+  See [What the program says about itself](docs/guides/live-cli-processes.md#what-the-program-says-about-itself).
+
 ## [0.1.0] - 2026-12-04
 
 Initial public release of Attest (`@sageox/attest`).

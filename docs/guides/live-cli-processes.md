@@ -127,6 +127,61 @@ with `cursor-expired` and the available range. It never silently skips missing
 history. An unmatched stream EOF fails with `output-not-observed` after checking
 its final buffer.
 
+## What the program says about itself
+
+Some programs report their own state with two terminal escape sequences:
+[OSC 7501](https://www.superlogical.com/rex/docs/build/program-status) (status)
+and [OSC 7577](https://www.superlogical.com/rex/docs/build/program-resume)
+(how to relaunch it). Claude Code sends OSC 7501, for example. Attest reads
+both from every `run` and live process and returns them as `raw.program`.
+
+| Field | What it holds |
+|---|---|
+| `status` | The latest status: `state` (`idle`, `working`, `done`, `blocked`, `error`), `kind` when blocked (`permission`, `question`, `auth`), `progress`, `app`, decoded `title` and `message`, and `seq` |
+| `records` | Every live status record, keyed by `id`, after replacements and `clear` |
+| `resume` | The latest resume declaration whose mac matched this process's token |
+| `events` | Every accepted report in order, each with its `seq` |
+| `counts` | `accepted`, `rejected` (malformed, oversized, unverified), `dropped`, `queries` |
+
+Wait for a status instead of output text:
+
+```ts
+import type { CliWaitForAction, VerbContext } from "@sageox/attest";
+
+export const verbs = {
+  async waitUntilAsked(ctx: VerbContext, args: { handle: string; after: number }) {
+    const action: CliWaitForAction = {
+      executor: "cli",
+      kind: "waitFor",
+      payload: { handle: args.handle, status: { state: "blocked", kind: "permission", after: args.after } },
+    };
+    const outcome = await ctx.dispatch(action);
+    if (outcome.status !== "completed" || !outcome.raw.statusMatch) {
+      throw new Error("The program never asked for permission");
+    }
+    return { seq: outcome.raw.statusMatch.seq };
+  },
+};
+```
+
+Without `after`, the status already current satisfies the wait. With it, only a
+report numbered after that `seq` does, which is what "idle again after my input"
+needs. If both streams close first, the wait fails with `status-not-observed`.
+
+A status is the program's own claim. Use it to know when to look, then assert on
+what actually happened.
+
+**Resume declarations are recorded, never run.** Each process gets its own
+`OSC7577_TOKEN`, which replaces any token Attest inherited from the terminal it
+runs in. A program under test therefore cannot register a resume command with
+your real terminal. Pass your own `OSC7577_TOKEN` in `env` to use a known token,
+or an empty string to give the program none.
+
+**Evidence:** process evidence stores the observation with titles, messages and
+resume commands masked like the rest of the output. A `run` that reported
+anything adds an `attest.cli.program-status` row naming the final state; it
+holds no free text.
+
 ## Deadlines and cleanup
 
 Action deadlines default to `cli` configuration `defaultTimeoutMs` (five minutes).

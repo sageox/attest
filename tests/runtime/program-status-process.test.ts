@@ -1,0 +1,225 @@
+// OSC 7501 / 7577 read from real child processes: a one-shot run, a live
+// process driven through a permission prompt, the per-process resume token,
+// and what reaches evidence.
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { processSnapshotSchema } from "../../src/contracts/cli-process.js";
+import { createSecretRedactor } from "../../src/runtime/redaction.js";
+import { type SubprocRunner, createSubprocRunner } from "../../src/runtime/subproc.js";
+
+const runners: SubprocRunner[] = [];
+const dirs: string[] = [];
+afterEach(async () => {
+  for (const runner of runners.splice(0)) await runner.close();
+  for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
+});
+async function setup(options: { secrets?: string[] } = {}) {
+  const dir = await mkdtemp(join(tmpdir(), "attest-program-"));
+  dirs.push(dir);
+  const redactor = createSecretRedactor(options.secrets ?? []);
+  const runner = createSubprocRunner({
+    artifactsDir: dir,
+    ...(options.secrets ? { secrets: options.secrets, redact: redactor } : {}),
+  });
+  runners.push(runner);
+  return { runner, dir };
+}
+const node = (script: string, env?: Record<string, string>) => ({
+  command: process.execPath,
+  args: ["-e", script],
+  ...(env ? { env } : {}),
+});
+// Script-side helpers: a status report, and a resume report signed with the
+// token the child actually received (the spec's mac: sha256 of body:token).
+const PRELUDE = `
+const status = (pairs) => process.stdout.write('\\x1b]7501;' + pairs + '\\x07');
+const b64 = (s) => Buffer.from(s).toString('base64');
+const resume = (argv, token) => {
+  const body = 'pid=' + process.pid + ':time=' + Math.floor(Date.now() / 1000) + ':argv=' + argv.map(b64).join(',');
+  const mac = require('node:crypto').createHash('sha256').update(body + ':' + token).digest('hex');
+  process.stdout.write('\\x1b]7577;' + body + ':mac=' + mac + '\\x1b\\\\');
+};
+`;
+
+describe("program status from a one-shot run", () => {
+  it("returns the final status, every report, and leaves the text output intact", async () => {
+    const { runner } = await setup();
+    const ran = await runner.run({
+      command: process.execPath,
+      args: [
+        "-e",
+        `${PRELUDE} status('state=working:progress=40'); process.stdout.write('half\\n'); status('state=done:app=mytool');`,
+      ],
+    });
+    expect(ran.exitCode).toBe(0);
+    expect(ran.program.status).toMatchObject({ state: "done", app: "mytool", seq: 2 });
+    expect(ran.program.events.map((event) => event.seq)).toEqual([1, 2]);
+    expect(ran.program.events[0]).toMatchObject({
+      protocol: "program-status",
+      state: "working",
+      progress: 40,
+    });
+    expect(ran.program.counts).toEqual({ accepted: 2, rejected: 0, dropped: 0, queries: 0 });
+    expect(ran.stdout).toContain("half\n");
+  });
+
+  it("reports nothing for a program that prints no status", async () => {
+    const { runner } = await setup();
+    const ran = await runner.run({
+      command: process.execPath,
+      args: ["-e", "console.log('plain')"],
+    });
+    expect(ran.program.status).toBeNull();
+    expect(ran.program.counts.accepted).toBe(0);
+  });
+});
+
+describe("waiting on a live program's status", () => {
+  const prompt = `${PRELUDE}
+    status('state=working');
+    setTimeout(() => status('state=blocked:kind=permission:msg=' + b64('Run ox sync?')), 50);
+    process.stdin.setEncoding('utf8');
+    process.stdin.once('data', () => { status('state=working'); setTimeout(() => { status('state=done'); process.stdin.destroy(); }, 30); });`;
+
+  it("waits for a permission prompt, then for done after the answer", async () => {
+    const { runner } = await setup();
+    const started = await runner.start({ ...node(prompt), keepStdinOpen: true });
+    const handle = started.raw.handle as string;
+    const asked = await runner.waitFor({
+      handle,
+      status: { state: "blocked", kind: "permission" },
+    });
+    expect(asked.status).toBe("completed");
+    expect(asked.raw.match).toBeNull();
+    expect(asked.raw.statusMatch).toMatchObject({
+      state: "blocked",
+      kind: "permission",
+      message: "Run ox sync?",
+    });
+    await runner.write({ handle, text: "y\n" });
+    const finished = await runner.waitFor({
+      handle,
+      status: { state: "done", after: asked.raw.statusMatch?.seq as number },
+    });
+    expect(finished.raw.statusMatch?.state).toBe("done");
+    expect(finished.raw.statusMatch?.seq).toBeGreaterThan(asked.raw.statusMatch?.seq as number);
+  });
+
+  it("an edge-triggered wait ignores the status that was already current", async () => {
+    const { runner } = await setup();
+    const started = await runner.start({
+      ...node(
+        `${PRELUDE} status('state=idle'); setTimeout(() => { status('state=idle:app=later'); }, 80); setTimeout(() => process.exit(0), 200);`,
+      ),
+    });
+    const handle = started.raw.handle as string;
+    const first = await runner.waitFor({ handle, status: { state: "idle" } });
+    const again = await runner.waitFor({
+      handle,
+      status: { state: "idle", after: first.raw.statusMatch?.seq as number },
+    });
+    expect(again.raw.statusMatch?.app).toBe("later");
+  });
+
+  it("fails with status-not-observed when output ends first", async () => {
+    const { runner } = await setup();
+    const started = await runner.start({ ...node(`${PRELUDE} status('state=working');`) });
+    const waited = await runner.waitFor({
+      handle: started.raw.handle as string,
+      status: { state: "done" },
+      timeoutMs: 10_000,
+    });
+    expect(waited.status).toBe("failed");
+    expect(waited.diagnostics.map((d) => d.code)).toContain("attest.cli.status-not-observed");
+  });
+});
+
+describe("the OSC 7577 resume token", () => {
+  it("gives each process its own token, replacing one inherited from the host", async () => {
+    const { runner } = await setup();
+    const saved = process.env.OSC7577_TOKEN;
+    process.env.OSC7577_TOKEN = "host-terminal-token-0000000000";
+    try {
+      const a = await runner.run({
+        command: process.execPath,
+        args: ["-e", "process.stdout.write(process.env.OSC7577_TOKEN ?? '')"],
+      });
+      const b = await runner.run({
+        command: process.execPath,
+        args: ["-e", "process.stdout.write(process.env.OSC7577_TOKEN ?? '')"],
+      });
+      expect(a.stdout).toMatch(/^[A-Za-z0-9_-]{22,64}$/);
+      expect(a.stdout).not.toBe("host-terminal-token-0000000000");
+      expect(b.stdout).not.toBe(a.stdout);
+    } finally {
+      // biome-ignore lint/performance/noDelete: assigning undefined to process.env stores the string "undefined"
+      if (saved === undefined) delete process.env.OSC7577_TOKEN;
+      else process.env.OSC7577_TOKEN = saved;
+    }
+  });
+
+  it("verifies a declaration signed with the process's token and records it unexecuted", async () => {
+    const { runner } = await setup();
+    const ran = await runner.run({
+      command: process.execPath,
+      args: ["-e", `${PRELUDE} resume(['mytool', '--resume', 'abc'], process.env.OSC7577_TOKEN);`],
+    });
+    expect(ran.program.resume).toMatchObject({
+      verified: true,
+      argv: ["mytool", "--resume", "abc"],
+      clear: false,
+    });
+  });
+
+  it("never verifies a declaration signed with another token", async () => {
+    const { runner } = await setup();
+    const ran = await runner.run({
+      command: process.execPath,
+      args: ["-e", `${PRELUDE} resume(['mytool'], 'forged-token-forged-token-x');`],
+    });
+    expect(ran.program.resume).toBeNull();
+  });
+
+  it("keeps a caller's token, and an empty one gives the program none", async () => {
+    const { runner } = await setup();
+    const mine = "caller-chosen-token-abcdefghij";
+    const kept = await runner.run({
+      command: process.execPath,
+      args: ["-e", `${PRELUDE} resume(['mytool'], process.env.OSC7577_TOKEN);`],
+      env: { OSC7577_TOKEN: mine },
+    });
+    expect(kept.program.resume?.verified).toBe(true);
+    const none = await runner.run({
+      command: process.execPath,
+      args: ["-e", "process.stdout.write(String(process.env.OSC7577_TOKEN === undefined))"],
+      env: { OSC7577_TOKEN: "" },
+    });
+    expect(none.stdout).toBe("true");
+  });
+});
+
+describe("program reports in evidence", () => {
+  it("masks secrets in status messages and resume commands", async () => {
+    const secret = "sk_live_programstatus0123456789";
+    const { runner, dir } = await setup({ secrets: [secret] });
+    const started = await runner.start({
+      ...node(
+        `${PRELUDE} status('state=error:msg=' + b64('token ${secret} rejected')); resume(['mytool', '--key', '${secret}'], process.env.OSC7577_TOKEN);`,
+      ),
+    });
+    const handle = started.raw.handle as string;
+    const exited = await runner.waitForExit({ handle });
+    const path = exited.evidence.at(-1)?.path as string;
+    const snapshot = processSnapshotSchema.parse(
+      JSON.parse(await readFile(join(dir, path), "utf8")),
+    );
+    const stored = JSON.stringify(snapshot.program);
+    expect(stored).not.toContain(secret);
+    expect(snapshot.program?.status?.state).toBe("error");
+    expect(snapshot.program?.resume?.verified).toBe(true);
+    // The raw observation handed to the driver is unmasked, like raw stdout.
+    expect(exited.raw.program.status?.message).toBe(`token ${secret} rejected`);
+  });
+});
