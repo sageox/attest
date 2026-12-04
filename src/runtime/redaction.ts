@@ -1300,15 +1300,21 @@ const MIN_CUT_PREFIX = 8;
 // (captured network URLs), a closing quote, or the end.
 const CUT_MARKER = /…(?= ?\[truncated|<truncated>|"|$)/g;
 
+interface CutGroup {
+  /** In code-unit order, so the secrets that start with any text sit together. */
+  sorted: string[];
+  longest: number;
+}
+
 /**
- * The secrets a cut can shorten, grouped by their first 8 characters, longest
- * first in each group. Secrets that share an opening are searched together: a
- * place in the text holds one opening at most, so the places visited sum to
- * the text's length however many secrets there are. Kept per literal list, so
- * a redactor builds it once and not for every text it masks.
+ * The secrets a cut can shorten, grouped by their first 8 characters. Secrets
+ * that share an opening are searched together: a place in the text holds one
+ * opening at most, so the places visited sum to the text's length however many
+ * secrets there are. Kept per literal list, so a redactor builds it once and
+ * not for every text it masks.
  */
-const cutGroupsOf = new WeakMap<readonly string[], Map<string, string[]>>();
-function cutGroups(literals: readonly string[]): Map<string, string[]> {
+const cutGroupsOf = new WeakMap<readonly string[], Map<string, CutGroup>>();
+function cutGroups(literals: readonly string[]): Map<string, CutGroup> {
   let byHead = cutGroupsOf.get(literals);
   if (byHead) return byHead;
   byHead = new Map();
@@ -1316,11 +1322,13 @@ function cutGroups(literals: readonly string[]): Map<string, string[]> {
     if (literal.length <= MIN_CUT_PREFIX) continue;
     const head = literal.slice(0, MIN_CUT_PREFIX);
     const group = byHead.get(head);
-    if (group) group.push(literal);
-    else byHead.set(head, [literal]);
+    if (group) {
+      group.sorted.push(literal);
+      group.longest = Math.max(group.longest, literal.length);
+    } else byHead.set(head, { sorted: [literal], longest: literal.length });
   }
-  // Longest first: once one is too short to reach a stop, the rest are too.
-  for (const group of byHead.values()) group.sort((x, y) => y.length - x.length);
+  // The default sort compares UTF-16 code units, as the search below does.
+  for (const group of byHead.values()) group.sorted.sort();
   cutGroupsOf.set(literals, byHead);
   return byHead;
 }
@@ -1352,35 +1360,62 @@ function cutSecretSpans(
     if (unfinished > 0) stops.push({ end: cut - unfinished, cut });
   }
   stops.sort((x, y) => x.end - y.end);
-  // Work is charged per candidate looked at, and by how far a comparison
-  // actually reads: text with no secret's opening in it costs nothing, and a
-  // failed candidate costs its common prefix, not its length, so tokens that
-  // share a header, or decoys of a secret's opening, stay cheap.
+  // Work is charged per comparison, and by how far it actually reads: text
+  // with no secret's opening in it costs nothing, and a failed candidate costs
+  // its common prefix, not its length, so tokens that share a header, or
+  // decoys of a secret's opening, stay cheap.
   const budget = MASK_LOOKUPS_PER_CHAR * raw.length + MASK_LOOKUPS_BASE;
   let work = 0;
-  // Whether `raw.slice(at, end)` starts `literal`, read in doubling steps so a
-  // mismatch near the start is found without comparing the whole candidate.
-  const startsLiteral = (literal: string, at: number, end: number): boolean => {
-    for (let step = 2 * MIN_CUT_PREFIX; ; step *= 2) {
-      const upTo = Math.min(end, at + step);
-      work += upTo - at;
-      if (!literal.startsWith(raw.slice(at, upTo))) return false;
-      if (upTo === end) return true;
+  // Whether a secret of `sorted` starts with `raw.slice(at, end)` and runs on
+  // past `end` (one that ends there is whole, and the literal pass's). Those
+  // secrets sit together right after where the text would sort, so a binary
+  // search decides it in about log2(group size) comparisons: comparing each
+  // secret instead charged every one, and thousands that share an opening
+  // spent the budget on a clean value and masked it unread. Each comparison
+  // starts where the bounds already agree with the text, so the text is read
+  // about once, not once per step.
+  const continuesPast = (sorted: readonly string[], at: number, end: number): boolean => {
+    const length = end - at;
+    // Every secret of the group agrees with the text on its opening.
+    let lo = 0;
+    let hi = sorted.length;
+    let loAgrees = MIN_CUT_PREFIX;
+    let hiAgrees = MIN_CUT_PREFIX;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      const literal = sorted[mid] as string;
+      const from = Math.min(loAgrees, hiAgrees);
+      const upTo = Math.min(length, literal.length);
+      let k = from;
+      while (k < upTo && literal.charCodeAt(k) === raw.charCodeAt(at + k)) k += 1;
+      work += k - from + 1;
+      const after =
+        k === length
+          ? literal.length > length
+          : k < literal.length && literal.charCodeAt(k) > raw.charCodeAt(at + k);
+      if (after) {
+        hi = mid;
+        hiAgrees = k;
+      } else {
+        lo = mid + 1;
+        loAgrees = k;
+      }
     }
+    // The first secret after the text continues it, or none does.
+    return hi < sorted.length && hiAgrees === length;
   };
-  for (const [head, group] of byHead) {
-    const longest = (group[0] as string).length;
-    // Per secret, the last stop an earlier, longer prefix reached: a later
-    // start inside that span adds nothing by reaching it again.
-    const reached = group.map(() => -1);
+  for (const [head, { sorted, longest }] of byHead) {
+    // The last stop a span of this group reached. A later start's span to it,
+    // or to any stop before it, lies inside one already emitted: the earlier
+    // start's prefix to each of those stops continues the same secret.
+    let reached = -1;
     let reachedUnread = -1;
     let first = 0;
     // Past the budget (text built for it: long runs of one character against a
-    // secret of the same run, or thousands of secrets with one opening) nothing
-    // more is compared. A secret's opening followed by a cut within the
-    // longest such secret's length is masked unread, one span per place. That
-    // never touches text with no secret's opening in it, and never publishes a
-    // prefix the search did not reach.
+    // secret of the same run) nothing more is compared. A secret's opening
+    // followed by a cut within the longest such secret's length is masked
+    // unread, one span per place. That never touches text with no secret's
+    // opening in it, and never publishes a prefix the search did not reach.
     const maskUnread = (at: number): void => {
       let cut = -1;
       for (let i = Math.max(first, reachedUnread + 1); i < stops.length; i += 1) {
@@ -1395,24 +1430,14 @@ function cutSecretSpans(
       while (first < stops.length && (stops[first] as { end: number }).end < at + MIN_CUT_PREFIX)
         first += 1;
       if (first === stops.length) break;
-      for (let g = 0; g < group.length && work <= budget; g += 1) {
-        const literal = group[g] as string;
-        // The whole literal is the literal pass's; stops only get farther.
-        if ((stops[first] as { end: number }).end - at >= literal.length) break;
-        for (let i = Math.max(first, (reached[g] as number) + 1); i < stops.length; i += 1) {
-          const { end, cut } = stops[i] as { end: number; cut: number };
-          if (end - at >= literal.length) break;
-          work += 1;
-          // The text right before the stop must sit where the secret has it:
-          // an 8-character check that clears nearly every candidate in
-          // repetitive text (a run of `x` before an ordinary word).
-          if (!literal.startsWith(raw.slice(end - MIN_CUT_PREFIX, end), end - at - MIN_CUT_PREFIX))
-            break;
-          // A prefix that fails here fails at every farther stop too.
-          if (!startsLiteral(literal, at, end) || work > budget) break;
-          onSpan(at, cut);
-          reached[g] = i;
-        }
+      for (let i = Math.max(first, reached + 1); i < stops.length && work <= budget; i += 1) {
+        const { end, cut } = stops[i] as { end: number; cut: number };
+        // A whole secret is the literal pass's; stops only get farther.
+        if (end - at >= longest) break;
+        // A prefix no secret continues here fails at every farther stop too.
+        if (!continuesPast(sorted, at, end) || work > budget) break;
+        onSpan(at, cut);
+        reached = i;
       }
       if (work > budget) maskUnread(at);
     }
