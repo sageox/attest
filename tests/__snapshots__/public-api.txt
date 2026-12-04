@@ -1,4 +1,4 @@
-# @sageox/attest (259)
+# @sageox/attest (258)
 type  ActionConstructor
 type  ActionConstructors
 type  AliasCorpus
@@ -142,7 +142,6 @@ type  ProcessResult
 type  ProcessStream
 type  ProgramBlockedKind
 type  ProgramEvent
-type  ProgramEventRecord
 type  ProgramObservation
 type  ProgramResumeEvent
 type  ProgramState

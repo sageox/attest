@@ -12,7 +12,6 @@ export type {
   ProcessRange,
   ProcessResult,
   ProcessStream,
-  ProgramEventRecord,
   ProgramObservation,
 } from "../runtime/process-types.js";
 export type {

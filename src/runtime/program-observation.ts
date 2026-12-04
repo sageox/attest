@@ -5,11 +5,13 @@
  * process supervisor's contracts.
  */
 import type { Diagnostic } from "../contracts/diagnostic.js";
-import type { ProcessStatusWait, ProgramEventRecord, ProgramObservation } from "./process-types.js";
-import type { ProgramStatusEvent, ProgramStatusReader } from "./program-status.js";
+import type { ProcessStatusWait, ProgramObservation } from "./process-types.js";
+import type { ProgramEvent, ProgramStatusEvent, ProgramStatusReader } from "./program-status.js";
 
 /** The environment variable a program reads its OSC 7577 token from (the spec's name). */
 export const PROGRAM_RESUME_TOKEN_ENV = "OSC7577_TOKEN";
+
+type StatusWait = ProcessStatusWait["status"];
 
 export function emptyProgramObservation(): ProgramObservation {
   return {
@@ -21,85 +23,52 @@ export function emptyProgramObservation(): ProgramObservation {
   };
 }
 
-function numbered(reader: ProgramStatusReader): ProgramEventRecord[] {
-  // `dropped` events were evicted from the front, so numbering continues from
-  // there: a seq handed out once never moves to a different report.
-  const { dropped } = reader.stats();
-  return reader.events().map((event, index) => ({ ...event, seq: dropped + index + 1 }));
-}
-
-/**
- * The numbered report a record came from (offset and stream identify one), so
- * a status carries its seq for a later `after`. A report already evicted past
- * the reader's cap gets seq 0: still a match, just not a usable cursor.
- */
-function numberedReport(
-  events: ProgramEventRecord[],
-  report: ProgramStatusEvent,
-): ProgramEventRecord & ProgramStatusEvent {
-  // Newest first: a later report can never share an earlier one's offset, but
-  // the newest is also the likeliest match. (The repo's lib predates findLast.)
-  for (let index = events.length - 1; index >= 0; index--) {
-    const event = events[index] as ProgramEventRecord;
-    if (isStatus(event) && event.offset === report.offset && event.stream === report.stream)
-      return event;
-  }
-  return { ...report, seq: 0 };
-}
-
-function isStatus(event: ProgramEventRecord): event is ProgramEventRecord & ProgramStatusEvent {
-  return event.protocol === "program-status";
-}
-
 export function programObservation(reader: ProgramStatusReader | undefined): ProgramObservation {
   if (!reader) return emptyProgramObservation();
-  const events = numbered(reader);
-  const current = reader.current();
-  const status = current === null ? null : numberedReport(events, current);
   return structuredClone({
-    status,
+    status: reader.current(),
     records: [...reader.records().values()],
     resume: reader.resume(),
-    events,
+    events: [...reader.events()],
     counts: reader.stats(),
   });
 }
 
-function matches(event: ProgramStatusEvent, wait: ProcessStatusWait["status"]): boolean {
+/** Whether a report satisfies a status wait's state, kind and id (not its `after`). */
+export function matchesStatusWait(
+  event: ProgramEvent,
+  wait: StatusWait,
+): event is ProgramStatusEvent {
+  if (event.protocol !== "program-status" || event.state === "clear") return false;
   const states = Array.isArray(wait.state) ? wait.state : [wait.state];
-  if (event.state === "clear" || !states.includes(event.state)) return false;
+  if (!states.includes(event.state)) return false;
   if (wait.kind !== undefined && event.kind !== wait.kind) return false;
   if (wait.id !== undefined && event.id !== wait.id) return false;
   return true;
 }
 
 /**
- * The status report a wait is satisfied by, or null. Without `after` it is
- * level-triggered: the record (or latest status) as it stands now. With
- * `after` it is edge-triggered: the first matching report numbered later.
+ * The report a wait is satisfied by right now, or null. Without `after` it is
+ * level-triggered: the record (or latest status) as it stands. With `after` it
+ * is edge-triggered: the first matching report numbered later that the reader
+ * still holds. A report evicted before this check is caught by the
+ * supervisor's per-wait hook instead (the reader's `onAccept`).
  */
 export function findProgramStatus(
-  observation: ProgramObservation,
-  wait: ProcessStatusWait["status"],
-): (ProgramEventRecord & ProgramStatusEvent) | null {
+  reader: ProgramStatusReader,
+  wait: StatusWait,
+): ProgramStatusEvent | null {
   if (wait.after !== undefined) {
     const after = wait.after;
-    return (
-      observation.events.find(
-        (event): event is ProgramEventRecord & ProgramStatusEvent =>
-          event.seq > after && isStatus(event) && matches(event, wait),
-      ) ?? null
-    );
+    for (const event of reader.events())
+      if (event.seq > after && matchesStatusWait(event, wait)) return event;
+    return null;
   }
-  const candidate =
-    wait.id === undefined
-      ? observation.status
-      : observation.records.find((record) => record.id === wait.id);
-  if (!candidate || !matches(candidate, wait)) return null;
-  return numberedReport(observation.events, candidate);
+  const candidate = wait.id === undefined ? reader.current() : reader.records().get(wait.id);
+  return candidate && matchesStatusWait(candidate, wait) ? candidate : null;
 }
 
-export function describeStatusWait(wait: ProcessStatusWait["status"]): string {
+export function describeStatusWait(wait: StatusWait): string {
   const states = Array.isArray(wait.state) ? wait.state.join(" or ") : wait.state;
   return [
     `status ${states}`,
@@ -112,20 +81,28 @@ export function describeStatusWait(wait: ProcessStatusWait["status"]): string {
 }
 
 /**
- * The observation as evidence stores it: free text (titles, messages, a
- * resume command and its directory) masked like the rest of the process
- * output. States, kinds, ids and counts come from the specs' closed alphabets.
+ * The observation as evidence stores it. Everything a program chose is masked
+ * like the rest of its output: titles, messages, record ids and app names
+ * (ids and apps are only character-restricted, so a secret fits in them), a
+ * resume command and its directory. States, kinds and counts are closed
+ * vocabularies and stay as reported.
  */
 export function maskProgramObservation(
   observation: ProgramObservation,
   redact: (text: string) => string,
 ): ProgramObservation {
   const text = (value: string | null): string | null => (value === null ? null : redact(value));
-  const status = <T extends ProgramStatusEvent>(event: T): T => ({
+  const status = (event: ProgramStatusEvent): ProgramStatusEvent => ({
     ...event,
+    id: redact(event.id),
+    app: text(event.app),
     title: text(event.title),
     message: text(event.message),
   });
+  const masked = (event: ProgramEvent): ProgramEvent =>
+    event.protocol === "program-status"
+      ? status(event)
+      : { ...event, argv: event.argv?.map(redact) ?? null, cwd: text(event.cwd) };
   return {
     status: observation.status && status(observation.status),
     records: observation.records.map(status),
@@ -134,19 +111,16 @@ export function maskProgramObservation(
       argv: observation.resume.argv?.map(redact) ?? null,
       cwd: text(observation.resume.cwd),
     },
-    events: observation.events.map((event) =>
-      isStatus(event)
-        ? status(event)
-        : { ...event, argv: event.argv?.map(redact) ?? null, cwd: text(event.cwd) },
-    ),
+    events: observation.events.map(masked),
     counts: { ...observation.counts },
   };
 }
 
 /**
  * One report row saying what the program claimed, or null when it reported
- * nothing. Only closed-alphabet fields (state, kind, progress, app, counts):
- * titles and messages are free text and stay in masked evidence, not here.
+ * nothing. Closed-vocabulary fields only (state, kind, progress, counts): an
+ * app name, id, title or message is the program's own text, kept to masked
+ * evidence.
  */
 export function programStatusDiagnostic(
   command: string,
@@ -170,7 +144,6 @@ export function programStatusDiagnostic(
       state: status?.state ?? null,
       kind: status?.kind ?? null,
       progress: status?.progress ?? null,
-      app: status?.app ?? null,
       resumeDeclared: resume !== null,
       ...counts,
     },

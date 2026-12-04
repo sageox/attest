@@ -13,7 +13,9 @@ const runners: SubprocRunner[] = [];
 const dirs: string[] = [];
 afterEach(async () => {
   for (const runner of runners.splice(0)) await runner.close();
-  for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true });
+  // Retried: a closing child's last evidence write can land as the directory goes.
+  for (const dir of dirs.splice(0))
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 async function setup(options: { secrets?: string[] } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "attest-program-"));
@@ -76,7 +78,11 @@ describe("program status from a one-shot run", () => {
   });
 });
 
-describe("waiting on a live program's status", () => {
+// Live processes run on macOS and Linux only (the supervisor refuses them
+// elsewhere); one-shot runs work everywhere, so only the live suites skip.
+const LIVE_UNSUPPORTED = process.platform !== "darwin" && process.platform !== "linux";
+
+describe.skipIf(LIVE_UNSUPPORTED)("waiting on a live program's status", () => {
   const prompt = `${PRELUDE}
     status('state=working');
     setTimeout(() => status('state=blocked:kind=permission:msg=' + b64('Run ox sync?')), 50);
@@ -105,22 +111,53 @@ describe("waiting on a live program's status", () => {
     });
     expect(finished.raw.statusMatch?.state).toBe("done");
     expect(finished.raw.statusMatch?.seq).toBeGreaterThan(asked.raw.statusMatch?.seq as number);
+    await runner.waitForExit({ handle });
   });
 
   it("an edge-triggered wait ignores the status that was already current", async () => {
     const { runner } = await setup();
+    // The second idle report is sent only on input, after the edge-triggered
+    // wait is registered: a wait that ignored `after` would match the first.
     const started = await runner.start({
       ...node(
-        `${PRELUDE} status('state=idle'); setTimeout(() => { status('state=idle:app=later'); }, 80); setTimeout(() => process.exit(0), 200);`,
+        `${PRELUDE} status('state=idle'); process.stdin.once('data', () => { status('state=idle:app=later'); process.stdin.destroy(); });`,
       ),
+      keepStdinOpen: true,
     });
     const handle = started.raw.handle as string;
     const first = await runner.waitFor({ handle, status: { state: "idle" } });
-    const again = await runner.waitFor({
+    expect(first.raw.statusMatch?.app).toBeNull();
+    const again = runner.waitFor({
       handle,
       status: { state: "idle", after: first.raw.statusMatch?.seq as number },
     });
-    expect(again.raw.statusMatch?.app).toBe("later");
+    await runner.write({ handle, text: "go\n" });
+    expect((await again).raw.statusMatch?.app).toBe("later");
+    await runner.waitForExit({ handle });
+  });
+
+  it("catches a match even when one chunk carries more reports than the reader keeps", async () => {
+    const { runner } = await setup();
+    // On input the child prints done followed by 300 working reports in one
+    // write: past the reader's 256-report log before the wait looks.
+    const started = await runner.start({
+      ...node(
+        `${PRELUDE} status('state=working'); process.stdin.once('data', () => { process.stdout.write('\\x1b]7501;state=done\\x07' + '\\x1b]7501;state=working\\x07'.repeat(300)); process.stdin.destroy(); });`,
+      ),
+      keepStdinOpen: true,
+    });
+    const handle = started.raw.handle as string;
+    const working = await runner.waitFor({ handle, status: { state: "working" } });
+    const done = runner.waitFor({
+      handle,
+      status: { state: "done", after: working.raw.statusMatch?.seq as number },
+    });
+    await runner.write({ handle, text: "go\n" });
+    const outcome = await done;
+    expect(outcome.status).toBe("completed");
+    expect(outcome.raw.statusMatch).toMatchObject({ state: "done", seq: 2 });
+    expect(outcome.raw.program.counts.dropped).toBeGreaterThan(0);
+    await runner.waitForExit({ handle });
   });
 
   it("fails with status-not-observed when output ends first", async () => {
@@ -185,12 +222,18 @@ describe("the OSC 7577 resume token", () => {
   it("keeps a caller's token, and an empty one gives the program none", async () => {
     const { runner } = await setup();
     const mine = "caller-chosen-token-abcdefghij";
+    // Signed with the literal, not the env: if the runner swapped in its own
+    // token, the child's env would differ and the mac would not verify.
     const kept = await runner.run({
       command: process.execPath,
-      args: ["-e", `${PRELUDE} resume(['mytool'], process.env.OSC7577_TOKEN);`],
+      args: [
+        "-e",
+        `${PRELUDE} process.stderr.write(process.env.OSC7577_TOKEN); resume(['mytool'], '${mine}');`,
+      ],
       env: { OSC7577_TOKEN: mine },
     });
     expect(kept.program.resume?.verified).toBe(true);
+    expect(kept.stderr).toBe(mine);
     const none = await runner.run({
       command: process.execPath,
       args: ["-e", "process.stdout.write(String(process.env.OSC7577_TOKEN === undefined))"],
@@ -200,13 +243,13 @@ describe("the OSC 7577 resume token", () => {
   });
 });
 
-describe("program reports in evidence", () => {
+describe.skipIf(LIVE_UNSUPPORTED)("program reports in evidence", () => {
   it("masks secrets in status messages and resume commands", async () => {
     const secret = "sk_live_programstatus0123456789";
     const { runner, dir } = await setup({ secrets: [secret] });
     const started = await runner.start({
       ...node(
-        `${PRELUDE} status('state=error:msg=' + b64('token ${secret} rejected')); resume(['mytool', '--key', '${secret}'], process.env.OSC7577_TOKEN);`,
+        `${PRELUDE} status('state=error:id=${secret}:app=${secret}:msg=' + b64('token ${secret} rejected')); resume(['mytool', '--key', '${secret}'], process.env.OSC7577_TOKEN);`,
       ),
     });
     const handle = started.raw.handle as string;
@@ -219,7 +262,21 @@ describe("program reports in evidence", () => {
     expect(stored).not.toContain(secret);
     expect(snapshot.program?.status?.state).toBe("error");
     expect(snapshot.program?.resume?.verified).toBe(true);
+    // Ids and app names are only character-restricted, so a secret fits.
+    expect(JSON.stringify(snapshot.program?.records)).not.toContain(secret);
     // The raw observation handed to the driver is unmasked, like raw stdout.
     expect(exited.raw.program.status?.message).toBe(`token ${secret} rejected`);
+  });
+  it("keeps the child's OSC 7577 token out of evidence even when the child prints it", async () => {
+    const { runner, dir } = await setup();
+    const started = await runner.start({
+      ...node("process.stdout.write('token=' + process.env.OSC7577_TOKEN + '\\n')"),
+    });
+    const exited = await runner.waitForExit({ handle: started.raw.handle as string });
+    const token = exited.raw.stdout.trim().slice("token=".length);
+    expect(token).toMatch(/^[A-Za-z0-9_-]{22,64}$/);
+    const path = exited.evidence.at(-1)?.path as string;
+    const stored = await readFile(join(dir, path), "utf8");
+    expect(stored).not.toContain(token);
   });
 });

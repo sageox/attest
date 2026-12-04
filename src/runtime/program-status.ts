@@ -23,6 +23,12 @@ export interface ProgramStatusEvent {
   offset: number;
   /** `options.now()` when the terminator arrived. */
   atMs: number;
+  /**
+   * 1-based number of this report among every report the reader accepted, set
+   * when it is accepted. Stays with the report after the log evicts it, so a
+   * live record always knows where it sits for an `after` wait.
+   */
+  seq: number;
   /** Record path; "" is the root record. */
   id: string;
   state: ProgramState | "clear";
@@ -43,6 +49,8 @@ export interface ProgramResumeEvent {
   stream: ProcessStream;
   offset: number;
   atMs: number;
+  /** As for a status report: its number among all accepted reports. */
+  seq: number;
   /** The mac matched `options.resumeToken`; false when no token was given. */
   verified: boolean;
   pid: number;
@@ -64,6 +72,12 @@ export interface ProgramStatusReaderOptions {
   now?: () => number;
   /** Cap on retained events; oldest dropped first, and `dropped` counts them. Default 256. */
   maxEvents?: number;
+  /**
+   * Called with each report as it is accepted, before the next byte is read.
+   * A caller that must not miss a report (a wait for one after a given seq)
+   * reads it here, because one chunk can hold more reports than the log keeps.
+   */
+  onAccept?: (event: ProgramEvent) => void;
 }
 
 const ESC = 0x1b;
@@ -148,6 +162,7 @@ export class ProgramStatusReader {
   private readonly token: string | null;
   private readonly now: () => number;
   private readonly maxEvents: number;
+  private readonly onAccept: ((event: ProgramEvent) => void) | undefined;
   private readonly parsers = new Map<ProcessStream, StreamParser>();
   private readonly log: ProgramEvent[] = [];
   // Map order is update order: every update deletes then re-inserts, so the
@@ -165,6 +180,7 @@ export class ProgramStatusReader {
     if (!Number.isSafeInteger(maxEvents) || maxEvents < 1)
       throw new RangeError(`maxEvents must be a positive integer, got ${maxEvents}`);
     this.maxEvents = maxEvents;
+    this.onAccept = options.onAccept;
   }
 
   /** Feed raw output bytes; chunks may split a sequence anywhere. */
@@ -350,6 +366,7 @@ export class ProgramStatusReader {
     const event: ProgramResumeEvent = {
       protocol: "program-resume",
       ...arrival,
+      seq: 0, // numbered when accepted (record)
       verified,
       ...parsed,
       revision: "0.5",
@@ -362,11 +379,13 @@ export class ProgramStatusReader {
 
   private record(event: ProgramEvent): void {
     this.counts.accepted += 1;
+    event.seq = this.counts.accepted;
     this.log.push(event);
     if (this.log.length > this.maxEvents) {
       this.log.shift();
       this.counts.dropped += 1;
     }
+    this.onAccept?.(event);
   }
 }
 
@@ -392,8 +411,13 @@ function parseStatus(body: string, arrival: Arrival): ProgramStatusEvent | null 
     if (equals < 0) continue;
     const key = trimBlanks(pair.slice(0, equals));
     const value = trimBlanks(pair.slice(equals + 1));
-    // A malformed pair is skipped; the rest of the report still counts.
-    if (!KEY.test(key) || !VALUE.test(value)) continue;
+    // A malformed pair is skipped; the rest of the report still counts. Not
+    // an id: without it the report would address the root record, and a
+    // `clear` there removes every record. The spec ignores such a report.
+    if (!KEY.test(key) || !VALUE.test(value)) {
+      if (key === "id") return null;
+      continue;
+    }
     // A limit is checked on every pair, before any record is touched.
     if (key.length > MAX_KEY_BYTES || value.length > (MAX_ENCODED[key] ?? Number.POSITIVE_INFINITY))
       return null;
@@ -416,6 +440,7 @@ function parseStatus(body: string, arrival: Arrival): ProgramStatusEvent | null 
   return {
     protocol: "program-status",
     ...arrival,
+    seq: 0, // numbered when accepted (record)
     id,
     state: state as ProgramState | "clear",
     kind:

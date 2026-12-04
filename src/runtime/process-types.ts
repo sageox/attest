@@ -14,8 +14,6 @@ export type ProcessOutput = {
   stderr: string;
   ranges: { stdout: ProcessRange; stderr: ProcessRange };
 };
-/** An accepted report, numbered in arrival order so a wait can ask for one "after" another. */
-export type ProgramEventRecord = ProgramEvent & { seq: number };
 /**
  * What the program said about itself over OSC 7501 (status) and OSC 7577
  * (resume), read from its output. Self-reported: evidence of what the program
@@ -23,13 +21,13 @@ export type ProgramEventRecord = ProgramEvent & { seq: number };
  */
 export type ProgramObservation = {
   /** The latest status that is not `clear`; null when the program reported none. */
-  status: (ProgramEventRecord & ProgramStatusEvent) | null;
+  status: ProgramStatusEvent | null;
   /** Live status records by id, after replace and `clear`. */
   records: ProgramStatusEvent[];
   /** The latest resume declaration whose mac matched this process's token. Attest never runs it. */
   resume: ProgramResumeEvent | null;
-  /** Accepted reports in arrival order (the oldest are dropped past the reader's cap). */
-  events: ProgramEventRecord[];
+  /** Accepted reports in arrival order, each with its `seq` (the oldest are dropped past the reader's cap). */
+  events: ProgramEvent[];
   counts: { accepted: number; rejected: number; dropped: number; queries: number };
 };
 export type ProcessResult = ProcessOutput & {
@@ -96,7 +94,7 @@ export type ProcessStartRaw = ProcessObservation & { match: ProcessMatch | null 
 export type ProcessWaitRaw = ProcessObservation & {
   match: ProcessMatch | null;
   /** The status report a status wait matched; null for a text wait. */
-  statusMatch: (ProgramEventRecord & ProgramStatusEvent) | null;
+  statusMatch: ProgramStatusEvent | null;
 };
 export type ProcessWriteRaw = ProcessObservation & { bytesWritten: number; stdinEnded: boolean };
 

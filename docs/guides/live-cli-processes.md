@@ -177,10 +177,11 @@ runs in. A program under test therefore cannot register a resume command with
 your real terminal. Pass your own `OSC7577_TOKEN` in `env` to use a known token,
 or an empty string to give the program none.
 
-**Evidence:** process evidence stores the observation with titles, messages and
-resume commands masked like the rest of the output. A `run` that reported
-anything adds an `attest.cli.program-status` row naming the final state; it
-holds no free text.
+**Evidence:** process evidence stores the observation with titles, messages,
+record ids, app names and resume commands masked like the rest of the output.
+The process's `OSC7577_TOKEN` is masked wherever the program prints it. A `run`
+that reported anything adds an `attest.cli.program-status` row naming the final
+state; it holds no free text.
 
 ## Deadlines and cleanup
 

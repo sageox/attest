@@ -102,7 +102,6 @@ export {
   type ProcessStream,
   type ProgramBlockedKind,
   type ProgramEvent,
-  type ProgramEventRecord,
   type ProgramObservation,
   type ProgramResumeEvent,
   type ProgramState,

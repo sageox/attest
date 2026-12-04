@@ -27,11 +27,12 @@ const dirs: string[] = [];
 const closers: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const close of closers.splice(0)) await close();
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  for (const dir of dirs.splice(0))
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 });
 const ctx = (): ExecutorContext => ({ signal: new AbortController().signal });
 
-async function build(withBrowser = true) {
+async function build(withBrowser = true, sessionSecret = SECRET) {
   const dir = mkdtempSync(join(tmpdir(), "attest-cli-screen-"));
   dirs.push(dir);
   const subprocess = createSubprocessResource({ artifactsDir: dir });
@@ -55,7 +56,7 @@ async function build(withBrowser = true) {
     : undefined;
   const resources = createFixedSessionResources(
     { subprocess: subprocess.resource, ...(browser ? { browser } : {}) },
-    { API_TOKEN: SECRET },
+    { API_TOKEN: sessionSecret },
   );
   return { exec: await createCliExecutor({} as never, resources), rendered };
 }
@@ -88,14 +89,14 @@ describe("terminal screen naming", () => {
     expect(terminalScreenName("/opt/tool", ["/tmp/a", "run"])).toBe("tool");
   });
 
-  it("draws the prompt line with shell quoting, then stdout and stderr", () => {
+  it("draws the prompt line verbatim, quoting only around whitespace, then stdout and stderr", () => {
     const screen = terminalScreenOf(
       raw({ args: ["query", "what's new"], stdout: "{}\n", stderr: "warning: slow\n" }),
     );
     expect(screen).toMatchObject({
       surface: "tui",
       command: "ox query",
-      text: "$ ox query 'what'\\''s new'\n{}\nwarning: slow",
+      text: `$ ox query "what's new"\n{}\nwarning: slow`,
     });
   });
 
@@ -164,6 +165,49 @@ describe("cli.run with screen", () => {
     expect(row?.message).toMatch(/reported status blocked \(auth\); 1 report/);
     expect(JSON.stringify(row)).not.toContain(SECRET);
     expect(JSON.stringify(row)).not.toContain("private");
+  });
+});
+
+describe("what a drawn run never shows", () => {
+  it("a session secret with a quote in it, passed as an argument", async () => {
+    const secret = "amber'violet:cobalt9";
+    const { exec, rendered } = await build(true, secret);
+    await exec.execute(
+      cliExecutor.actions.run({ command: NODE, args: ["-e", "0", secret], screen: true }),
+      ctx(),
+    );
+    expect(rendered).toHaveLength(1);
+    expect(rendered[0]).not.toContain("violet:cobalt9");
+  });
+
+  it("a per-call credential the child prints", async () => {
+    const value = "per-call-credential-7f3a9c";
+    const { exec, rendered } = await build();
+    await exec.execute(
+      cliExecutor.actions.run({
+        command: NODE,
+        args: ["-e", "console.log(process.env.DEPLOY_TOKEN)"],
+        env: { DEPLOY_TOKEN: value },
+        screen: true,
+      }),
+      ctx(),
+    );
+    expect(rendered[0]).not.toContain(value);
+  });
+
+  it("the child's own OSC 7577 token", async () => {
+    const { exec, rendered } = await build();
+    const outcome = await exec.execute(
+      cliExecutor.actions.run({
+        command: NODE,
+        args: ["-e", "console.log(process.env.OSC7577_TOKEN)"],
+        screen: true,
+      }),
+      ctx(),
+    );
+    const token = (outcome.raw as CliRunRaw).stdout.trim();
+    expect(token).toMatch(/^[A-Za-z0-9_-]{22,64}$/);
+    expect(rendered[0]).not.toContain(token);
   });
 });
 

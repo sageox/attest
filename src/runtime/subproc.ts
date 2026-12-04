@@ -50,6 +50,11 @@ export interface SubprocResult {
   ordinal: number;
   /** What the program reported about itself over OSC 7501 / 7577. */
   program: ProgramObservation;
+  /**
+   * Values Attest put in the child's environment (its OSC 7577 token), for a
+   * caller that draws this run to mask. Never copied into a public result.
+   */
+  drawSecrets?: string[];
 }
 
 export interface SubprocRecordInput {
@@ -281,6 +286,7 @@ export function createSubprocRunner(opts: CreateSubprocRunnerOptions): SubprocRu
       spawnFailed: result.spawnErrorCode !== null,
       spawnErrorCode: result.spawnErrorCode,
       program: result.entry.program,
+      drawSecrets: result.drawSecrets,
       ...(runOpts.tag !== undefined ? { tag: runOpts.tag } : {}),
     };
     pushRecent(legacy);

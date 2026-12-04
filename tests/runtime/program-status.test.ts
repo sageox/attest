@@ -106,6 +106,7 @@ describe("OSC 7501 spec examples", () => {
       stream: "stdout",
       offset: 0,
       atMs: 1,
+      seq: 1,
       id: "",
       state: "blocked",
       kind: "permission",
@@ -214,6 +215,7 @@ describe("OSC 7577 spec examples", () => {
     target.feed("stdout", osc(`7577;${NEOVIM}`));
     expect(target.resume()).toEqual({
       protocol: "program-resume",
+      seq: 1,
       stream: "stdout",
       offset: 0,
       atMs: 1,
@@ -864,5 +866,38 @@ describe("arbitrary bytes", () => {
       expect(() => target.feed(next() < 0.5 ? "stdout" : "stderr", text)).not.toThrow();
     }
     expect(() => target.end("stdout")).not.toThrow();
+  });
+});
+
+describe("review fixes: malformed ids and report numbering", () => {
+  it("ignores a clear whose id is malformed instead of clearing every record", () => {
+    const reader = new ProgramStatusReader();
+    reader.feed("stdout", status("state=working:id=a") + status("state=working:id=b"));
+    reader.feed("stdout", status("state=clear:id=bad@id"));
+    expect([...reader.records().keys()]).toEqual(["a", "b"]);
+    expect(reader.stats().rejected).toBe(1);
+  });
+
+  it("numbers each report when accepted, and a live record keeps its number after eviction", () => {
+    const reader = new ProgramStatusReader({ maxEvents: 2 });
+    reader.feed("stdout", status("state=working:id=a") + status("state=working:id=b"));
+    for (let index = 0; index < 5; index += 1) reader.feed("stdout", status("state=working:id=c"));
+    expect(reader.events().map((event) => event.seq)).toEqual([6, 7]);
+    expect(reader.records().get("a")?.seq).toBe(1);
+    expect(reader.records().get("b")?.seq).toBe(2);
+  });
+
+  it("hands every accepted report to onAccept in order, rejected ones never", () => {
+    const seen: number[] = [];
+    const reader = new ProgramStatusReader({
+      maxEvents: 1,
+      onAccept: (event) => seen.push(event.seq),
+    });
+    reader.feed(
+      "stdout",
+      status("state=done") + status("state=nonsense") + status("state=working").repeat(3),
+    );
+    expect(seen).toEqual([1, 2, 3, 4]);
+    expect(reader.stats()).toMatchObject({ accepted: 4, rejected: 1, dropped: 3 });
   });
 });

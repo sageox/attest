@@ -24,6 +24,7 @@ const programStatusEventSchema = z.strictObject({
   stream: programStream,
   offset: z.number().int().nonnegative(),
   atMs: z.number().nonnegative(),
+  seq: z.number().int().positive(),
   id: z.string(),
   state: z.enum(["idle", "working", "done", "blocked", "error", "clear"]),
   kind: z.enum(["permission", "question", "auth"]).nullable(),
@@ -38,6 +39,7 @@ const programResumeEventSchema = z.strictObject({
   stream: programStream,
   offset: z.number().int().nonnegative(),
   atMs: z.number().nonnegative(),
+  seq: z.number().int().positive(),
   verified: z.boolean(),
   pid: z.number().int(),
   time: z.number().int(),
@@ -47,15 +49,12 @@ const programResumeEventSchema = z.strictObject({
   need: z.array(z.string()),
   revision: z.string(),
 });
-const seq = { seq: z.number().int().nonnegative() };
 /** OSC 7501 / 7577 reports, as process evidence stores them (free text masked). */
 export const programObservationSchema = z.strictObject({
-  status: programStatusEventSchema.extend(seq).nullable(),
+  status: programStatusEventSchema.nullable(),
   records: z.array(programStatusEventSchema),
   resume: programResumeEventSchema.nullable(),
-  events: z.array(
-    z.union([programStatusEventSchema.extend(seq), programResumeEventSchema.extend(seq)]),
-  ),
+  events: z.array(z.union([programStatusEventSchema, programResumeEventSchema])),
   counts: z.strictObject({
     accepted: z.number().int().nonnegative(),
     rejected: z.number().int().nonnegative(),
