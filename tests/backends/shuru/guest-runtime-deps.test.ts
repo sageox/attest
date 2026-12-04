@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   GUEST_BROWSER_RUNTIME_DEPENDENCIES,
+  GUEST_FRAMEWORK_API_DEPENDENCIES,
   GUEST_RUNTIME_DEPENDENCIES,
 } from "../../../src/backends/shuru/staging.js";
 import { importSpecifiers } from "../../helpers/source-scan.js";
@@ -14,6 +15,9 @@ import { importSpecifiers } from "../../helpers/source-scan.js";
 
 const srcDir = fileURLToPath(new URL("../../../src/", import.meta.url));
 const ENTRY = resolve(srcDir, "backends/shuru/guest/daemon-entry.ts");
+// What an executor package imports at runtime: `@sageox/attest` in a session
+// is an alias of the runtime's own root entry.
+const PUBLIC_ENTRY = resolve(srcDir, "index.ts");
 
 // Type-only specifiers are elided by the compiler, so they put nothing in the
 // guest's runtime graph.
@@ -81,5 +85,21 @@ describe("the guest daemon's runtime dependencies are all staged", () => {
     const { specifiers, unresolved } = runtimeBareSpecifiers(ENTRY, { includeDynamic: false });
     expect(unresolved).toEqual([]);
     expect([...specifiers].sort()).toEqual([...GUEST_RUNTIME_DEPENDENCIES].sort());
+  });
+});
+
+describe("an executor package's import of the framework loads in its session", () => {
+  it("everyStaticImportOfThePublicEntryIsStagedForARuntimeWithPackages", () => {
+    // A runtime carrying an executor package stages the daemon's own
+    // dependencies plus GUEST_FRAMEWORK_API_DEPENDENCIES. A package's static
+    // `import "@sageox/attest"` loads all of the entry's static graph, so a
+    // new bare import there would break every such session at boot.
+    const { specifiers, unresolved } = runtimeBareSpecifiers(PUBLIC_ENTRY, {
+      includeDynamic: false,
+    });
+    expect(unresolved).toEqual([]);
+    expect([...specifiers].sort()).toEqual(
+      [...GUEST_RUNTIME_DEPENDENCIES, ...GUEST_FRAMEWORK_API_DEPENDENCIES].sort(),
+    );
   });
 });

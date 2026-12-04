@@ -81,7 +81,9 @@ export interface CliRunInput {
   /**
    * Draw the run as a terminal screenshot: the command line, then what it
    * printed, with the program's OSC 7501 status as a chip. Needs the
-   * session's browser; without one the run still runs and the screen is skipped.
+   * session's browser, which `cli` does not start by itself (most runs never
+   * draw): register `screenExecutor` to get a render-only one. Without a
+   * browser the run still runs and the screen is skipped.
    */
   screen?: boolean;
 }

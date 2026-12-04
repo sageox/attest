@@ -171,7 +171,7 @@ const descriptorSchema = z
     env: z.record(z.string(), z.string()),
     secretNames: z.array(z.string()),
     baseUrl: z.string().optional(),
-    browser: z.strictObject({ mode: z.literal("real") }).optional(),
+    browser: z.strictObject({ mode: z.enum(["real", "render"]) }).optional(),
     perInvocationTimeoutMs: z.number().optional(),
     diagnosticsEnabled: z.boolean().optional(),
     requestToken: z.string().regex(/^[0-9a-f]{64}$/),
@@ -760,6 +760,33 @@ describe("the browser mode crosses the VM boundary in the descriptor", () => {
       ),
     ).toBe(true);
     await session.teardown();
+  });
+
+  it("writesARenderOnlyRequestThroughWithoutTheWebOnlyRefusals: a loopback baseUrl is never visited", async () => {
+    // Every web-only gate would refuse this spec under real mode: a loopback
+    // address the VM cannot reach. A render-only browser navigates nothing.
+    const stagingRoot = tempDirWithAFile("shuru-gate-browser-render-");
+    const daemon: FakeDaemon = {
+      helloFor: (sid) => ({ ...freshHello(sid), browser: { mode: "real" } }),
+    };
+    const session = await provider(daemon, { stagingRoot }).provision(
+      spec("gate-browser-render", {
+        baseUrl: "http://localhost:3000",
+        browser: { mode: "render" },
+      }),
+    );
+    expect(stagedDescriptor(stagingRoot).browser).toEqual({ mode: "render" });
+    const { run } = stagedRun(stagingRoot);
+    expect(runtimeDirsOf(run, "browser")).toHaveLength(1);
+    await session.teardown();
+  });
+
+  it("refusesARenderOnlyRequestWhoseSessionBootedWithoutABrowser", async () => {
+    const failure = await provider({ helloFor: (sid) => freshHello(sid) })
+      .provision(spec("gate-browser-render-missing", { browser: { mode: "render" } }))
+      .catch((err: Error) => err);
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toContain("render-only browser");
   });
 
   it("omitsBrowserFromTheDescriptorOfAPlainSpec: simulated is never serialized", async () => {

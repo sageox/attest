@@ -2,11 +2,16 @@ import { existsSync } from "node:fs";
 import { isAbsolute, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { offense } from "../app/index.js";
+import type { ExecutorPackageProvenance } from "../contracts/index.js";
 import type { FixtureSnapshot } from "../index.js";
 import type { FinalizedRegistry, GeneratedBundle } from "../index.js";
 import { AttestError, generateBundle } from "../index.js";
 import { snapshotProjectFixtures } from "../runtime/index.js";
-import { isFrameworkRuntimeModule } from "../runtime/index.js";
+import {
+  isExecutorPackageSpecifier,
+  isFrameworkRuntimeModule,
+  resolveExecutorPackage,
+} from "../runtime/index.js";
 
 function bundleOffense(message: string, subject: string): AttestError {
   return AttestError.of(offense("attest.cli.bundle", message, subject));
@@ -77,22 +82,32 @@ export function relativeAcceptanceRoot(registry: FinalizedRegistry, appDir: URL)
 /**
  * A project-relative specifier names a factory the project supplies, so its
  * source is bundled. The framework package names a built-in the session
- * runtime already holds (ADR-004 D10). Any other bare specifier is refused:
- * nothing installs a third-party package beside a session's bundle.
+ * runtime already holds (ADR-004 D10). A package name declares an executor
+ * package: resolved from the project's own node_modules, recorded with the
+ * version installed there, and staged by the backend. Anything else (a
+ * package subpath, an absolute path, a URL) is refused.
  */
 function executorProvenance(
   id: string,
   specifier: string,
   appDir: URL,
-): { sourceUrl: URL } | { runtimeModule: string } {
+): { sourceUrl: URL } | { runtimeModule: string } | { package: ExecutorPackageProvenance } {
   if (isFrameworkRuntimeModule(specifier)) return { runtimeModule: specifier };
+  if (isExecutorPackageSpecifier(specifier)) {
+    try {
+      const { name, version } = resolveExecutorPackage(id, specifier, appDir);
+      return { package: { name, version } };
+    } catch (err) {
+      throw bundleOffense((err as Error).message, id);
+    }
+  }
   return { sourceUrl: executorSourceUrl(id, specifier, appDir) };
 }
 
 function executorSourceUrl(id: string, specifier: string, appDir: URL): URL {
   if (!specifier.startsWith("./") && !specifier.startsWith("../")) {
     throw bundleOffense(
-      `executor "${id}" declares its runtime module as "${specifier}", a package specifier with no project source to bundle and no session runtime to resolve it from. Declare a project-relative factory module (\`runtime: { module: "./executors/<name>.js", … }\`) whose imports are type-only.`,
+      `executor "${id}" declares its runtime module as "${specifier}", which is neither a project-relative factory module nor an npm package name (an executor package is imported by its package name, without a subpath). Declare a project-relative factory module (\`runtime: { module: "./executors/<name>.js", … }\`) whose imports are type-only, or publish the executor as a package.`,
       id,
     );
   }

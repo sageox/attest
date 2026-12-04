@@ -1,4 +1,4 @@
-# @sageox/attest (269)
+# @sageox/attest (272)
 type  ActionConstructor
 type  ActionConstructors
 type  AliasCorpus
@@ -77,6 +77,7 @@ value ENGINE_NAME
 value evaluateComparison
 type  EvidencePolicy
 type  EvidenceRef
+type  ExecutorBrowserUse
 type  ExecutorBundleSource
 type  ExecutorContext
 type  ExecutorDefinition
@@ -85,6 +86,8 @@ type  ExecutorManifestEntry
 type  ExecutorOutcome
 type  ExecutorOutcomeFor
 type  ExecutorOutcomeStatus
+type  ExecutorPackage
+type  ExecutorPackageFile
 value executorResult
 type  ExecutorType
 value expandArtifact

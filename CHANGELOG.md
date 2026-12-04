@@ -19,6 +19,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   own `OSC7577_TOKEN`, so a program under test cannot register a resume
   command with the terminal Attest runs in, and Attest never runs one.
   See [What the program says about itself](docs/guides/live-cli-processes.md#what-the-program-says-about-itself).
+- Executors can ship as npm packages. `npm install` one, register it in
+  `attest.server.ts`, and `attest exec` stages it, with its `dependencies`,
+  into every session, then imports it at the version the project installed.
+  A package that is not installed, or a session holding another version, is
+  refused with the package named. `optionalDependencies` are never staged, so
+  host-built native addons stay out of the Linux guest. Backends declare
+  `capabilities.supportsExecutorPackages`; Shuru does. See
+  [Ship an executor as a package](docs/guides/writing-runners.md#ship-an-executor-as-a-package)
+  and the new `executors` skill reference.
+- `defineExecutor({ browser: "render" })` marks an executor that draws
+  screens. Registering one starts a render-only browser in each session:
+  Chromium that draws captures and never navigates, calls a model, or widens
+  the network. `screenExecutor` declares it.
+
+### Changed
+
+- A project that registers `screenExecutor` now gets its email and terminal
+  captures drawn without registering `webExecutor` or a web step: a
+  render-only browser starts for it. `cli`'s `screen: true` draws through the
+  same browser, so register `screenExecutor` for those pictures. A project
+  that registers `screenExecutor` pays a Chromium launch per session.
+- The Shuru host/guest protocol moves to revision 8. A checkpoint carrying an
+  older session daemon is refused at the handshake.
 
 ## [0.1.0] - 2026-12-04
 

@@ -225,7 +225,8 @@ export function stageFakeAudioCapture(
   config: Pick<ShuruProviderConfig, "fakeAudioCaptureFile">,
 ): StagedMount[] {
   const hostPath = config.fakeAudioCaptureFile;
-  if (hostPath === undefined || spec.browser === undefined) return [];
+  // A render-only browser opens no page that could ask for a microphone.
+  if (hostPath === undefined || spec.browser?.mode !== "real") return [];
   const unreadable = (err: unknown): AttestError =>
     backendOffense(
       "attest.backend.shuru.config",
@@ -443,6 +444,7 @@ const SHURU_CAPABILITIES: BackendCapabilities = Object.freeze({
   enforcesNetworkAllowlist: true,
   supportsRealBrowser: true,
   supportsSessionFixtures: true,
+  supportsExecutorPackages: true,
 });
 
 /**
@@ -704,9 +706,13 @@ async function provisionSession(
       ...(config.stagingRoot !== undefined ? { stagingRoot: config.stagingRoot } : {}),
       sessionDir: GUEST_SESSION_DIR,
       descriptorFilename: SESSION_DESCRIPTOR_FILENAME,
-      // Browser demand comes from the descriptor; stageSession also checks the
+      // Browser demand (real or render-only: both launch Chromium through
+      // Stagehand) comes from the descriptor; stageSession also checks the
       // manifest for text judges that need the SDK closure without Chromium.
       realBrowser: spec.browser !== undefined,
+      ...(spec.executorPackages !== undefined && spec.executorPackages.length > 0
+        ? { executorPackages: spec.executorPackages }
+        : {}),
     });
   } catch (err) {
     // A stage refused before any run root existed holds nothing to release.
@@ -838,7 +844,9 @@ async function provisionSession(
     if (spec.browser !== undefined && hello.browser?.mode !== "real") {
       throw backendOffense(
         "attest.backend.shuru.browser-not-launched",
-        "this run requested a real browser, but the session booted without one: the bundle manifest declares no usable `web` executor, so the guest fell back to the deterministic simulator. Register `webExecutor` (with a valid `model` if set), or opt out explicitly with --dry-run.",
+        spec.browser.mode === "render"
+          ? "this run requested a render-only browser for an executor that draws screens, but the session booted without one. The session runtime is older than this Attest; re-run so the adapter stages the current one, or pass --dry-run to run without screenshots."
+          : "this run requested a real browser, but the session booted without one: the bundle manifest declares no usable `web` executor, so the guest fell back to the deterministic simulator. Register `webExecutor` (with a valid `model` if set), or opt out explicitly with --dry-run.",
         spec.sessionId,
       );
     }

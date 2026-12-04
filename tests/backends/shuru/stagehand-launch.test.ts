@@ -225,6 +225,21 @@ describe("the real-launch gate (ADR-002 amendment)", () => {
     expect(resolveBrowserLaunchConfig(REAL, { executors: [cliExecutor] })).toBeUndefined();
   });
 
+  it("launchesARenderOnlyBrowserWithNoWebExecutorAndNothingThatOpensANetworkChannel", () => {
+    const RENDER = { browser: { mode: "render" }, baseUrl: "http://192.0.2.10:3000/" } as const;
+    expect(resolveBrowserLaunchConfig(RENDER, { executors: [cliExecutor] })).toEqual({
+      headless: true,
+      renderOnly: true,
+    });
+    // A web executor's model and the app's address are web-only: a render-only
+    // browser takes neither, so it calls no model and marks no origin secure.
+    expect(
+      resolveBrowserLaunchConfig(RENDER, {
+        executors: [webManifestEntry({ model: "anthropic/claude-x" })],
+      }),
+    ).toEqual({ headless: true, renderOnly: true });
+  });
+
   it("resolvesAModelFreeLaunchWhenTheWebExecutorOmitsModel", () => {
     expect(resolveBrowserLaunchConfig(REAL, { executors: [webManifestEntry({})] })).toEqual({
       headless: true,

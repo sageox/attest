@@ -24,6 +24,20 @@ export {
   type VerbInventoryEntry,
   createDaemonSession,
 } from "./daemon.js";
+export {
+  type ExecutorPackageSource,
+  bindExecutorPackage,
+  sessionRuntimePackages,
+} from "./executor-package-binding.js";
+export {
+  type ExecutorPackage,
+  type ExecutorPackageFile,
+  assertExecutorPackageFilePath,
+  collectExecutorPackages,
+  executorPackagesDigest,
+  isExecutorPackageSpecifier,
+  resolveExecutorPackage,
+} from "./executor-packages.js";
 // ./fake-provider.js is deliberately not re-exported: it is a test double, and
 // reachable from the package root it would be a default backend in all but
 // name (ADR-004 decision 11). It is excluded from the published build.
@@ -114,6 +128,7 @@ export {
   UNDECLARED_BACKEND_CAPABILITIES,
   allowAllHostsEnforcementGapMessage,
   backendCapabilitiesOf,
+  executorPackagesGapMessage,
   networkEnforcementGapMessage,
   realBrowserGapMessage,
   redactAdapterError,

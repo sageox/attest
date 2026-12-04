@@ -35,7 +35,17 @@ export interface ExecutorType<
     module: string;
     exportName: string;
   };
+  /** See {@link ExecutorDefinition.browser}. */
+  browser?: ExecutorBrowserUse;
 }
+
+/**
+ * `"render"`: the executor draws screens (`createScreenCapturer`) with the
+ * session's browser. Registering one makes every session start a render-only
+ * browser: Chromium with no page navigation and no network beyond what the
+ * session already declares (ADR-004 decision 10, amended 2026-12-03).
+ */
+export type ExecutorBrowserUse = "render";
 
 /** Overrides may change declared config values only. */
 export type ConfigOverrides<Config extends JsonObject> = {
@@ -75,6 +85,14 @@ export interface ExecutorDefinition<
     module: string;
     exportName: string;
   };
+  /**
+   * Declare `"render"` only when the factory draws screens with the session's
+   * browser. Every session of a project that registers this executor then
+   * pays for a Chromium launch, so an executor that draws only on request
+   * (like `cli`'s `screen: true`) leaves it out and documents that drawing
+   * needs `screenExecutor` registered.
+   */
+  browser?: ExecutorBrowserUse;
 }
 
 export function defineExecutor<
@@ -107,6 +125,13 @@ export function defineExecutor<
         `manifest entry: ${z.prettifyError(manifestEntry.error)}`,
     );
   }
+  // A typo here would silently cost every screenshot, so anything but the one
+  // declared use is refused.
+  if (definition.browser !== undefined && definition.browser !== "render") {
+    throw new Error(
+      `defineExecutor("${definition.id}"): browser must be "render" or omitted, not ${JSON.stringify(definition.browser)}`,
+    );
+  }
   // Otherwise every override-free registration would fail at finalize with an
   // error blaming the empty override.
   if (definition.configSchema) {
@@ -127,5 +152,6 @@ export function defineExecutor<
     evidence: definition.evidence ?? {},
     actions: definition.actions,
     runtime: definition.runtime,
+    ...(definition.browser !== undefined ? { browser: definition.browser } : {}),
   };
 }

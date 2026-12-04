@@ -204,6 +204,13 @@ export interface StagehandLaunchConfig {
   model?: string;
   headless: boolean;
   baseUrl?: string;
+  /**
+   * Render-only: Chromium exists to draw screens in its offline tab. Nothing
+   * navigates, so the warm-up navigation and the live view are skipped, and
+   * there is no app origin to mark secure (ADR-005 is unaffected: no channel
+   * is opened).
+   */
+  renderOnly?: true;
 }
 
 function unconfiguredModelMessage(action: "web.act" | "web.extract" | "web"): string {
@@ -240,7 +247,8 @@ function unconfiguredLlmClient(): StagehandLlmClient {
 /**
  * Undefined means the dry-run stub (ADR-002). A real launch needs both a
  * descriptor that asked for a real browser and a manifest that declares a web
- * executor. Omitting `model` still launches Chromium for deterministic web
+ * executor; a render-only request needs neither web executor nor model.
+ * Omitting `model` still launches Chromium for deterministic web
  * actions; a malformed non-string or empty `model` degrades to the stub so the
  * host refuses the mismatch via the hello handshake.
  */
@@ -249,6 +257,9 @@ export function resolveBrowserLaunchConfig(
   manifest: Pick<ProjectBundleManifest, "executors">,
 ): StagehandLaunchConfig | undefined {
   if (descriptor.browser === undefined) return undefined;
+  // No model and no baseUrl: a render-only browser reaches nothing the
+  // session did not already declare, whatever the web executor's config says.
+  if (descriptor.browser.mode === "render") return { headless: true, renderOnly: true };
   const web: ExecutorManifestEntry | undefined = manifest.executors.find((e) => e.id === "web");
   if (web === undefined) return undefined;
   const rawModel = web.config.model;
@@ -1077,8 +1088,11 @@ export async function launchStagehandBrowser(config: StagehandLaunchConfig): Pro
 
   // One throwaway navigation absorbs a residual ERR_NETWORK_CHANGED. It must
   // go through the network stack (about:blank never leaves the renderer), so
-  // it aims at a loopback port nothing listens on.
-  await page.goto("http://127.0.0.1:1/", { timeoutMs: 3_000 }).catch(() => undefined);
+  // it aims at a loopback port nothing listens on. A render-only browser never
+  // uses the network stack, so it never navigates at all.
+  if (config.renderOnly !== true) {
+    await page.goto("http://127.0.0.1:1/", { timeoutMs: 3_000 }).catch(() => undefined);
+  }
 
   const handle = driverHandleFor(stagehand, page as unknown as StagehandActivePage, {
     modelConfigured: config.model !== undefined,

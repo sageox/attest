@@ -13,6 +13,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { JsonObject } from "../contracts/json.js";
 import {
+  type ExecutorPackageProvenance,
   type ProjectBundleManifest,
   parseProjectBundleManifest,
   readBundleContainedFile,
@@ -32,7 +33,9 @@ export interface DriverBundleSource {
 
 // Exactly one provenance: `sourceUrl` is a project factory transpiled into the
 // bundle; `runtimeModule` is a factory the session runtime already provides
-// (ADR-004 decision 10), so the bundle carries only its declaration.
+// (ADR-004 decision 10), so the bundle carries only its declaration;
+// `package` is an executor package the backend stages into the session
+// runtime, declared by name and the version the project has installed.
 interface ExecutorBundleIdentity {
   id: string;
   exportName: string;
@@ -46,10 +49,17 @@ export type ExecutorBundleSource = ExecutorBundleIdentity &
     | {
         sourceUrl: URL;
         runtimeModule?: never;
+        package?: never;
       }
     | {
         runtimeModule: string;
         sourceUrl?: never;
+        package?: never;
+      }
+    | {
+        package: ExecutorPackageProvenance;
+        sourceUrl?: never;
+        runtimeModule?: never;
       }
   );
 
@@ -151,7 +161,13 @@ function executorTargetRel(source: ExecutorBundleSource): string {
 function isRuntimeProvided(
   source: ExecutorBundleSource,
 ): source is ExecutorBundleIdentity & { runtimeModule: string } {
-  return source.sourceUrl === undefined;
+  return source.runtimeModule !== undefined;
+}
+
+function isExecutorPackage(
+  source: ExecutorBundleSource,
+): source is ExecutorBundleIdentity & { package: ExecutorPackageProvenance } {
+  return source.package !== undefined;
 }
 
 // A separate predicate because negating `isRuntimeProvided` does not narrow a
@@ -163,7 +179,9 @@ function isProjectSupplied(
 }
 
 function executorManifestModule(source: ExecutorBundleSource): string {
-  return isRuntimeProvided(source) ? source.runtimeModule : specifier(executorTargetRel(source));
+  if (isRuntimeProvided(source)) return source.runtimeModule;
+  if (isExecutorPackage(source)) return source.package.name;
+  return specifier(executorTargetRel(source));
 }
 
 function specifier(rel: string): string {
@@ -250,8 +268,8 @@ export function generateBundle(options: GenerateBundleOptions): GeneratedBundle 
           : 0,
   );
   const executors = [...options.executors].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  // Runtime-provided factories stay in the manifest, which is how the daemon
-  // learns which of its own factories the session needs.
+  // Runtime-provided and package factories stay in the manifest, which is how
+  // the daemon learns which factories the session needs; neither is bundled.
   const bundledExecutors = executors.filter(isProjectSupplied);
 
   mkdirSync(options.bundleDir, { recursive: true });
@@ -283,10 +301,19 @@ export function generateBundle(options: GenerateBundleOptions): GeneratedBundle 
   }
 
   // Flipping an executor to or from runtime-provided changes the entry's imports
-  // without changing module bytes, so the binding must move the digest too.
+  // without changing module bytes, so the binding must move the digest too. A
+  // package's version is part of its binding: the daemon refuses any other.
   for (const executor of executors) {
     if (isRuntimeProvided(executor)) {
       digestParts.push("runtime", executor.id, executor.runtimeModule, executor.exportName);
+    } else if (isExecutorPackage(executor)) {
+      digestParts.push(
+        "package",
+        executor.id,
+        executor.package.name,
+        executor.package.version,
+        executor.exportName,
+      );
     }
   }
   for (const fixture of fixtures) {
@@ -317,6 +344,7 @@ export function generateBundle(options: GenerateBundleOptions): GeneratedBundle 
       runtime: { module: executorManifestModule(e), exportName: e.exportName },
       config: e.config,
       evidence: e.evidence,
+      ...(isExecutorPackage(e) ? { package: { ...e.package } } : {}),
     })),
     acceptanceRoot: options.acceptanceRoot,
     envAllowlist: options.envAllowlist,

@@ -10,7 +10,7 @@ versioned, structured test plans ("RunSpecs") that run against a real system
 under test through a pluggable session backend, and every run hands back a
 caller-asserted pass/fail verdict plus the evidence to back it up.
 
-Four reference files go deeper on one phase of the workflow each — open the
+Five reference files go deeper on one phase of the workflow each — open the
 one that matches what you're doing:
 
 - **[references/compile.md](references/compile.md)** — authoring or fixing the
@@ -21,6 +21,9 @@ one that matches what you're doing:
   and drivers are separate layers, the `ctx.dispatch` contract, what the built-in `cli` /
   `web` / `rest-api` executors can do and when to use each, page-readiness
   waits, and the labels/titles that make the run report readable.
+- **[references/executors.md](references/executors.md)** — writing a custom
+  executor, or publishing one as an npm package other projects install: the
+  authoring and packaging checklists.
 - **[references/exec.md](references/exec.md)** — running scenarios with
   `attest exec`: configuring a session backend, reading the gates it runs
   through, and the refusals/remedies you'll hit.
@@ -226,5 +229,6 @@ secret values are kept out of it.
 | --- | --- |
 | Writing or fixing a `.feature`, a business-action/verification `.md`, or `personas.md`; debugging a compile error or an "ambiguous step" failure | [references/compile.md](references/compile.md) |
 | Writing or fixing a driver verb; choosing between the cli/web/rest-api executors; a web act failing "No action found"; making report rows readable | [references/drivers.md](references/drivers.md) |
+| Writing a custom executor, publishing one as an npm package, or installing a community executor package | [references/executors.md](references/executors.md) |
 | Running `attest exec`; adding/configuring a session backend; debugging a boot, handshake, staleness, or "no session backend configured" failure | [references/exec.md](references/exec.md) |
 | Reading a `run-report.json` or `attest report`; deciding whether a red run is an assertion failure, an infrastructure fault, or a staleness refusal | [references/review.md](references/review.md) |

@@ -58,11 +58,14 @@ import {
 import { snapshotProjectFixtures } from "../runtime/index.js";
 import type { RunnerOptions } from "../runtime/index.js";
 import {
+  type ExecutorPackage,
   GANG_BOOTSTRAP_FAILED_CODE,
   Orchestrator,
   SessionPool,
   allowAllHostsEnforcementGapMessage,
   backendCapabilitiesOf,
+  collectExecutorPackages,
+  executorPackagesGapMessage,
   networkEnforcementGapMessage,
   realBrowserGapMessage,
   resolveBundleSessionFiles,
@@ -71,6 +74,7 @@ import {
 import { SHURU_PLATFORM_LIMIT } from "./backend-wording.js";
 import { bundleProject, relativeAcceptanceRoot } from "./bundle-project.js";
 import { type LoadedApp, loadApp, resolveAppPath } from "./load-app.js";
+import { registryDrawsScreens, sessionBrowserRequest } from "./session-browser.js";
 
 /**
  * Stable, documented process exit codes, so a script can tell a scenario
@@ -420,15 +424,20 @@ export async function execCommand(opts: CommandOptions): Promise<number> {
     }
   }
 
-  // Presence means real, absence means simulated. Set only when the selected
-  // plans use the web executor and not under `--dry-run`. There is no host-side
-  // browser preflight: the browser lives inside the session image (ADR-006).
-  const browser: { mode: "real" } | undefined =
-    !opts.dryRun && planUsesWebExecutor(plans, registry) ? { mode: "real" } : undefined;
+  // Absence means simulated. Real when the selected plans use the web
+  // executor; render-only when a registered executor draws screens; neither
+  // under `--dry-run`. There is no host-side browser preflight: the browser
+  // lives inside the session image (ADR-006).
+  const browser = sessionBrowserRequest({
+    dryRun: opts.dryRun,
+    webPlans: planUsesWebExecutor(plans, registry),
+    drawsScreens: registryDrawsScreens(registry),
+    backendSupportsBrowser: backendCapabilitiesOf(provider).supportsRealBrowser,
+  });
 
   // The orchestrator refuses every such session anyway; catching it here turns
   // N identical per-scenario bootstrap failures into one message up front.
-  if (browser !== undefined && !backendCapabilitiesOf(provider).supportsRealBrowser) {
+  if (browser?.mode === "real" && !backendCapabilitiesOf(provider).supportsRealBrowser) {
     opts.stderr(`attest exec: ${realBrowserGapMessage(provider.name)}\n`);
     return EXIT.INFRA;
   }
@@ -443,8 +452,9 @@ export async function execCommand(opts: CommandOptions): Promise<number> {
   // declared: a valid model string, network reach to its provider API, and its
   // API-key name approved in `session.secretNames`. Runs after the capability
   // gate on purpose: when the backend cannot stand up a browser, model/network
-  // config is not the remedy.
-  if (browser !== undefined) {
+  // config is not the remedy. A render-only browser visits no page and needs
+  // no model, so none of this applies to it.
+  if (browser?.mode === "real") {
     const refusal =
       webRealModeRefusal({
         webConfig: registry.executors.find((e) => e.id === "web")?.config,
@@ -488,9 +498,10 @@ export async function execCommand(opts: CommandOptions): Promise<number> {
   // decision 3), so it cannot lag the registry. Not cached: it is a pure
   // function of the registry and cheap next to standing up a session.
   let files: readonly SessionFile[];
+  let executorPackages: ExecutorPackage[];
   try {
     const bundleDir = join(resolve(fileURLToPath(appDir), config.evidence.cacheRoot), "bundle");
-    bundleProject({
+    const generated = bundleProject({
       fixtures,
       registry,
       appDir,
@@ -502,8 +513,22 @@ export async function execCommand(opts: CommandOptions): Promise<number> {
       ...(session.allowAllHosts === true ? { allowAllHosts: true as const } : {}),
     });
     files = resolveBundleSessionFiles(bundleDir);
+    // Read from the project's install, the same one the bundle's provenance
+    // came from, and shipped as content: the backend never gets a host path.
+    executorPackages = collectExecutorPackages(generated.manifest, appDir);
   } catch (err) {
     opts.stderr(`attest exec: could not build the session bundle: ${(err as Error).message}\n`);
+    return EXIT.INFRA;
+  }
+
+  // One message up front instead of the same refusal for every scenario.
+  if (executorPackages.length > 0 && !backendCapabilitiesOf(provider).supportsExecutorPackages) {
+    opts.stderr(
+      `attest exec: ${executorPackagesGapMessage(
+        executorPackages.map((pkg) => pkg.name),
+        provider.name,
+      )}\n`,
+    );
     return EXIT.INFRA;
   }
 
@@ -544,6 +569,7 @@ export async function execCommand(opts: CommandOptions): Promise<number> {
     ...(session.allowAllHosts === true ? { allowAllHosts: true as const } : {}),
     ...(browser !== undefined ? { browser } : {}),
     files,
+    ...(executorPackages.length > 0 ? { executorPackages } : {}),
   };
 
   // Pre-dispatch warm-up: on a cold system under test the first route can serve
@@ -1001,7 +1027,15 @@ function resolveRunDirectoryUnderRoot(opts: CommandOptions, runsRoot: string): s
  */
 type SessionRunOptions = Pick<
   RunnerOptions,
-  "baseUrl" | "vars" | "env" | "secretNames" | "allowHosts" | "allowAllHosts" | "browser" | "files"
+  | "baseUrl"
+  | "vars"
+  | "env"
+  | "secretNames"
+  | "allowHosts"
+  | "allowAllHosts"
+  | "browser"
+  | "files"
+  | "executorPackages"
 >;
 
 /**
