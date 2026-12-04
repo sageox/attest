@@ -520,7 +520,7 @@ export function createSerialExecutor(
 ): InteractionExecutor<SerialAction> {
   let draw: ReturnType<typeof createScreenCapturer> | null = null;
   try {
-    draw = createScreenCapturer(resources, "serial-screen");
+    draw = createScreenCapturer(resources, "serial");
   } catch (error) {
     if (!(error instanceof MissingSessionResourceError)) throw error;
   }
