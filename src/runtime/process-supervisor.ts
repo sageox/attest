@@ -581,7 +581,9 @@ export function createProcessSupervisor(
     e.statusWaiters.add(waiter);
     try {
       return await awaitCondition(e, options, () => {
-        const found = findProgramStatus(e.program, options.status) ?? waiter.found;
+        // The waiter's capture first: one chunk can evict it from the history
+        // and leave a later match there, which is not the first one.
+        const found = waiter.found ?? findProgramStatus(e.program, options.status);
         if (found) return found;
         // Both streams closed: nothing more can be reported.
         if (e.stdout.ended && e.stderr.ended)

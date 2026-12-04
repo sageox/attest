@@ -1,7 +1,7 @@
 // OSC 7501 / 7577 read from real child processes: a one-shot run, a live
 // process driven through a permission prompt, the per-process resume token,
 // and what reaches evidence.
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -136,13 +136,14 @@ describe.skipIf(LIVE_UNSUPPORTED)("waiting on a live program's status", () => {
     await runner.waitForExit({ handle });
   });
 
-  it("catches a match even when one chunk carries more reports than the reader keeps", async () => {
+  it("catches the first match even when one chunk carries more reports than the reader keeps", async () => {
     const { runner } = await setup();
-    // On input the child prints done followed by 300 working reports in one
-    // write: past the reader's 256-report log before the wait looks.
+    // On input the child prints done, 300 working reports and a second done in
+    // one write: the first done leaves the reader's 256-report log before the
+    // wait looks, and the second is still there to be returned instead.
     const started = await runner.start({
       ...node(
-        `${PRELUDE} status('state=working'); process.stdin.once('data', () => { process.stdout.write('\\x1b]7501;state=done\\x07' + '\\x1b]7501;state=working\\x07'.repeat(300)); process.stdin.destroy(); });`,
+        `${PRELUDE} status('state=working'); process.stdin.once('data', () => { process.stdout.write('\\x1b]7501;state=done\\x07' + '\\x1b]7501;state=working\\x07'.repeat(300) + '\\x1b]7501;state=done\\x07'); process.stdin.destroy(); });`,
       ),
       keepStdinOpen: true,
     });
@@ -156,8 +157,10 @@ describe.skipIf(LIVE_UNSUPPORTED)("waiting on a live program's status", () => {
     const outcome = await done;
     expect(outcome.status).toBe("completed");
     expect(outcome.raw.statusMatch).toMatchObject({ state: "done", seq: 2 });
-    expect(outcome.raw.program.counts.dropped).toBeGreaterThan(0);
-    await runner.waitForExit({ handle });
+    // Counted once the child has exited and both streams ended: the wait's own
+    // snapshot can precede the reads that carry the rest of the burst.
+    const exited = await runner.waitForExit({ handle });
+    expect(exited.raw.program.counts.dropped).toBeGreaterThan(0);
   });
 
   it("fails with status-not-observed when output ends first", async () => {
@@ -241,6 +244,40 @@ describe("the OSC 7577 resume token", () => {
     });
     expect(none.stdout).toBe("true");
   });
+
+  it("keeps the token out of a one-shot run's transcript, and an empty one masks nothing", async () => {
+    const { runner, dir } = await setup();
+    const ran = await runner.run({
+      command: process.execPath,
+      args: [
+        "-e",
+        "const t = process.env.OSC7577_TOKEN; process.stdout.write('out=' + t + '\\n'); process.stderr.write('err=' + t + '\\n');",
+      ],
+    });
+    const token = ran.stdout.trim().slice("out=".length);
+    expect(token).toMatch(/^[A-Za-z0-9_-]{22,64}$/);
+    // No secret at all: the output must reach the transcript as printed.
+    await runner.run({
+      command: process.execPath,
+      args: [
+        "-e",
+        "process.stdout.write('plain-output-' + (process.env.OSC7577_TOKEN === undefined))",
+      ],
+      env: { OSC7577_TOKEN: "" },
+    });
+    await runner.drain();
+    const logs = (await readdir(join(dir, "subproc")))
+      .filter((name) => name.endsWith(".log"))
+      .sort();
+    expect(logs).toHaveLength(2);
+    const [withToken, without] = await Promise.all(
+      logs.map((name) => readFile(join(dir, "subproc", name), "utf8")),
+    );
+    expect(withToken).toContain("out=");
+    expect(withToken).toContain("err=");
+    expect(withToken).not.toContain(token);
+    expect(without).toContain("plain-output-true");
+  });
 });
 
 describe.skipIf(LIVE_UNSUPPORTED)("program reports in evidence", () => {
@@ -277,6 +314,10 @@ describe.skipIf(LIVE_UNSUPPORTED)("program reports in evidence", () => {
     expect(token).toMatch(/^[A-Za-z0-9_-]{22,64}$/);
     const path = exited.evidence.at(-1)?.path as string;
     const stored = await readFile(join(dir, path), "utf8");
+    // Parsed first, as the status test does, so a malformed file fails here
+    // rather than passing the byte check; the raw check then covers free text.
+    const snapshot = processSnapshotSchema.parse(JSON.parse(stored));
+    expect(snapshot.stdout).toContain("token=");
     expect(stored).not.toContain(token);
   });
 });

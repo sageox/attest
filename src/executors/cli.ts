@@ -19,8 +19,9 @@ import {
   emptyProgramObservation,
   programStatusDiagnostic,
 } from "../runtime/program-observation.js";
-import { createSecretRedactor, isCredentialKey } from "../runtime/redaction.js";
+import { isCredentialKey } from "../runtime/redaction.js";
 import type { SubprocessSessionResource } from "../runtime/resources.js";
+import { withoutCutLine } from "../runtime/subproc.js";
 import { type CliLiveAction, cliLiveActions, cliLiveSchemas } from "./cli-actions.js";
 import { type ScreenPayload, createScreenCapturer } from "./screen.js";
 
@@ -183,8 +184,9 @@ function spawnFailureCauses(p: CliRunPayload, code: string | null): string {
 // A laptop terminal. Attest masks the whole text, then draws its first rows.
 const TERMINAL_COLUMNS = 100;
 const TERMINAL_ROWS = 30;
-// The screen executor's text bound: past it a capture is refused, so the run
-// is reported undrawn rather than cut (a cut can split a secret past the masker).
+// The screen executor's bound on the text as printed: past it a capture is
+// refused, so the run is reported undrawn rather than cut (a cut can split a
+// secret past the masker).
 const TERMINAL_MAX_BYTES = 1024 * 1024;
 const SUBCOMMAND_WORD = /^[a-z][a-z-]*$/;
 
@@ -213,26 +215,25 @@ function displayArg(arg: string): string {
 
 /**
  * The run as its terminal showed it: the prompt line, then stdout and stderr.
- * `secrets` are masked first, before anything else reads the text: values the
- * session's own masking does not know (the run's per-call credentials, the
- * child's OSC 7577 token).
+ * Unmasked: the screen capturer masks it, with the run's own secrets passed to
+ * it, in one pass. A stream the runner `cut` at its cap loses its first line,
+ * which can open with the tail of a secret whose start was cut away.
  */
 export function terminalScreenOf(
   raw: CliRunRaw,
-  secrets: readonly string[] = [],
+  cut: { stdout: boolean; stderr: boolean } = { stdout: false, stderr: false },
 ): ScreenPayload | null {
   const program = raw.command.split(/[\\/]/).at(-1) || raw.command;
-  const printed = [raw.stdout, raw.stderr]
+  const printed = [withoutCutLine(raw.stdout, cut.stdout), withoutCutLine(raw.stderr, cut.stderr)]
     .filter((stream) => stream.trim() !== "")
     .map((stream) => stream.replace(/\n+$/, ""))
     .join("\n");
-  const mask = secrets.length > 0 ? createSecretRedactor(secrets) : (text: string) => text;
-  const text = mask(`$ ${[program, ...raw.args.map(displayArg)].join(" ")}\n${printed}`);
+  const text = `$ ${[program, ...raw.args.map(displayArg)].join(" ")}\n${printed}`;
   if (Buffer.byteLength(text) > TERMINAL_MAX_BYTES) return null;
   const status = raw.program.status;
   return {
     surface: "tui",
-    command: mask(terminalScreenName(raw.command, raw.args)),
+    command: terminalScreenName(raw.command, raw.args),
     text,
     columns: TERMINAL_COLUMNS,
     rows: TERMINAL_ROWS,
@@ -426,10 +427,12 @@ export const createCliExecutor: InteractionExecutorFactory<CliConfig, CliAction>
         const credentials = Object.entries(p.env ?? {})
           .filter(([name, value]) => value !== "" && isCredentialKey(name))
           .map(([, value]) => value);
-        const screen = terminalScreenOf(raw, [...(result.drawSecrets ?? []), ...credentials]);
+        const screen = terminalScreenOf(raw, result.truncated);
         const draw = capturer();
         if (screen && draw) {
-          drawn = await draw(screen, ctx.signal);
+          drawn = await draw(screen, ctx.signal, {
+            secrets: [...(result.drawSecrets ?? []), ...credentials],
+          });
           if (drawn.diagnostic) diagnostics.push(drawn.diagnostic);
         } else {
           diagnostics.push({

@@ -104,6 +104,16 @@ describe("terminal screen naming", () => {
   it("refuses to cut an oversized output rather than drawing part of it", () => {
     expect(terminalScreenOf(raw({ stdout: "x".repeat(1024 * 1024 + 1) }))).toBeNull();
   });
+
+  it("drops the first line of a stream the runner cut, where a secret's tail can sit", () => {
+    const screen = terminalScreenOf(
+      raw({ stdout: "uartz-violet rest\nok\n", stderr: "uartz-violet kept\n" }),
+      { stdout: true, stderr: false },
+    );
+    expect(screen).toMatchObject({
+      text: "$ ox\n[earlier output omitted]\nok\nuartz-violet kept",
+    });
+  });
 });
 
 describe("cli.run with screen", () => {
@@ -197,6 +207,52 @@ describe("what a drawn run never shows", () => {
       ctx(),
     );
     expect(rendered[0]).not.toContain(value);
+  });
+
+  it("a session secret that holds a per-call credential", async () => {
+    // Masked in one pass: masking `amber` on its own first would leave
+    // `<redacted-secret>-quartz-violet`, which the session's set no longer matches.
+    const { exec, rendered } = await build(true, "amber-quartz-violet");
+    await exec.execute(
+      cliExecutor.actions.run({
+        command: NODE,
+        args: ["-e", "console.log(process.env.SHOWN)"],
+        env: { DEPLOY_TOKEN: "amber", SHOWN: "amber-quartz-violet" },
+        screen: true,
+      }),
+      ctx(),
+    );
+    expect(rendered).toHaveLength(1);
+    expect(rendered[0]).not.toContain("quartz-violet");
+  });
+
+  it("a secret's tail where the 2 MiB cap cut the output", async () => {
+    const secret = "amber-quartz-violet-cobalt";
+    const line = `API_TOKEN=${secret}\n`;
+    const after = 2000;
+    // The runner keeps the last 2 MiB. One long line is sized so that window
+    // opens 3 characters into its secret: the first line kept is the secret's
+    // tail. The long line holds most of the window, so once it is dropped the
+    // rest fits in a screen and is drawn.
+    const opensAt = "API_TOKEN=".length + 3;
+    const pad = 2 * 1024 * 1024 - after * line.length + opensAt - `API_TOKEN=${secret} \n`.length;
+    const { exec, rendered } = await build();
+    const outcome = await exec.execute(
+      cliExecutor.actions.run({
+        command: NODE,
+        args: [
+          "-e",
+          `const l = 'API_TOKEN=' + process.env.API_TOKEN; process.stdout.write((l + '\\n').repeat(100) + l + ' ' + 'x'.repeat(${pad}) + '\\n' + (l + '\\n').repeat(${after}));`,
+        ],
+        env: { API_TOKEN: secret },
+        screen: true,
+      }),
+      ctx(),
+    );
+    expect((outcome.raw as CliRunRaw).stdout.startsWith(secret.slice(3))).toBe(true);
+    expect(rendered).toHaveLength(1);
+    expect(rendered[0]).toContain("[earlier output omitted]");
+    expect(rendered[0]).not.toContain(secret.slice(3, 15));
   });
 
   it("the child's own OSC 7577 token", async () => {

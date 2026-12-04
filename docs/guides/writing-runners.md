@@ -405,14 +405,15 @@ masking and placement match `cli` and `screen` exactly.
 
 | Export | Use it to |
 |---|---|
-| `createScreenCapturer(resources, prefix)` | Draw a `ScreenPayload` (a terminal's text, with an optional status chip) with the session's browser and get back evidence and a page to place it. Captures land as `screen/<prefix>-001-tui.png`; `prefix` is a short slug such as `tui`. Throws `MissingSessionResourceError` without a browser. |
+| `createScreenCapturer(resources, prefix)` | Draw a `ScreenPayload` (a terminal's text, with an optional status chip) with the session's browser and get back evidence and a page to place it. Captures land as `screen/<prefix>-001-tui.png`; `prefix` is a short slug such as `tui`. Pass `{ secrets }` as the third argument of a capture to mask values only that call knows, such as a per-call credential or the child's `OSC7577_TOKEN`. A capture can complete with `captured: false` and no evidence, in a dry run or a session with no evidence writer, so check `captured` before you use the result as evidence. Throws `MissingSessionResourceError` without a browser. |
 | `ProgramStatusReader` | Feed it the raw bytes the program prints; it parses [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status) status and [OSC 7577](https://www.superlogical.com/rex/docs/build/program-resume) resume reports. |
 | `programObservation`, `maskProgramObservation` | Return the reader's state as `raw.program`, and store a masked copy in evidence. |
 | `matchesStatusWait`, `findProgramStatus` | Implement a `status: { state, kind?, id?, after? }` wait with the same meaning as `cli.waitFor`. |
 | `newProgramResumeToken`, `PROGRAM_RESUME_TOKEN_ENV` | Give each child its own `OSC7577_TOKEN`, replacing one inherited from the host terminal. |
 
-Return the program observation from your actions, never act on it: a status is
-the program's own claim, and a resume command is recorded, never run.
+Return the program observation from your actions. A status may decide when a
+wait ends, never whether a step passed: it is the program's own claim. A resume
+command is recorded, never run.
 
 ## Where to take it from here
 

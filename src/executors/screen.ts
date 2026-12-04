@@ -734,8 +734,10 @@ export interface ScreenCaptureOutcome {
  * screen executor uses it, and so does the cli executor's `screen` option, so
  * a terminal drawn either way is masked and placed the same. `prefix` keeps
  * callers' evidence names apart (`screen/<prefix>-001-tui.png`); omit it for
- * the screen executor's own `screen/001-tui.png`. Throws
- * MissingSessionResourceError when the session has no browser.
+ * the screen executor's own `screen/001-tui.png`. `options.secrets` masks
+ * values only this capture knows (a per-call credential, a child's OSC 7577
+ * token) along with the session's. Throws MissingSessionResourceError when the
+ * session has no browser.
  */
 export function createScreenCapturer(resources: SessionResources, prefix?: string) {
   // Every capture lands directly in `screen/`: the daemon lists each artifact
@@ -763,8 +765,16 @@ export function createScreenCapturer(resources: SessionResources, prefix?: strin
   return async function capture(
     screen: ScreenPayload,
     signal: AbortSignal,
+    options: { secrets?: readonly string[] } = {},
   ): Promise<ScreenCaptureOutcome> {
-    const prepared = prepareScreen(screen, redact, [...envSecrets, ...learned.values]);
+    // A caller's values join the session's in ONE redactor over the original
+    // text. Masking them in a pass of their own first would cut a session
+    // secret that holds one (`amber` inside `amber-quartz-violet`), and the
+    // rest of it would no longer match anything.
+    const own = (options.secrets ?? []).filter((value) => value.length > 0);
+    const literals = own.length === 0 ? envSecrets : [...envSecrets, ...own];
+    const mask = own.length === 0 ? redact : learned.evidenceRedactorWith(literals);
+    const prepared = prepareScreen(screen, mask, [...literals, ...learned.values]);
     // Dry-run has no browser to draw with, and no writer means nothing can
     // land: both record the row and no capture, which is the honest answer.
     if (browser.dryRun || browser.evidence === undefined)
@@ -791,7 +801,7 @@ export function createScreenCapturer(resources: SessionResources, prefix?: strin
     const prepare =
       screen.surface === "email"
         ? async (evaluate: (expression: string) => Promise<unknown>) => {
-            await maskEmailInTab(evaluate, [...envSecrets, ...learned.values]);
+            await maskEmailInTab(evaluate, [...literals, ...learned.values]);
             masked = true;
           }
         : undefined;
@@ -830,7 +840,7 @@ export function createScreenCapturer(resources: SessionResources, prefix?: strin
         diagnostic: {
           severity: "warning",
           code: SCREEN_RENDER_FAILED,
-          message: `${screen.surface} capture could not be rendered: ${redact(error instanceof Error ? error.message : String(error))}`,
+          message: `${screen.surface} capture could not be rendered: ${mask(error instanceof Error ? error.message : String(error))}`,
           detail: { path: ref.path },
         },
       });
