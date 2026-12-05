@@ -17,6 +17,9 @@ importers:
       '@cucumber/messages':
         specifier: ^35.0.0
         version: 35.0.0
+      '@xterm/headless':
+        specifier: ^6.0.0
+        version: 6.0.0
       tough-cookie:
         specifier: ^6.1.0
         version: 6.1.0
@@ -39,6 +42,9 @@ importers:
       esbuild:
         specifier: ^0.28.2
         version: 0.28.2
+      node-pty:
+        specifier: ^1.1.0
+        version: 1.1.0
       playwright:
         specifier: ^1.61.1
         version: 1.65.2
@@ -48,53 +54,6 @@ importers:
       vitest:
         specifier: ^5.0.3
         version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@22.20.7)(vite@8.4.0(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1))
-
-  packages/driver-tui:
-    dependencies:
-      '@xterm/headless':
-        specifier: ^6.0.0
-        version: 6.0.0
-      zod:
-        specifier: 4.6.7
-        version: 4.6.7
-    devDependencies:
-      '@biomejs/biome':
-        specifier: ^1.9.4
-        version: 1.9.4
-      '@sageox/attest':
-        specifier: workspace:*
-        version: link:../..
-      '@types/node':
-        specifier: ^22.10.0
-        version: 22.20.7
-      typescript:
-        specifier: ^5.7.0
-        version: 5.9.3
-      vitest:
-        specifier: ^5.0.3
-        version: 5.1.2(@opentelemetry/api@1.9.0)(@types/node@22.20.7)(vite@8.4.0(@types/node@22.20.7)(esbuild@0.28.2)(yaml@2.9.1))
-    optionalDependencies:
-      node-pty:
-        specifier: ^1.1.0
-        version: 1.1.0
-
-  packages/driver-tui/examples/claude-code:
-    dependencies:
-      '@sageox/attest':
-        specifier: workspace:*
-        version: link:../../../..
-      '@sageox/attest-driver-tui':
-        specifier: workspace:*
-        version: link:../..
-
-  packages/driver-tui/examples/fake-deploy:
-    dependencies:
-      '@sageox/attest':
-        specifier: workspace:*
-        version: link:../../../..
-      '@sageox/attest-driver-tui':
-        specifier: workspace:*
-        version: link:../..
 
 packages:
 
@@ -1508,11 +1467,6 @@ packages:
     resolution: {integrity: sha512-faYHw0anBbc/kWF3zFTEnxSFOAGUX9GFbOBthvDdLsIlEoWOFOtS0zgCiQYwIskL9iGXZL3kAXD8OoZ4GmMATA==}
     engines: {node: '>= 18'}
 
-  typescript@5.9.3:
-    resolution: {integrity: sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==}
-    engines: {node: '>=14.17'}
-    hasBin: true
-
   typescript@6.0.3:
     resolution: {integrity: sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw==}
     engines: {node: '>=14.17'}
@@ -2733,8 +2687,7 @@ snapshots:
 
   negotiator@1.0.0: {}
 
-  node-addon-api@7.1.1:
-    optional: true
+  node-addon-api@7.1.1: {}
 
   node-domexception@1.0.0: {}
 
@@ -2754,7 +2707,6 @@ snapshots:
   node-pty@1.1.0:
     dependencies:
       node-addon-api: 7.1.1
-    optional: true
 
   object-assign@4.1.1: {}
 
@@ -3066,8 +3018,6 @@ snapshots:
       content-type: 2.1.0
       media-typer: 1.1.1
       mime-types: 3.0.2
-
-  typescript@5.9.3: {}
 
   typescript@6.0.3: {}
 

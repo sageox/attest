@@ -10,14 +10,24 @@
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
-    "outDir": "dist"
+    "outDir": "dist",
+    // The examples import the framework by name, as a project does. Mapped to
+    // source so they typecheck without a build, and without TS2209 (a
+    // self-reference through the export map when the root is ambiguous).
+    "paths": {
+      "@sageox/attest": ["./src/index.ts"],
+      "@sageox/attest/backends/shuru": ["./src/backends/shuru/index.ts"]
+    }
   },
-  "include": ["src", "tests"],
+  "include": ["src", "tests", "examples"],
   // The CLI end-to-end fixtures import the framework by its published specifier
   // ("@sageox/attest") and are transpiled and loaded at runtime by the spawned
   // CLI, never compiled by this repo's tsc. Type-checking them here fails on
   // the self-referential package export map (TS2209 rootDir ambiguity).
   "exclude": [
+    // What `attest compile` and `attest exec` leave behind in an example.
+    "examples/*/.attest",
+    "examples/*/acceptance/compiled",
     // The dashboard SPA is a browser compilation unit (DOM lib, no node types)
     // with its own tsconfig, run as the second `pnpm typecheck` pass.
     "src/dashboard/spa",

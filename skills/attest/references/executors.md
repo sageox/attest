@@ -1,7 +1,7 @@
 # Writing and packaging executors
 
 An executor is the plug-in a driver verb dispatches to. Write one when no
-built-in (`web`, `cli`, `rest-api`, `screen`, `judge`) can touch the system.
+built-in (`web`, `cli`, `tui`, `rest-api`, `screen`, `judge`) can touch the system.
 The human guide is
 [Writing custom executors](../../../docs/guides/writing-runners.md).
 

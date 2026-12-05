@@ -38,6 +38,10 @@ const PackageJsonSchema = z.strictObject({
   scripts: z.record(z.string(), z.string()),
   devDependencies: z.record(z.string(), z.string()),
   dependencies: z.record(z.string(), z.string()),
+  peerDependencies: z.record(z.string(), z.string()),
+  // Optional only: a required peer installs into every project, and the only
+  // peer is node-pty, a native addon most projects never load.
+  peerDependenciesMeta: z.record(z.string(), z.strictObject({ optional: z.literal(true) })),
 });
 
 // Strict: a new key changes what the plugin advertises.
@@ -108,6 +112,12 @@ describe("publish guard: package.json invariants", () => {
     // The strict schema already rejects a `private` key; this keeps a schema
     // edit from quietly allowing it.
     expect(Object.hasOwn(raw as object, "private")).toBe(false);
+  });
+
+  it("marks every peer dependency optional, so no install pulls in a native addon", () => {
+    expect(Object.keys(pkg.peerDependenciesMeta).sort()).toEqual(
+      Object.keys(pkg.peerDependencies).sort(),
+    );
   });
 
   it("exposes the attest bin and an exports map with types", () => {
@@ -210,9 +220,14 @@ describe("publish guard: runtime dependencies match what the shipped source impo
   });
 
   it("imports no package the consumer's install would not provide", () => {
-    // The package's own name resolves to itself, so it is not a dependency.
+    // The package's own name resolves to itself, so it is not a dependency. An
+    // optional peer counts as declared: it is loaded only by dynamic import,
+    // which `guest-runtime-deps.test.ts` holds for both entry points.
     const undeclared = [...imported]
-      .filter(([name]) => name !== pkg.name && !(name in pkg.dependencies))
+      .filter(
+        ([name]) =>
+          name !== pkg.name && !(name in pkg.dependencies) && !(name in pkg.peerDependencies),
+      )
       .map(([name, file]) => `${name} (first imported by ${file})`);
     expect(undeclared).toEqual([]);
   });

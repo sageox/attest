@@ -7,7 +7,6 @@
       "examples/*/.attest",
       "examples/*/acceptance/compiled",
       "node_modules",
-      "packages",
       ".beads",
       ".context",
       ".sageox",

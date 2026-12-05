@@ -1,4 +1,4 @@
-# @sageox/attest (272)
+# @sageox/attest (299)
 type  ActionConstructor
 type  ActionConstructors
 type  AliasCorpus
@@ -56,6 +56,7 @@ value createJudgeExecutor
 value createRestApiExecutor
 value createScreenCapturer
 value createScreenExecutor
+value createTuiExecutor
 value createWebExecutor
 type  DaemonArtifact
 type  DaemonClient
@@ -223,6 +224,32 @@ type  SurfaceRef
 type  TerminalScreen
 type  TerminalStatus
 type  TimelineWriter
+type  TuiAction
+type  TuiConfig
+value tuiConfigSchema
+value tuiExecutor
+type  TuiExit
+type  TuiKey
+type  TuiMatch
+type  TuiObservation
+type  TuiPressAction
+type  TuiPressPayload
+type  TuiResizeAction
+type  TuiResizePayload
+type  TuiScreenAction
+type  TuiScreenPayload
+type  TuiScreenRaw
+type  TuiStartAction
+type  TuiStartPayload
+type  TuiStatusWait
+type  TuiStopAction
+type  TuiStopPayload
+type  TuiTypeAction
+type  TuiTypePayload
+type  TuiWait
+type  TuiWaitForAction
+type  TuiWaitForPayload
+type  TuiWaitRaw
 type  VerbContext
 type  VerbFn
 type  VerbInventoryEntry

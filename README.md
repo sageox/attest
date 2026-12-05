@@ -207,10 +207,10 @@ Attest ships the export format and SDK call, not a hosted upload service. See **
 ### Using Attest
 
 - [CLI reference](docs/guides/cli.md) — every command, option, output path, and exit code
-- [Executor catalog](docs/guides/runner-catalog.md) — built-in `web`, `cli`, `rest-api`, `screen`, and `judge` executors
+- [Executor catalog](docs/guides/runner-catalog.md) — built-in `web`, `cli`, `tui`, `rest-api`, `screen`, and `judge` executors
 - [Web actions reference](docs/guides/web-actions.md) — clicking, filling, waiting, inspecting, highlighting, and opt-in AI steps
 - [Writing a custom executor](docs/guides/writing-runners.md) — author your own executor with `defineExecutor`
-- [Terminal executor](packages/driver-tui/README.md) — first-party `tui` package: drive interactive terminal programs in a real PTY
+- [Terminal programs](docs/guides/terminal-programs.md) — the built-in `tui` executor: drive interactive terminal programs in a real PTY
 
 ### Safety & architecture
 
