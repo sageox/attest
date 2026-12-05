@@ -1,6 +1,7 @@
 export {
   type ConfigOverrides,
   defineExecutor,
+  type ExecutorBrowserUse,
   type ExecutorDefinition,
   type ExecutorType,
   type InteractionExecutorFactory,

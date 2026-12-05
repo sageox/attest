@@ -1,0 +1,9 @@
+{
+  "name": "@sageox/attest-driver-tui-example-claude-code",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@sageox/attest": "workspace:*",
+    "@sageox/attest-driver-tui": "workspace:*"
+  }
+}

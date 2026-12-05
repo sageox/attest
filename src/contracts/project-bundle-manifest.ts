@@ -42,6 +42,34 @@ export const evidencePolicySchema = z.strictObject({
   onFailure: z.array(slugSchema).optional(),
 });
 
+/**
+ * An npm package name, scoped or not, as the registry accepts it for a new
+ * package. No subpath: provenance names the package the version check reads.
+ */
+export const npmPackageNameSchema = z
+  .string()
+  .max(214)
+  .regex(/^(?:@[a-z0-9-*~][a-z0-9-*._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/, {
+    message: "not an npm package name (lowercase, optionally @scope/, no subpath)",
+  });
+
+/**
+ * Provenance of an executor whose factory comes from an installed npm package
+ * (ADR-004 decision 10, amended 2026-12-03). The version is the one the bundle
+ * generator found installed for the project; the daemon binds the package only
+ * when the session runtime holds exactly this version.
+ */
+export const executorPackageProvenanceSchema = z.strictObject({
+  name: npmPackageNameSchema,
+  version: z
+    .string()
+    .min(1)
+    .max(256)
+    .regex(/^\S+$/, { message: "a package version cannot contain whitespace" }),
+});
+
+export type ExecutorPackageProvenance = z.infer<typeof executorPackageProvenanceSchema>;
+
 export const executorManifestEntrySchema = z.strictObject({
   id: slugSchema,
   runtime: z.strictObject({
@@ -51,6 +79,11 @@ export const executorManifestEntrySchema = z.strictObject({
   /** Merged defaults and validated overrides. */
   config: executorConfigSchema,
   evidence: evidencePolicySchema,
+  /**
+   * Present iff the factory comes from an executor package; `runtime.module`
+   * is then the package name (checked on the whole manifest, below).
+   */
+  package: executorPackageProvenanceSchema.optional(),
 });
 
 export type ExecutorManifestEntry = z.infer<typeof executorManifestEntrySchema>;
@@ -95,6 +128,16 @@ export const projectBundleManifestSchema = z
         });
       }
       seenExecutorIds.add(executor.id);
+      // Checked here rather than on the entry schema, which `app.ts` `.pick`s.
+      // A provenance naming one package while the entry imports another would
+      // version-check the wrong package.json.
+      if (executor.package !== undefined && executor.runtime.module !== executor.package.name) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["executors", i, "package", "name"],
+          message: `executor "${executor.id}" declares package "${executor.package.name}" but runtime module "${executor.runtime.module}"; an executor package is imported by its own name`,
+        });
+      }
     });
     const seenDriverAddresses = new Set<string>();
     manifest.drivers.forEach((driver, i) => {

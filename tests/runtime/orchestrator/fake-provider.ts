@@ -162,6 +162,7 @@ export class FakeProvider implements SessionProvider {
     enforcesNetworkAllowlist: boolean;
     supportsRealBrowser: boolean;
     supportsSessionFixtures?: boolean;
+    supportsExecutorPackages?: boolean;
   } = { enforcesNetworkAllowlist: true, supportsRealBrowser: true };
   // Simulates uploads without reading any host path; copies separate remote storage
   // from the caller's buffers, and reads return copies to model read-only inputs.

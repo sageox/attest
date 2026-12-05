@@ -1,0 +1,68 @@
+import { z } from "zod";
+
+/**
+ * A device the session's browser presents itself as. Built in and closed on
+ * purpose: a profile is a bundle of facts that must agree (viewport, input
+ * capabilities, user agent), and a free-form user agent or viewport would let
+ * a suite assert "phone" while the page sees a desktop.
+ */
+export const DEVICE_PROFILE_NAMES = ["desktop", "phone"] as const;
+
+export const deviceProfileNameSchema = z.enum(DEVICE_PROFILE_NAMES);
+
+export type DeviceProfileName = z.infer<typeof deviceProfileNameSchema>;
+
+export interface DeviceProfile {
+  viewport: { width: number; height: number };
+  userAgent: string;
+  /** Mobile layout: honors `<meta name=viewport>` and reports a mobile screen. */
+  mobile: boolean;
+  touch: boolean;
+  /** The primary input, which decides `pointer` and `hover` media features. */
+  pointer: "fine" | "coarse";
+}
+
+/**
+ * Device scale factor stays 1 for both: evidence screenshots and the report's
+ * page viewport are in CSS pixels, so a 3x phone would triple every PNG edge
+ * and make the recorded viewport disagree with the image.
+ */
+export const DEVICE_PROFILES = {
+  desktop: {
+    viewport: { width: 1440, height: 900 },
+    // A Windows Chrome string: the guest's own is Linux and reads "HeadlessChrome".
+    userAgent:
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
+    mobile: false,
+    touch: false,
+    pointer: "fine",
+  },
+  phone: {
+    viewport: { width: 390, height: 844 },
+    userAgent:
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+    mobile: true,
+    touch: true,
+    pointer: "coarse",
+  },
+} as const satisfies Record<DeviceProfileName, DeviceProfile>;
+
+/**
+ * A persona's own entry wins over the session-wide default; neither means no
+ * profile, which leaves the browser exactly as it launches today. `Object.hasOwn`
+ * so a persona named `constructor` cannot read an inherited property.
+ */
+export function resolveDeviceProfileName(
+  persona: string | undefined,
+  browser: { device?: DeviceProfileName; devices?: Record<string, DeviceProfileName> } | undefined,
+): DeviceProfileName | undefined {
+  if (browser === undefined) return undefined;
+  if (
+    persona !== undefined &&
+    browser.devices !== undefined &&
+    Object.hasOwn(browser.devices, persona)
+  ) {
+    return browser.devices[persona];
+  }
+  return browser.device;
+}

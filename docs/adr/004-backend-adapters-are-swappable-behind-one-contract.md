@@ -371,6 +371,9 @@ for every backend had made a project that registers ANY built-in executor
 unrunnable on every backend, including the previously-working local one, because
 the generator had no provenance for a bare specifier and refused it.*
 
+*Amended 2026-12-03: a third provenance, the executor package, declared and
+version-checked; see [the amendment](#amendment-2026-12-03-executor-packages).*
+
 ### 11. There is no default backend; a session runs on a configured one or the command fails
 
 *Added after the original Accepted date (2026-08-21), after a review found `attest exec` silently falling back to an
@@ -613,3 +616,146 @@ them awkward to revisit. They are tracked as implementation issues:
   and compiles anywhere. Decision 11 is what makes that narrower than it sounds:
   RUNNING a session requires a configured backend, and today the only one this
   package ships is the platform-limited one. See the Consequences.
+
+## Amendment (2026-12-03): executor packages
+
+An executor can now ship as an npm package that a project installs and
+registers by name. **Why: adoption.** A community executor must cost one install
+and one `registerExecutor` line, not a custom VM image.
+
+Decision 10 gains a third provenance:
+
+| Provenance | `runtime.module` | Where the factory comes from |
+|---|---|---|
+| Project factory | `./executors/x.js` | Transpiled into the bundle |
+| Built-in | `@sageox/attest` | The runtime's fixed table |
+| Executor package | the package name | The project's install, staged into the session runtime |
+
+**The trust boundary holds: declared, staged, version-checked.**
+
+- **Declared:** the bundle generator resolves the package from the project's
+  own `node_modules` and records `package: { name, version }` on the entry.
+- **Staged:** the backend copies the package and its `dependencies` closure
+  into the session runtime, beside an `@sageox/attest` that is the runtime.
+- **Version-checked:** the daemon imports it only from that staged copy, and
+  only at the manifest's version.
+
+**Still refused:** a bare specifier without that provenance, a package subpath,
+`optionalDependencies`, a package's credential and VCS files, and a second copy
+of the framework.
+
+**A render-only browser.** An executor declaring `browser: "render"` makes each
+session start Chromium only to draw screens: nothing navigates, no model, no new
+network channel, so ADR-005 holds.
+
+<details><summary>Mechanics, alternatives, costs and constraints</summary>
+
+**Content, never a host path.** The core reads the package closure from the
+project's install and hands it to the backend on `SessionSpec.executorPackages`
+as literal bytes, so decision 3 holds and a remote backend could upload it. A
+backend that cannot stage packages leaves `capabilities.supportsExecutorPackages`
+unset, and `attest exec` refuses before any session, naming the packages.
+
+**Resolved from the project, not the framework.** In a pnpm workspace or a
+linked checkout the framework's own `node_modules` never sees the project's
+other packages. An uninstalled package is a bundle error naming the install
+command.
+
+**The closure.** `dependencies` and required peers, in npm's nested layout,
+self-contained under the package's own `node_modules` so they never contend
+with the runtime's packages for a root slot. A dependency is nested under its
+dependent unless the copy Node would resolve from there (the nearest
+`node_modules/<name>` walking up the staged tree) is already the one the host
+resolved: a root copy of the right version does not count when a nearer copy
+of another version hides it. A cycle across two versions that would need its
+copies nested without end is refused, naming a dedupe. Types, source maps and
+Markdown are stripped. `optionalDependencies` are never staged, even when
+`dependencies` or `peerDependencies` names the same package (npm lets the
+optional entry win): they are usually native addons built for the host, which
+cannot load in a Linux guest, so a package must work without them. The
+framework peer is never followed.
+
+**Which files.** A linked or workspace package is a working tree, not a
+published tarball, and every session receives what is collected. So each
+package in the closure contributes what npm would publish from it. With a
+`files` list, its entries are read in order (a file, a directory, or a glob);
+a `!` entry removes what earlier ones added, and the last entry matching a path
+decides it. `package.json`, `README*`, `LICENSE*`/`LICENCE*` and the `main`
+target always ship, as npm forces them; the `exports` targets ship unless a `!`
+entry removes them. Without a list, everything outside its own `node_modules`
+is a candidate. Never collected, at any depth or through a link: `.git`, `.hg`,
+`.svn`, `.env`, `.env.*`, `.npmrc`, `.yarnrc`, `.yarnrc.yml`, `.netrc`,
+`.pypirc`, `.aws` and `.ssh`. Selection is decided from an entry's path before
+it is resolved, so a link the package would not publish is never followed.
+A selected entry's real path is resolved; a symlink whose target is outside its
+package, or missing, is left out and counted in an
+`attest.executor-package.link-outside-package` warning, which `attest exec`
+prints. A directory reached through two paths is copied under each; only a
+link back into its own ancestry is cut.
+
+**The framework peer.** `@sageox/attest` inside a session is a two-file alias
+that re-exports the runtime's own root entry, so a package and the daemon share
+one instance of every module. A runtime carrying a package also stages what
+that entry imports (`@cucumber/gherkin`, `@cucumber/messages`, `yaml`); a guard
+test fails when the entry's static graph grows.
+
+**Binding.** The daemon reads the staged `package.json`, refuses a name or
+version other than the manifest's, resolves the specifier from inside the
+runtime, and refuses a result whose real path is outside the staged package. An
+entry with package provenance binds only this way, never through a bundle
+module of the same id.
+
+**Shared runtime.** The Shuru adapter keys its shared runtime by the packages'
+content digest as well as the browser variant, so two installs never share one.
+The host/guest protocol moves to revision 8: the descriptor's browser gains
+`"render"` and manifest entries gain `package`, both of which an older daemon
+would misread.
+
+**The render-only browser.** `screenExecutor` declares it. `cli` does not: most
+CLI runs draw nothing, and Chromium on every session is seconds each. A project
+that wants `cli`'s `screen: true` registers `screenExecutor`. The descriptor
+asks for `{ mode: "render" }`; the guest launches with no model and no
+`baseUrl` (so no insecure-origin flag), skips the warm-up navigation, and
+offers no live view. The renderer's tab was already script-free and offline.
+The browser resource is marked render-only, and `web` fails every action
+against it (`attest.web.render-only-browser`) before touching the page: a
+driver that dispatches `web.goto` in a session that asked only to draw would
+otherwise navigate without the real-browser checks below.
+The Shuru adapter skips its web-only refusals (loopback or secret-bound
+`baseUrl`, unset model key, fake microphone) for it. On a backend that cannot
+stand up a browser, a render request is not made, and captures complete with
+`captured: false`, as under `--dry-run`. This extends ADR-002's 2026-08-24
+launch condition: a render request launches without a web executor.
+
+**Alternatives rejected.**
+
+- *Adopters bake packages into their checkpoint:* every adopter builds and
+  maintains an image, and version drift between host and image is invisible.
+- *An adapter option naming the project directory:* the shape decision 3's
+  amendments closed three times; adapter configuration contributes no session
+  content.
+- *Resolve from the framework's install:* misses pnpm workspaces and linked
+  checkouts.
+- *Follow the framework peer from the project's install:* a second runtime in
+  the session at another version, and split module identity.
+
+**Costs.** Every session of a project registering a drawing executor pays a
+Chromium launch. The package closure is read into memory once per `attest
+exec`. A package whose required `dependencies` include a host-built native
+addon still fails to load in the guest; that is the package's to fix.
+
+**Constraints.**
+
+- The daemon MUST NOT import a bare specifier unless its manifest entry carries
+  `package` provenance, the specifier resolves inside the staged package, and
+  the staged version equals the manifest's.
+- A backend MUST NOT stage `optionalDependencies` or a second copy of the
+  framework for an executor package.
+- Executor package content MUST NOT include a file whose real path is outside
+  its installed package, or a VCS or credential file.
+- Executor package content MUST reach a backend as content, never a host path.
+- `web` MUST fail every action against a render-only browser.
+- A render-only browser MUST NOT navigate, call a model, or widen the session's
+  network.
+
+</details>

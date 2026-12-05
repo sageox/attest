@@ -1,0 +1,22 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2022"],
+    "types": ["node"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "declaration": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "outDir": "dist",
+    // The examples import this package by name, as a consumer would. Mapped to
+    // source so they typecheck without a build (and without TS2209, which a
+    // self-reference through the export map hits when the root is ambiguous).
+    "paths": { "@sageox/attest-driver-tui": ["./src/index.ts"] }
+  },
+  "include": ["src", "tests", "examples", "vitest.config.ts"]
+}

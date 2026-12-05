@@ -1,0 +1,20 @@
+{
+  "name": "@fixture/attest-echo-executor",
+  "version": "1.2.3",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.js"
+    }
+  },
+  "dependencies": {
+    "echo-dep": "1.0.0"
+  },
+  "optionalDependencies": {
+    "echo-native": "1.0.0"
+  },
+  "peerDependencies": {
+    "@sageox/attest": "*"
+  }
+}

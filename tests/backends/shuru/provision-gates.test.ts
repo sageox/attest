@@ -90,6 +90,8 @@ interface FakeDaemon {
   artifacts?: unknown;
   holdArtifacts?: (release: () => void) => boolean;
   onPrepare?: () => void;
+  /** Sees each boot descriptor the guest daemon would read. */
+  onDescriptor?: (descriptor: z.infer<typeof descriptorSchema>) => void;
   invoke?: { status: number; body: unknown };
   /** A returned reply wins over `invoke`. */
   onInvoke?: (payload: unknown) => { status: number; body: unknown } | undefined;
@@ -171,7 +173,8 @@ const descriptorSchema = z
     env: z.record(z.string(), z.string()),
     secretNames: z.array(z.string()),
     baseUrl: z.string().optional(),
-    browser: z.strictObject({ mode: z.literal("real") }).optional(),
+    persona: z.string().optional(),
+    browser: z.strictObject({ mode: z.enum(["real", "render"]) }).optional(),
     perInvocationTimeoutMs: z.number().optional(),
     diagnosticsEnabled: z.boolean().optional(),
     requestToken: z.string().regex(/^[0-9a-f]{64}$/),
@@ -220,6 +223,7 @@ function fakeLauncher(daemon: FakeDaemon): ShuruLauncher {
         if (!staged.success) {
           return send(500, { error: `malformed boot descriptor: ${staged.error.message}` });
         }
+        daemon.onDescriptor?.(staged.data);
         if (req.headers[SESSION_TOKEN_HEADER] !== staged.data.requestToken) {
           daemon.unauthenticated?.push(path ?? "");
           return send(401, { error: "missing or wrong session token" });
@@ -402,6 +406,19 @@ describe("the provisioned session carries the image's base REVISION", () => {
     );
     expect(session.baseRelease).toBeNull();
     await session.teardown();
+  });
+});
+
+describe("the boot descriptor, as WIRED into provisioning", () => {
+  it("namesThePersonaSoTheGuestCanPickItsDeviceProfile", async () => {
+    const seen: (string | undefined)[] = [];
+    const session = await provider({
+      helloFor: (sid) => freshHello(sid),
+      onDescriptor: (d) => seen.push(d.persona),
+    }).provision(spec("gate-persona", { persona: "riley" }));
+    await session.teardown();
+    expect(seen.length).toBeGreaterThan(0);
+    expect(new Set(seen)).toEqual(new Set(["riley"]));
   });
 });
 
@@ -760,6 +777,33 @@ describe("the browser mode crosses the VM boundary in the descriptor", () => {
       ),
     ).toBe(true);
     await session.teardown();
+  });
+
+  it("writesARenderOnlyRequestThroughWithoutTheWebOnlyRefusals: a loopback baseUrl is never visited", async () => {
+    // Every web-only gate would refuse this spec under real mode: a loopback
+    // address the VM cannot reach. A render-only browser navigates nothing.
+    const stagingRoot = tempDirWithAFile("shuru-gate-browser-render-");
+    const daemon: FakeDaemon = {
+      helloFor: (sid) => ({ ...freshHello(sid), browser: { mode: "real" } }),
+    };
+    const session = await provider(daemon, { stagingRoot }).provision(
+      spec("gate-browser-render", {
+        baseUrl: "http://localhost:3000",
+        browser: { mode: "render" },
+      }),
+    );
+    expect(stagedDescriptor(stagingRoot).browser).toEqual({ mode: "render" });
+    const { run } = stagedRun(stagingRoot);
+    expect(runtimeDirsOf(run, "browser")).toHaveLength(1);
+    await session.teardown();
+  });
+
+  it("refusesARenderOnlyRequestWhoseSessionBootedWithoutABrowser", async () => {
+    const failure = await provider({ helloFor: (sid) => freshHello(sid) })
+      .provision(spec("gate-browser-render-missing", { browser: { mode: "render" } }))
+      .catch((err: Error) => err);
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toContain("render-only browser");
   });
 
   it("omitsBrowserFromTheDescriptorOfAPlainSpec: simulated is never serialized", async () => {

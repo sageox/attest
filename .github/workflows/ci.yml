@@ -80,6 +80,21 @@ jobs:
         # altered.
         run: npm pack --dry-run
 
+      # First-party executor packages (packages/*) run their own gates; the
+      # root steps above cover the root package only. They depend on this
+      # checkout's @sageox/attest (workspace:*), whose dist/ the steps above
+      # built. node-pty has no Linux prebuild and pnpm runs no dependency
+      # install scripts, so its suites report skipped here and script(1)
+      # carries the PTY tests.
+      - name: Executor packages typecheck
+        run: pnpm --filter "./packages/*" run typecheck
+
+      - name: Executor packages lint
+        run: pnpm --filter "./packages/*" run lint
+
+      - name: Executor packages test
+        run: pnpm --filter "./packages/*" run test
+
   browser:
     name: browser suites (Chromium)
     # tests/browser is opt-in through ATTEST_TEST_CHROMIUM=1 and skips silently
