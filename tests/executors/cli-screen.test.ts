@@ -33,7 +33,7 @@ afterEach(async () => {
 });
 const ctx = (): ExecutorContext => ({ signal: new AbortController().signal });
 
-async function build(withBrowser = true, sessionSecret = SECRET) {
+async function build(withBrowser = true, sessionSecret = SECRET, onRender?: () => void) {
   const dir = mkdtempSync(join(tmpdir(), "attest-cli-screen-"));
   dirs.push(dir);
   const subprocess = createSubprocessResource({ artifactsDir: dir });
@@ -46,6 +46,7 @@ async function build(withBrowser = true, sessionSecret = SECRET) {
             page: {
               renderHtml: async (html: string) => {
                 rendered.push(html);
+                onRender?.();
                 return PNG;
               },
             },
@@ -140,6 +141,20 @@ describe("cli.run with screen", () => {
     // The status chip, from the program's own OSC 7501 report.
     expect(rendered[0]).toContain('class="status"');
     expect(rendered[0]).toContain(">done<");
+  });
+
+  it("reports an abort that lands while the screen is drawn as a timeout", async () => {
+    // The child has exited before the capture starts, so only a check made
+    // after the capture can see the invocation's budget ran out.
+    const controller = new AbortController();
+    const { exec, rendered } = await build(true, SECRET, () => controller.abort());
+    const outcome = await exec.execute(
+      cliExecutor.actions.run({ command: NODE, args: ["-e", "console.log('hi')"], screen: true }),
+      { signal: controller.signal },
+    );
+    expect(rendered).toHaveLength(1);
+    expect((outcome.raw as CliRunRaw).exitCode).toBe(0);
+    expect(outcome.status).toBe("timeout");
   });
 
   it("runs without drawing when not asked", async () => {
@@ -253,6 +268,33 @@ describe("what a drawn run never shows", () => {
     expect(rendered).toHaveLength(1);
     expect(rendered[0]).toContain("[earlier output omitted]");
     expect(rendered[0]).not.toContain(secret.slice(3, 15));
+  });
+
+  it("a multi-line secret that opens on the line the 2 MiB cap cut", async () => {
+    // The kept window opens inside a run of x that ends with the secret's
+    // first line; its second line follows whole. Masked only after the cut
+    // line is dropped, `quartz-violet` would stand alone and match nothing.
+    const secret = "amber\nquartz-violet";
+    const { exec, rendered } = await build(true, secret);
+    const outcome = await exec.execute(
+      cliExecutor.actions.run({
+        command: NODE,
+        // Read from the env, so the prompt line never holds the secret.
+        args: [
+          "-e",
+          `process.stdout.write('x'.repeat(${2 * 1024 * 1024 + 1024}) + process.env.SHOWN + '\\n')`,
+        ],
+        env: { SHOWN: secret },
+        screen: true,
+      }),
+      ctx(),
+    );
+    const stdout = (outcome.raw as CliRunRaw).stdout;
+    expect(stdout.startsWith("x")).toBe(true);
+    expect(stdout.endsWith(`${secret}\n`)).toBe(true);
+    expect(rendered).toHaveLength(1);
+    expect(rendered[0]).toContain("[earlier output omitted]");
+    expect(rendered[0]).not.toContain("quartz-violet");
   });
 
   it("the child's own OSC 7577 token", async () => {
