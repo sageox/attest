@@ -397,6 +397,24 @@ Before an error message ships, ask of it:
 - If it can tell, does it say so instead of hedging?
 - Did an underlying error get swallowed into a generic phrase ("no result", "failed") on the way here? Carry it verbatim.
 
+## Drawing a screen and reading program status
+
+An executor that drives a terminal should leave a picture and report what the
+program said about itself. Both come from the same code the built-ins use, so
+masking and placement match `cli` and `screen` exactly.
+
+| Export | Use it to |
+|---|---|
+| `createScreenCapturer(resources, prefix)` | Draw a `ScreenPayload` (a terminal's text, with an optional status chip) with the session's browser and get back evidence and a page to place it. Captures land as `screen/<prefix>-001-tui.png`; `prefix` is a short slug such as `tui`. Pass `{ secrets }` as the third argument of a capture to mask values only that call knows, such as a per-call credential or the child's `OSC7577_TOKEN`. A capture can complete with `captured: false` and no evidence, in a dry run or a session with no evidence writer, so check `captured` before you use the result as evidence. Throws `MissingSessionResourceError` without a browser. |
+| `ProgramStatusReader` | Feed it the raw bytes the program prints; it parses [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status) status and [OSC 7577](https://www.superlogical.com/rex/docs/build/program-resume) resume reports. |
+| `programObservation`, `maskProgramObservation` | Return the reader's state as `raw.program`, and store a masked copy in evidence. |
+| `matchesStatusWait`, `findProgramStatus` | Implement a `status: { state, kind?, id?, after? }` wait with the same meaning as `cli.waitFor`. |
+| `newProgramResumeToken`, `PROGRAM_RESUME_TOKEN_ENV` | Give each child its own `OSC7577_TOKEN`, replacing one inherited from the host terminal. |
+
+Return the program observation from your actions. A status may decide when a
+wait ends, never whether a step passed: it is the program's own claim. A resume
+command is recorded, never run.
+
 ## Where to take it from here
 
 - **[Executor catalog](runner-catalog.md)**: what ships with Attest, and where to list yours. A serial-instrument executor, a message-queue executor, a mobile-driver executor: if it's useful to you, it's probably useful to someone else.

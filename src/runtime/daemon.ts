@@ -541,6 +541,7 @@ export async function createDaemonSession(
       secrets,
       redactText: redact,
       learnedSecrets: () => learnedSecrets.values,
+      learnSecrets: (values) => learnedSecrets.add(values),
       // Delivered to subprocess children, not only to the redactor.
       envBindings: sessionEnv,
       diagnosticsEnabled: options.diagnosticsEnabled,
@@ -1156,7 +1157,8 @@ function listArtifactEntries(artifactsDir: string): ListedArtifact[] {
   return out;
 }
 
-function listArtifacts(artifactsDir: string): DaemonArtifact[] {
+/** Exported for tests: what a session can hand back is exactly what this lists. */
+export function listArtifacts(artifactsDir: string): DaemonArtifact[] {
   return listArtifactEntries(artifactsDir).map((e) => e.artifact);
 }
 

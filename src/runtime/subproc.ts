@@ -2,8 +2,10 @@ import { mkdir, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { withTrimmed } from "./process-output.js";
 import { createProcessSupervisor } from "./process-supervisor.js";
-import type { ProcessSupervisor } from "./process-types.js";
-import { stripTerminalStyling } from "./redaction.js";
+import type { ProcessSupervisor, ProgramObservation } from "./process-types.js";
+import { programObservation } from "./program-observation.js";
+import { readProgramEvents } from "./program-status.js";
+import { createSecretRedactor, stripTerminalStyling } from "./redaction.js";
 
 export interface SubprocRunOptions {
   command: string;
@@ -46,6 +48,20 @@ export interface SubprocResult {
   args: string[];
   /** Monotonic 1-based invocation index across the runner's lifetime. */
   ordinal: number;
+  /** What the program reported about itself over OSC 7501 / 7577. */
+  program: ProgramObservation;
+  /**
+   * Values Attest put in the child's environment (its OSC 7577 token). The
+   * transcript masks them, and so must a caller that draws this run. Never
+   * copied into a public result.
+   */
+  drawSecrets?: string[];
+  /**
+   * Which streams lost their head to the capture cap, for a caller that draws
+   * this run to drop the cut first line as the transcript does. Never copied
+   * into a public result.
+   */
+  truncated?: { stdout: boolean; stderr: boolean };
 }
 
 export interface SubprocRecordInput {
@@ -86,6 +102,11 @@ export interface CreateSubprocRunnerOptions {
   secrets?: string[];
   /** Values learned after creation, read live at each flush (see resources.ts). */
   learnedSecrets?: () => Iterable<string>;
+  /**
+   * Adds to the store `learnedSecrets` reads: each process's OSC 7577 token
+   * joins it at launch. Throws when the store cannot hold more.
+   */
+  learnSecrets?: (values: readonly string[]) => void;
   /** Where per-invocation log files land: `<artifactsDir>/subproc/<ts>-<tag>.log`. */
   artifactsDir: string;
   /** Default per-call timeout. Falls back to {@link DEFAULT_SUBPROC_TIMEOUT_MS}. */
@@ -160,13 +181,13 @@ function capTailUtf8(s: string, maxBytes: number): string {
 /**
  * A stream that lost its head to the cap can open with the rest of a secret
  * whose start went with it, which no redactor can match: its first line is
- * left out of the persisted log. Applied to the REDACTED text, so a whole
+ * left out. The persisted log applies this to the REDACTED text, so a whole
  * multi-line secret that opens on that line is masked before the line goes.
  */
-function withoutCutLine(redacted: string, cut: boolean): string {
-  if (!cut) return redacted;
-  const lineEnd = redacted.indexOf("\n");
-  return `[earlier output omitted]\n${lineEnd < 0 ? "" : redacted.slice(lineEnd + 1)}`;
+export function withoutCutLine(text: string, cut: boolean): string {
+  if (!cut) return text;
+  const lineEnd = text.indexOf("\n");
+  return `[earlier output omitted]\n${lineEnd < 0 ? "" : text.slice(lineEnd + 1)}`;
 }
 
 export function createSubprocRunner(opts: CreateSubprocRunnerOptions): SubprocRunner {
@@ -206,10 +227,14 @@ export function createSubprocRunner(opts: CreateSubprocRunnerOptions): SubprocRu
   // that runs into a known secret is left, so the value is still matched
   // whole. Reading the secrets is inside the same fail-closed boundary as
   // masking: a log write never rejects, and never falls back to raw output.
-  function safeEvidence(raw: string): string {
+  // `own` are values only this run knows (its OSC 7577 token): they are masked
+  // in one pass with the session's literals, so a session secret inside one
+  // cannot cut it first and leave the rest of it in the log.
+  function safeEvidence(raw: string, own: readonly string[] = []): string {
     return safeRedact(() => {
-      const known = withTrimmed([...(opts.secrets ?? []), ...(opts.learnedSecrets?.() ?? [])]);
-      return stripTerminalStyling(raw, known);
+      const literals = [...(opts.secrets ?? []), ...(opts.learnedSecrets?.() ?? []), ...own];
+      const plain = stripTerminalStyling(raw, withTrimmed(literals));
+      return own.length === 0 ? plain : createSecretRedactor(literals)(plain);
     });
   }
 
@@ -240,9 +265,9 @@ export function createSubprocRunner(opts: CreateSubprocRunnerOptions): SubprocRu
       `duration_ms: ${result.durationMs}`,
       "",
       "--- stdout ---",
-      withoutCutLine(safeEvidence(result.stdout), cut.stdout),
+      withoutCutLine(safeEvidence(result.stdout, result.drawSecrets), cut.stdout),
       "--- stderr ---",
-      withoutCutLine(safeEvidence(result.stderr), cut.stderr),
+      withoutCutLine(safeEvidence(result.stderr, result.drawSecrets), cut.stderr),
     ];
     try {
       await mkdir(path.dirname(targetPath), { recursive: true });
@@ -261,6 +286,10 @@ export function createSubprocRunner(opts: CreateSubprocRunnerOptions): SubprocRu
     const startedAt = performance.now();
     const result = await supervisor.runLegacy(runOpts);
     const completion = result.entry.completion;
+    const truncated = {
+      stdout: result.entry.ranges.stdout.truncated,
+      stderr: result.entry.ranges.stderr.truncated,
+    };
     const legacy: SubprocResult = {
       command: runOpts.command,
       args: [...runOpts.args],
@@ -276,16 +305,21 @@ export function createSubprocRunner(opts: CreateSubprocRunnerOptions): SubprocRu
       timedOut: result.timedOut,
       spawnFailed: result.spawnErrorCode !== null,
       spawnErrorCode: result.spawnErrorCode,
+      program: result.entry.program,
+      drawSecrets: result.drawSecrets,
+      truncated,
       ...(runOpts.tag !== undefined ? { tag: runOpts.tag } : {}),
     };
     pushRecent(legacy);
     if (!opts.suppressLogs) {
       const slug = slugifyTag(runOpts.tag, runOpts.command, safeRedact);
       trackWrite(
-        writeLogFile(logFilePath(opts.artifactsDir, result.ordinal, slug), runOpts, legacy, {
-          stdout: result.entry.ranges.stdout.truncated,
-          stderr: result.entry.ranges.stderr.truncated,
-        }),
+        writeLogFile(
+          logFilePath(opts.artifactsDir, result.ordinal, slug),
+          runOpts,
+          legacy,
+          truncated,
+        ),
       );
     }
     return legacy;
@@ -321,6 +355,9 @@ export function createSubprocRunner(opts: CreateSubprocRunnerOptions): SubprocRu
       command: input.command,
       args: [...input.args],
       ordinal: totalCounter,
+      // Read from the full streams before the cap: a report near the start
+      // of a long log still counts.
+      program: programObservation(readProgramEvents(input.stdout, input.stderr)),
     };
     pushRecent(result);
     if (!opts.suppressLogs) {

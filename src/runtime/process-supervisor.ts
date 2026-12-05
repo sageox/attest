@@ -2,6 +2,7 @@ import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import * as path from "node:path";
+import { processSnapshotSchema } from "../contracts/cli-process.js";
 import type { Diagnostic, EvidenceRef } from "../contracts/diagnostic.js";
 import { ProcessFault, ProcessOutputHistory, compileProcessPattern } from "./process-output.js";
 import type {
@@ -9,10 +10,26 @@ import type {
   ProcessActionResult,
   ProcessObservation,
   ProcessStartOptions,
+  ProcessStatusWait,
   ProcessSupervisor,
   ProcessWait,
   ProcessWriteRaw,
 } from "./process-types.js";
+import {
+  PROGRAM_RESUME_TOKEN_ENV,
+  describeStatusWait,
+  findProgramStatus,
+  maskProgramObservation,
+  matchesStatusWait,
+  programObservation,
+} from "./program-observation.js";
+import {
+  type ProgramEvent,
+  type ProgramStatusEvent,
+  ProgramStatusReader,
+  newProgramResumeToken,
+} from "./program-status.js";
+import { createSecretRedactor } from "./redaction.js";
 import type { CreateSubprocRunnerOptions } from "./subproc.js";
 
 // Give cooperative shutdown one second, then bound even broken pipe cleanup.
@@ -35,6 +52,14 @@ interface Entry {
   spawnError: NodeJS.ErrnoException | null;
   stdout: ProcessOutputHistory;
   stderr: ProcessOutputHistory;
+  /** OSC 7501 / 7577 reports read from both streams as they arrive. */
+  program: ProgramStatusReader;
+  /** This process's OSC 7577 token; "" when the caller opted out. */
+  resumeToken: string;
+  /** The session's redactor with this process's token in the same pass. */
+  redact: (text: string) => string;
+  /** Status waits in progress; the reader hands each accepted report to them. */
+  statusWaiters: Set<StatusWaiter>;
   completion: ProcessObservation["completion"];
   listeners: Set<() => void>;
   revision: number;
@@ -47,6 +72,10 @@ interface Entry {
   stdinBytes: number;
   legacy: boolean;
 }
+interface StatusWaiter {
+  wait: ProcessStatusWait["status"];
+  found: ProgramStatusEvent | null;
+}
 export interface InternalProcessSupervisor extends ProcessSupervisor {
   drain(): Promise<void>;
   configureLimits(limits: { maxLiveProcesses: number; maxRetainedProcesses: number }): void;
@@ -55,6 +84,8 @@ export interface InternalProcessSupervisor extends ProcessSupervisor {
     ordinal: number;
     spawnErrorCode: string | null;
     timedOut: boolean;
+    /** Values only Attest put in the child's environment (its OSC 7577 token). */
+    drawSecrets: string[];
   }>;
 }
 export function createProcessSupervisor(
@@ -83,6 +114,38 @@ export function createProcessSupervisor(
       return "<redaction-failed>";
     }
   };
+  /**
+   * The session's literals plus values only one process knows (its OSC 7577
+   * token), compiled as ONE set over the original text. Chained after the
+   * session's redactor, the token pass would find a token that holds a
+   * session value (`amber` in `amber-quartz-violet-cobalt`) already cut and
+   * leave the rest of it. The session's redactor is these same rules over
+   * `secrets` and the learned values, so this replaces it rather than
+   * following it.
+   */
+  function withSecrets(extra: readonly string[]): (text: string) => string {
+    if (extra.length === 0) return redact;
+    let compiledFor: readonly string[] = [];
+    let compiled: ((text: string) => string) | undefined;
+    return (text) => {
+      try {
+        const literals = [...knownSecrets(), ...extra];
+        // Rebuilt only when a value was learned since: histories mask on
+        // every flushed line, and compiling expands every secret's spellings.
+        if (
+          compiled === undefined ||
+          literals.length !== compiledFor.length ||
+          literals.some((value, index) => value !== compiledFor[index])
+        ) {
+          compiled = createSecretRedactor(literals);
+          compiledFor = literals;
+        }
+        return compiled(text);
+      } catch {
+        return "<redaction-failed>";
+      }
+    };
+  }
   const diagnostic = (
     code: string,
     message: string,
@@ -112,6 +175,7 @@ export function createProcessSupervisor(
         stdout: e?.stdout.range() ?? { start: 0, end: 0, truncated: false },
         stderr: e?.stderr.range() ?? { start: 0, end: 0, truncated: false },
       },
+      program: programObservation(e?.program),
     };
   }
   function lookup(handle: string): Entry {
@@ -141,8 +205,24 @@ export function createProcessSupervisor(
         : null,
       stdout: e.stdout.evidenceText(),
       stderr: e.stderr.evidenceText(),
-      ranges: observation(e).ranges,
+      // Read straight from the histories: observation() would clone the
+      // program history only to keep its ranges.
+      ranges: { stdout: e.stdout.range(), stderr: e.stderr.range() },
+      program: maskProgramObservation(programObservation(e.program), e.redact),
     };
+    // Checked before it is written: the evidence contract is strict, and a
+    // snapshot that breaks it must never reach disk as if it were valid.
+    const checked = processSnapshotSchema.safeParse(data);
+    if (!checked.success) {
+      diagnostics.push(
+        diagnostic(
+          "evidence-write-failed",
+          "Process evidence did not match its contract and was not published",
+          "warning",
+        ),
+      );
+      return Promise.resolve([]);
+    }
     // Freeze bytes before the first await: subsequent output cannot rewrite history.
     const bytes = JSON.stringify(data, null, 2);
     const pending = track(
@@ -263,7 +343,45 @@ export function createProcessSupervisor(
         .length >= maxLive
     )
       throw new ProcessFault("process-limit", `Session already owns ${maxLive} live processes`);
+    // Every process gets its own OSC 7577 token, replacing any the host
+    // inherited from a real terminal (Rex sets one): a program under test
+    // must never be able to register a resume command with the terminal
+    // Attest itself runs in. A caller's own value is kept, and "" opts out.
+    const given = options.env?.[PROGRAM_RESUME_TOKEN_ENV];
+    const resumeToken = given ?? newProgramResumeToken();
+    // The spec lets the token exist only in the child's environment, so a
+    // child that prints its environment must not put it in evidence either.
+    const tokenSecrets = resumeToken ? [resumeToken] : [];
+    // It also becomes a session secret, so a driver that returns what the
+    // child printed has it masked in the envelope's data; the raw output the
+    // driver reads keeps it. A registry too full to take it refuses the
+    // launch, as a refused private input refuses its verb: the child never
+    // gets a value nothing would mask.
+    if (resumeToken && opts.learnSecrets !== undefined) {
+      try {
+        opts.learnSecrets(tokenSecrets);
+      } catch {
+        throw new ProcessFault(
+          "secret-registry-full",
+          "The session's secret registry cannot hold this process's OSC 7577 token",
+        );
+      }
+    }
     const ordinal = reserveOrdinal();
+    const historyRedact = withSecrets(tokenSecrets);
+    const historySecrets = () => [...knownSecrets(), ...tokenSecrets];
+    const statusWaiters = new Set<StatusWaiter>();
+    const onAccept = (event: ProgramEvent): void => {
+      // Checked per report, not per chunk: one chunk can carry more reports
+      // than the reader's log keeps, and the match must not be evicted first.
+      for (const waiter of statusWaiters)
+        if (
+          waiter.found === null &&
+          (waiter.wait.after === undefined || event.seq > waiter.wait.after) &&
+          matchesStatusWait(event, waiter.wait)
+        )
+          waiter.found = event;
+    };
     const e: Entry = {
       handle: `${generation}-${ordinal}`,
       ordinal,
@@ -280,8 +398,20 @@ export function createProcessSupervisor(
       spawned: false,
       exit: null,
       spawnError: null,
-      stdout: new ProcessOutputHistory(redact, knownSecrets, !legacy && !opts.suppressLogs),
-      stderr: new ProcessOutputHistory(redact, knownSecrets, !legacy && !opts.suppressLogs),
+      stdout: new ProcessOutputHistory(
+        historyRedact,
+        historySecrets,
+        !legacy && !opts.suppressLogs,
+      ),
+      stderr: new ProcessOutputHistory(
+        historyRedact,
+        historySecrets,
+        !legacy && !opts.suppressLogs,
+      ),
+      program: new ProgramStatusReader(resumeToken ? { resumeToken, onAccept } : { onAccept }),
+      resumeToken,
+      redact: historyRedact,
+      statusWaiters,
       completion: null,
       listeners: new Set(),
       revision: 0,
@@ -302,9 +432,19 @@ export function createProcessSupervisor(
       evict();
     };
     try {
+      const env: NodeJS.ProcessEnv = { ...process.env, ...opts.defaultEnv, ...options.env };
+      // Windows environment names ignore case, so an inherited `osc7577_token`
+      // is the same variable: every spelling goes before the one Attest sets.
+      for (const name of Object.keys(env))
+        if (
+          name === PROGRAM_RESUME_TOKEN_ENV ||
+          (process.platform === "win32" && name.toUpperCase() === PROGRAM_RESUME_TOKEN_ENV)
+        )
+          delete env[name];
+      if (e.resumeToken) env[PROGRAM_RESUME_TOKEN_ENV] = e.resumeToken;
       const child = spawn(options.command, options.args ?? [], {
         cwd: options.cwd,
-        env: { ...process.env, ...opts.defaultEnv, ...options.env },
+        env,
         detached: process.platform !== "win32",
         stdio: ["pipe", "pipe", "pipe"],
       });
@@ -327,14 +467,17 @@ export function createProcessSupervisor(
       for (const stream of ["stdout", "stderr"] as const) {
         child[stream].on("data", (chunk: Buffer) => {
           e[stream].append(chunk);
+          e.program.feed(stream, chunk);
           notify(e);
         });
         child[stream].once("end", () => {
           e[stream].finish();
+          e.program.end(stream);
           notify(e);
         });
         child[stream].on("error", () => {
           e[stream].finish();
+          e.program.end(stream);
           notify(e);
         });
       }
@@ -468,6 +611,32 @@ export function createProcessSupervisor(
         );
       return undefined;
     });
+  }
+  async function statusMatch(
+    e: Entry,
+    options: ProcessStatusWait & { timeoutMs?: number; signal?: AbortSignal },
+  ) {
+    // Registered before the first check, so a report accepted from here on is
+    // seen even if the reader's log has evicted it by the time we look.
+    const waiter: StatusWaiter = { wait: options.status, found: null };
+    e.statusWaiters.add(waiter);
+    try {
+      return await awaitCondition(e, options, () => {
+        // The waiter's capture first: one chunk can evict it from the history
+        // and leave a later match there, which is not the first one.
+        const found = waiter.found ?? findProgramStatus(e.program, options.status);
+        if (found) return found;
+        // Both streams closed: nothing more can be reported.
+        if (e.stdout.ended && e.stderr.ended)
+          throw new ProcessFault(
+            "status-not-observed",
+            `Output ended before the program reported ${describeStatusWait(options.status)}${e.exit ? `; child exit ${e.exit.code ?? e.exit.signal}` : ""}`,
+          );
+        return undefined;
+      });
+    } finally {
+      e.statusWaiters.delete(waiter);
+    }
   }
   async function input(
     e: Entry,
@@ -686,8 +855,14 @@ export function createProcessSupervisor(
       perform(
         "waitFor",
         options,
-        { match: null } as { match: Awaited<ReturnType<typeof match>> | null },
-        async (e) => ({ match: await match(e, options) }),
+        { match: null, statusMatch: null } as {
+          match: Awaited<ReturnType<typeof match>> | null;
+          statusMatch: Awaited<ReturnType<typeof statusMatch>> | null;
+        },
+        async (e) =>
+          "status" in options
+            ? { match: null, statusMatch: await statusMatch(e, options) }
+            : { match: await match(e, options), statusMatch: null },
       ),
     write: (options) =>
       perform("write", options, { bytesWritten: 0, stdinEnded: false }, async (e) => ({
@@ -766,6 +941,7 @@ export function createProcessSupervisor(
         ordinal: e?.ordinal ?? reserveOrdinal(),
         spawnErrorCode: e?.spawnError?.code ?? (e?.spawnError ? "ESPAWN" : null),
         timedOut,
+        drawSecrets: e?.resumeToken ? [e.resumeToken] : [],
       };
     },
     close() {

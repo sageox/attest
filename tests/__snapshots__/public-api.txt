@@ -1,4 +1,4 @@
-# @sageox/attest (251)
+# @sageox/attest (269)
 type  ActionConstructor
 type  ActionConstructors
 type  AliasCorpus
@@ -54,6 +54,7 @@ value createDaemonSession
 type  CreateDaemonSessionOptions
 value createJudgeExecutor
 value createRestApiExecutor
+value createScreenCapturer
 value createScreenExecutor
 value createWebExecutor
 type  DaemonArtifact
@@ -94,6 +95,7 @@ value extractRunspec
 type  FinalizedExecutor
 type  FinalizedRegistry
 value findJsonViolation
+value findProgramStatus
 type  FixtureMetadata
 type  FixtureSnapshot
 type  FrozenRunExport
@@ -117,11 +119,14 @@ type  LlmUsage
 value loadAliases
 value loadBundle
 value loadPersonaKeysFromFile
+value maskProgramObservation
+value matchesStatusWait
 type  MatchOutcome
 value matchStepTotal
 value materializeSessionFiles
 type  MaybePromise
 value MissingSessionResourceError
+value newProgramResumeToken
 value nextAppSources
 value parseAttestConfig
 value parseComparisonAssertion
@@ -140,6 +145,16 @@ type  ProcessOutput
 type  ProcessRange
 type  ProcessResult
 type  ProcessStream
+value PROGRAM_RESUME_TOKEN_ENV
+type  ProgramBlockedKind
+type  ProgramEvent
+value programObservation
+type  ProgramObservation
+type  ProgramResumeEvent
+type  ProgramState
+type  ProgramStatusEvent
+value ProgramStatusReader
+type  ProgramStatusReaderOptions
 type  ProjectBundleManifest
 type  ProjectFixture
 type  ProvisionedSession
@@ -173,9 +188,11 @@ type  ScreenAction
 type  ScreenCapture
 type  ScreenCaptureAction
 type  ScreenCaptureInput
+type  ScreenCaptureOutcome
 type  ScreenCaptureRaw
 value screenExecutor
 type  ScreenGroup
+type  ScreenPayload
 type  ScreensBuild
 type  ScreensDocument
 type  ScreensOptions
@@ -201,6 +218,7 @@ type  SurfaceDefinition
 type  SurfaceId
 type  SurfaceRef
 type  TerminalScreen
+type  TerminalStatus
 type  TimelineWriter
 type  VerbContext
 type  VerbFn

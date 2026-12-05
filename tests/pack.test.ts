@@ -35,6 +35,10 @@ const EXPECTED_PATHS = [
   "dist/runtime/process-output.d.ts",
   "dist/runtime/process-supervisor.js",
   "dist/runtime/process-supervisor.d.ts",
+  "dist/runtime/program-status.js",
+  "dist/runtime/program-status.d.ts",
+  "dist/runtime/program-observation.js",
+  "dist/runtime/program-observation.d.ts",
   "dist/executors/cli-actions.js",
   "dist/executors/cli-actions.d.ts",
 
