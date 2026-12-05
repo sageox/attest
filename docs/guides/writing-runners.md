@@ -442,6 +442,7 @@ the sections below explain each rule.
   "name": "@acme/attest-executor-serial",
   "version": "1.0.0",
   "type": "module",
+  "keywords": ["attest-executor"],
   "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
   "files": ["dist"],
   "dependencies": { "zod": "^4.0.0" },
@@ -457,6 +458,7 @@ the sections below explain each rule.
 | `optionalDependencies` | Never staged, even when `dependencies` also names the package. Put native addons here and fall back without them. |
 | `files` | What sessions receive, as npm would publish it. Credential and VCS files never ship. |
 | `exports` | The factory is a named export of the root entry. Subpaths are not importable. |
+| `keywords` | Include `attest-executor`. It is how adopters find your package: the catalog links an npm search for it. |
 
 <details><summary>Why dependencies must be pure JavaScript</summary>
 
@@ -577,9 +579,13 @@ export function createSerialExecutor(
 
 ### List it in the catalog
 
-Open a pull request adding a row to the
-[community executors](runner-catalog.md#community-executor-packages) table:
-the package name, what it drives, and the platforms its dependencies load on.
+Two steps, so adopters can find it:
+
+- **Tag it:** `"keywords": ["attest-executor"]` puts it in the catalog's npm
+  search the day you publish.
+- **List it:** open a pull request adding a row to the
+  [community executors](runner-catalog.md#community-executor-packages) table:
+  the package name, what it drives, and the platforms its dependencies load on.
 
 ## Where to take it from here
 

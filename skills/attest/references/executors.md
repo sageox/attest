@@ -42,6 +42,7 @@ The human guide is
 - [ ] `browser: "render"` only if the factory draws with
       `createScreenCapturer`. It costs every session a Chromium launch.
 - [ ] `"type": "module"` and an `exports` map with an `import` condition.
+- [ ] `keywords` includes `attest-executor`, so the catalog's npm search finds it.
 - [ ] The README tells adopters: `npm install --save-dev <package>`, then
       `app.registerExecutor(<executor>)`.
 

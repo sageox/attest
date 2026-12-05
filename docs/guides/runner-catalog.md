@@ -54,8 +54,13 @@ To publish one, read [Ship an executor as a package](writing-runners.md#ship-an-
 
 ### Community executor packages
 
-None listed yet — be the first. Open a PR adding a row: the package, what it
-drives, and the platforms its dependencies load on.
+**Find one:** every package tagged `attest-executor` on npm shows up in
+[this search](https://www.npmjs.com/search?q=keywords%3Aattest-executor). It is
+always current and nobody maintains it.
+
+**This table is the reviewed list.** None listed yet — be the first. Open a PR
+adding a row: the package, what it drives, and the platforms its dependencies
+load on. The most-downloaded rows also appear in the README's executor table.
 
 The normal [CONTRIBUTING](../../CONTRIBUTING.md) process applies. Does it drive
 a generic surface rather than one platform or device? Open an issue to discuss
