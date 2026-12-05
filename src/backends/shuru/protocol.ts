@@ -70,6 +70,12 @@ export interface SessionDescriptor {
   secretNames: string[];
   baseUrl?: string;
   /**
+   * The session's persona key, which the guest matches against the web
+   * executor's `browser.devices` to pick a device profile. A path segment
+   * (`[A-Za-z0-9_-]{1,64}`), never a secret.
+   */
+  persona?: string;
+  /**
    * Presence means a browser, absence means simulated; `"simulated"` is never
    * serialized. `"render"` (revision 8) launches Chromium only to draw screens:
    * no web executor needed, no model, no page navigated.

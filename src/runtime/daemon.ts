@@ -557,6 +557,7 @@ export async function createDaemonSession(
       secrets,
       redactText: redact,
       learnedSecrets: () => learnedSecrets.values,
+      learnSecrets: (values) => learnedSecrets.add(values),
       // Delivered to subprocess children, not only to the redactor.
       envBindings: sessionEnv,
       diagnosticsEnabled: options.diagnosticsEnabled,

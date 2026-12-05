@@ -6,6 +6,7 @@ import { z } from "zod";
 import { AttestError, offense } from "../app/errors.js";
 import { defineSurface } from "../app/surface.js";
 import type { SurfaceDefinition } from "../app/surface.js";
+import { deviceProfileNameSchema } from "../contracts/device-profile.js";
 import type { Diagnostic } from "../contracts/diagnostic.js";
 import type { EvidenceRef } from "../contracts/diagnostic.js";
 import { type JsonObject, type JsonValue, toJsonOnly } from "../contracts/json.js";
@@ -104,7 +105,22 @@ export const webConfigSchema = z.strictObject({
    * user-supplied `--ignore-certificate-errors` would let pages use bound
    * secrets, which the guest launch prevents by leaving certificate checks on.
    */
-  browser: z.strictObject({ headless: z.boolean().optional() }).optional(),
+  browser: z
+    .strictObject({
+      headless: z.boolean().optional(),
+      /**
+       * The device every persona's browser presents as. Absent leaves the
+       * browser as it launches, so an existing suite is unchanged.
+       */
+      device: deviceProfileNameSchema.optional(),
+      /**
+       * A device per persona key, over `device`. Personas are the unit because
+       * each gets its own session and browser, and a journey that hands off
+       * between devices is two personas.
+       */
+      devices: z.record(z.string().min(1), deviceProfileNameSchema).optional(),
+    })
+    .optional(),
   /**
    * `dom` is off by default: a DOM snapshot captures whatever the product
    * under test renders, the widest PII surface Attest can commit to a repo
