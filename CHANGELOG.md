@@ -19,6 +19,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   own `OSC7577_TOKEN`, so a program under test cannot register a resume
   command with the terminal Attest runs in, and Attest never runs one.
   See [What the program says about itself](docs/guides/live-cli-processes.md#what-the-program-says-about-itself).
+- The web executor can present a persona's browser as a named device.
+  `browser.device` sets one for every persona and `browser.devices` sets one per
+  persona key; both take `"desktop"` (1440x900, fine pointer with hover, a Windows
+  Chrome user agent) or `"phone"` (390x844, mobile layout, touch, no hover, an
+  iPhone Safari user agent). Media queries such as `(hover: hover) and
+  (pointer: fine)`, the request's `User-Agent` and `navigator.userAgent` see the
+  device from the first request. The headless guest used to report no pointer or
+  hover at all, so suites faked a device shape by hand. With neither key set the
+  browser launches exactly as before. See
+  [Choose the device a persona's browser presents as](docs/guides/web-actions.md#choose-the-device-a-personas-browser-presents-as).
+
+## [0.0.23] - 2026-11-30
 
 ## [0.1.0] - 2026-12-04
 
