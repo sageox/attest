@@ -22,6 +22,12 @@ updates:
       # APIs that do not exist on the oldest Node Attest supports.
       - dependency-name: "@types/node"
         versions: [">=23"]
+      # Stagehand 4 is a rewrite (Stagehand.create, RPC client, no deep
+      # understudy imports) that the Shuru guest's GuardedLocator, launch
+      # options and LLM client cannot use as-is: a planned migration, not a
+      # weekly bump. 3.x still ships fixes.
+      - dependency-name: "@browserbasehq/stagehand"
+        versions: [">=4"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
