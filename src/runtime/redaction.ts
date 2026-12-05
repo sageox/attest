@@ -1303,7 +1303,22 @@ const CUT_MARKER = /…(?= ?\[truncated|<truncated>|"|$)/g;
 interface CutGroup {
   /** In code-unit order, so the secrets that start with any text sit together. */
   sorted: string[];
+  /**
+   * How many leading characters each secret shares with the low and the high
+   * end of the range where the search below meets it. The search always starts
+   * from the first and last secret and halves the same way, so each index is
+   * the midpoint of one range only.
+   */
+  sharedWithLow: Int32Array;
+  sharedWithHigh: Int32Array;
   longest: number;
+}
+
+function sharedLength(a: string, b: string): number {
+  const upTo = Math.min(a.length, b.length);
+  let k = 0;
+  while (k < upTo && a.charCodeAt(k) === b.charCodeAt(k)) k += 1;
+  return k;
 }
 
 /**
@@ -1325,10 +1340,36 @@ function cutGroups(literals: readonly string[]): Map<string, CutGroup> {
     if (group) {
       group.sorted.push(literal);
       group.longest = Math.max(group.longest, literal.length);
-    } else byHead.set(head, { sorted: [literal], longest: literal.length });
+    } else {
+      const none = new Int32Array(0);
+      byHead.set(head, {
+        sorted: [literal],
+        sharedWithLow: none,
+        sharedWithHigh: none,
+        longest: literal.length,
+      });
+    }
   }
-  // The default sort compares UTF-16 code units, as the search below does.
-  for (const group of byHead.values()) group.sorted.sort();
+  for (const group of byHead.values()) {
+    // The default sort compares UTF-16 code units, as the search below does.
+    const sorted = group.sorted.sort();
+    const low = new Int32Array(sorted.length);
+    const high = new Int32Array(sorted.length);
+    // Two sorted secrets share what the least-sharing neighbours between them
+    // share, so each range is answered from its halves.
+    const fill = (lo: number, hi: number): number => {
+      if (hi - lo === 1) return sharedLength(sorted[lo] as string, sorted[hi] as string);
+      const mid = (lo + hi) >>> 1;
+      const withLow = fill(lo, mid);
+      const withHigh = fill(mid, hi);
+      low[mid] = withLow;
+      high[mid] = withHigh;
+      return Math.min(withLow, withHigh);
+    };
+    if (sorted.length > 1) fill(0, sorted.length - 1);
+    group.sharedWithLow = low;
+    group.sharedWithHigh = high;
+  }
   cutGroupsOf.set(literals, byHead);
   return byHead;
 }
@@ -1366,45 +1407,82 @@ function cutSecretSpans(
   // decoys of a secret's opening, stay cheap.
   const budget = MASK_LOOKUPS_PER_CHAR * raw.length + MASK_LOOKUPS_BASE;
   let work = 0;
-  // Whether a secret of `sorted` starts with `raw.slice(at, end)` and runs on
+  // Whether a secret of the group starts with `raw.slice(at, end)` and runs on
   // past `end` (one that ends there is whole, and the literal pass's). Those
   // secrets sit together right after where the text would sort, so a binary
-  // search decides it in about log2(group size) comparisons: comparing each
-  // secret instead charged every one, and thousands that share an opening
-  // spent the budget on a clean value and masked it unread. Each comparison
-  // starts where the bounds already agree with the text, so the text is read
-  // about once, not once per step.
-  const continuesPast = (sorted: readonly string[], at: number, end: number): boolean => {
+  // search decides it in about log2(group size) steps: comparing each secret
+  // instead charged every one, and thousands that share an opening spent the
+  // budget on a clean value and masked it unread. As in Manber and Myers'
+  // suffix array search, what a midpoint shares with the end of its range that
+  // agrees longer with the text settles most steps without reading the text,
+  // and a step that has to read starts where that end stops agreeing. So the
+  // text is read once, however long an opening the secrets share.
+  const continuesPast = (group: CutGroup, at: number, end: number): boolean => {
+    const { sorted, sharedWithLow, sharedWithHigh } = group;
     const length = end - at;
-    // Every secret of the group agrees with the text on its opening.
-    let lo = 0;
-    let hi = sorted.length;
-    let loAgrees = MIN_CUT_PREFIX;
-    let hiAgrees = MIN_CUT_PREFIX;
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      const literal = sorted[mid] as string;
-      const from = Math.min(loAgrees, hiAgrees);
+    // How many characters the text shares with the secret last compared.
+    let agrees = 0;
+    // Whether sorted[i] sorts after the text: it differs upward, or runs on
+    // past the text's end. They are known to agree before `from`.
+    const sortsAfter = (i: number, from: number): boolean => {
+      const literal = sorted[i] as string;
       const upTo = Math.min(length, literal.length);
       let k = from;
       while (k < upTo && literal.charCodeAt(k) === raw.charCodeAt(at + k)) k += 1;
       work += k - from + 1;
-      const after =
-        k === length
-          ? literal.length > length
-          : k < literal.length && literal.charCodeAt(k) > raw.charCodeAt(at + k);
+      agrees = k;
+      return k === length
+        ? literal.length > length
+        : k < literal.length && literal.charCodeAt(k) > raw.charCodeAt(at + k);
+    };
+    // Every secret of the group agrees with the text on its opening.
+    if (sortsAfter(0, MIN_CUT_PREFIX)) return agrees === length;
+    let lo = 0;
+    let loAgrees = agrees;
+    let hi = sorted.length - 1;
+    if (hi === 0 || !sortsAfter(hi, MIN_CUT_PREFIX)) return false;
+    let hiAgrees = agrees;
+    // sorted[lo] sorts at or before the text, sorted[hi] after it.
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >>> 1;
+      let after: boolean;
+      if (loAgrees >= hiAgrees) {
+        // sorted[lo] stops agreeing with the text at loAgrees, lower than it.
+        const shared = sharedWithLow[mid] as number;
+        work += 1;
+        if (shared > loAgrees) {
+          after = false;
+          agrees = loAgrees;
+        } else if (shared < loAgrees) {
+          after = true;
+          agrees = shared;
+        } else after = sortsAfter(mid, loAgrees);
+      } else {
+        // sorted[hi] stops agreeing with the text at hiAgrees, higher than it
+        // or running on past its end.
+        const shared = sharedWithHigh[mid] as number;
+        work += 1;
+        if (shared > hiAgrees) {
+          after = true;
+          agrees = hiAgrees;
+        } else if (shared < hiAgrees) {
+          after = false;
+          agrees = shared;
+        } else after = sortsAfter(mid, hiAgrees);
+      }
       if (after) {
         hi = mid;
-        hiAgrees = k;
+        hiAgrees = agrees;
       } else {
-        lo = mid + 1;
-        loAgrees = k;
+        lo = mid;
+        loAgrees = agrees;
       }
     }
     // The first secret after the text continues it, or none does.
-    return hi < sorted.length && hiAgrees === length;
+    return hiAgrees === length;
   };
-  for (const [head, { sorted, longest }] of byHead) {
+  for (const [head, group] of byHead) {
+    const { longest } = group;
     // The last stop a span of this group reached. A later start's span to it,
     // or to any stop before it, lies inside one already emitted: the earlier
     // start's prefix to each of those stops continues the same secret.
@@ -1435,7 +1513,7 @@ function cutSecretSpans(
         // A whole secret is the literal pass's; stops only get farther.
         if (end - at >= longest) break;
         // A prefix no secret continues here fails at every farther stop too.
-        if (!continuesPast(sorted, at, end) || work > budget) break;
+        if (!continuesPast(group, at, end) || work > budget) break;
         onSpan(at, cut);
         reached = i;
       }

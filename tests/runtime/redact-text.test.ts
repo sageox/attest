@@ -1027,6 +1027,44 @@ describe("masking depends on the text, never on how much the session has learned
     }
   });
 
+  it("masksACutSecretWhenItsNeighboursSettleTheSearchWithoutReadingTheText", () => {
+    // Secrets that agree with each other longer than with the text let the
+    // search decide a step from what it knows of them. One secret in each set
+    // starts with the text, and is found only if those steps go the right way.
+    const sets = [
+      [["aaa", "aab", "aba", "b"], "id ababababab"],
+      [["aa", "baa", "bbaa", "bbab", "bbb"], "id ababababba"],
+    ] as const;
+    for (const [suffixes, text] of sets) {
+      const secrets = suffixes.map((suffix) => `abababab${suffix}`);
+      for (const redact of [createSecretRedactor(secrets), createSecretValueRedactor(secrets)])
+        expect(redact(text)).toBe("id <redacted-secret>");
+    }
+  });
+
+  it("leavesALongCleanValueReadableBesideLearnedValuesThatShareMostOfIt", () => {
+    // Half the learned values agree with the clean ones for 2,000 characters,
+    // half part from them right after the origin. A search that read those
+    // 2,000 characters again at every step ran out of budget and masked them.
+    const origin = "http://127.0.0.1:5000";
+    const deep = `${origin}/${"segment/".repeat(250)}item-`;
+    const learnedHere = [
+      ...Array.from({ length: 128 }, (_, i) => `${deep}${1_000 + i}/private`),
+      ...Array.from({ length: 128 }, (_, i) => `${origin}/a${i}`),
+    ];
+    const pairs = [
+      [createSecretRedactor(learnedHere), createSecretRedactor([])],
+      [createSecretValueRedactor(learnedHere), createSecretValueRedactor([])],
+    ] as const;
+    for (const [redact, unlearned] of pairs) {
+      // One sorts among the learned values, one after all of them.
+      for (const text of [`${deep}0999`, `${deep}9999`]) expect(redact(text)).toBe(unlearned(text));
+      expect(redact(`body ${deep}10…[truncated to 64 bytes]`)).toBe(
+        "body <redacted-secret>…[truncated to 64 bytes]",
+      );
+    }
+  });
+
   it("staysFastForShortTextsWhenTensOfThousandsOfSecretsShareAnOpening", () => {
     const shared = Array.from(
       { length: 40_000 },
