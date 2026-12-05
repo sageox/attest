@@ -8,6 +8,7 @@ import { type Diagnostic, diagnosticSchema } from "../../contracts/diagnostic.js
 import type { JsonObject } from "../../contracts/json.js";
 import type { RuntimeEnvelope } from "../../contracts/runtime-envelope.js";
 import type { DaemonClient } from "../daemon.js";
+import type { ExecutorPackage } from "../executor-packages.js";
 import { createSecretValueRedactor } from "../redaction.js";
 import type { SessionFile } from "../session-files.js";
 
@@ -60,11 +61,15 @@ export interface SessionSpec {
    */
   allowAllHosts?: true;
   /**
-   * Ask for a real browser in this session. Presence means real, absence means
-   * simulated; `"simulated"` is never serialized. Only handed to an adapter
-   * that declares {@link BackendCapabilities.supportsRealBrowser}.
+   * Ask for a browser in this session; absence means simulated, and
+   * `"simulated"` is never serialized. `"real"` drives pages (web scenarios).
+   * `"render"` only draws screens for an executor that declares
+   * `browser: "render"`: no page is navigated and nothing about the network
+   * changes, so an adapter applies none of its web-only checks. Either is only
+   * handed to an adapter that declares
+   * {@link BackendCapabilities.supportsRealBrowser}.
    */
-  browser?: { mode: "real" };
+  browser?: { mode: "real" | "render" };
   /**
    * Everything the session must be able to read, resolved by the core from the
    * bundle manifest (decision 3): content, session location, and writability.
@@ -74,6 +79,15 @@ export interface SessionSpec {
    * a fixed location.
    */
   files: readonly SessionFile[];
+  /**
+   * The executor packages the bundle manifest declares, as literal content
+   * resolved by the core from the project's install (ADR-004 decisions 3 and
+   * 10). The adapter stages each one so the daemon can import it by name from
+   * the session runtime, beside an `@sageox/attest` that is that runtime.
+   * Omitted or empty when the project registers none. Only handed to an
+   * adapter that declares {@link BackendCapabilities.supportsExecutorPackages}.
+   */
+  executorPackages?: readonly ExecutorPackage[];
 }
 
 /**
@@ -106,6 +120,12 @@ export interface ProvisionedSession {
 export interface BackendCapabilities {
   /** Stages literal project fixtures at their declared paths read-only before dispatch. Silence refuses fixtures. */
   readonly supportsSessionFixtures?: boolean;
+  /**
+   * Stages {@link SessionSpec.executorPackages} into the session runtime, where
+   * the daemon imports them by name. Silence refuses a project that registers
+   * an executor package, before any session is provisioned.
+   */
+  readonly supportsExecutorPackages?: boolean;
   /**
    * Whether the adapter enforces {@link SessionSpec.allowHosts} as a real
    * network boundary. An adapter that only records or logs the list, or whose
@@ -161,6 +181,18 @@ export {
   allowAllHostsEnforcementGapMessage,
   networkEnforcementGapMessage,
 } from "../network-posture.js";
+
+/** Refusal for a project that registers executor packages on a backend that cannot stage them. */
+export function executorPackagesGapMessage(
+  packages: readonly string[],
+  backendName?: string,
+): string {
+  const backend =
+    backendName !== undefined && backendName !== ""
+      ? `the configured backend adapter "${backendName}"`
+      : "the configured backend adapter (it declares no name)";
+  return `this project registers executors from the package${packages.length === 1 ? "" : "s"} ${packages.join(", ")}, but ${backend} does not declare \`capabilities.supportsExecutorPackages\`, so its sessions could not import them. remedy: configure a backend that stages executor packages (the Shuru adapter does).`;
+}
 
 /** Refusal for a real-browser request against a backend that cannot honor it. */
 export function realBrowserGapMessage(backendName?: string): string {

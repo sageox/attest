@@ -1026,6 +1026,46 @@ describe("a declared allowlist is refused by a backend that cannot enforce one",
 
 // ---------------------------------------------------------------------------
 
+describe("executor packages reach only a backend that stages them", () => {
+  const packages = [
+    {
+      name: "@acme/attest-greeter",
+      version: "1.0.0",
+      files: [{ path: "package.json", content: { kind: "text" as const, text: "{}" } }],
+    },
+  ];
+
+  it("refusesPackagesOnANonDeclaringBackendBeforeProvisioning: naming the package and the capability", async () => {
+    const { orch, provider, pool } = makeHarness({ cap: 1 });
+    const outcome = await orch.requestSession({
+      persona: "p",
+      baseUrl: BASE,
+      executorPackages: packages,
+    });
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) throw new Error("unreachable");
+    expect(outcome.code).toBe("BACKEND_CANNOT_STAGE_EXECUTOR_PACKAGES");
+    expect(outcome.reason).toContain("@acme/attest-greeter");
+    expect(outcome.reason).toContain("supportsExecutorPackages");
+    expect(provider.clients.size).toBe(0);
+    expect(pool.stats()).toEqual({ cap: 1, active: 0, queued: 0 });
+  });
+
+  it("handsADeclaringBackendThePackagesVerbatim", async () => {
+    const { orch, provider } = makeHarness({ cap: 1 });
+    provider.capabilities = { ...provider.capabilities, supportsExecutorPackages: true };
+    const specs: SessionSpec[] = [];
+    provider.onProvision = (_client, spec) => {
+      specs.push(spec);
+    };
+    const s = reqOk(
+      await orch.requestSession({ persona: "p", baseUrl: BASE, executorPackages: packages }),
+    );
+    expect(specs[0]?.executorPackages).toEqual(packages);
+    await orch.deleteSession(s.sessionId, { outcome: "passed" });
+  });
+});
+
 describe("a real-browser request is refused by a non-declaring backend", () => {
   it("realModeAgainstNonDeclaringBackendRefusedBeforeProvisioning", async () => {
     const { orch, provider, pool } = makeHarness({ cap: 1 });

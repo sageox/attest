@@ -1,8 +1,8 @@
 import { expect, it } from "vitest";
 import { ROUTE, SESSION_PROTOCOL_VERSION } from "../../../src/backends/shuru/protocol.js";
 import { prepareForCollectionResponseSchema } from "../../../src/backends/shuru/wire.js";
-it("requires revision 7 and strictly validates the preparation response", () => {
-  expect(SESSION_PROTOCOL_VERSION).toBe(7);
+it("requires revision 8 and strictly validates the preparation response", () => {
+  expect(SESSION_PROTOCOL_VERSION).toBe(8);
   expect(ROUTE.prepareForCollection).toBe("/prepare-for-collection");
   const result = prepareForCollectionResponseSchema.parse(
     JSON.parse(

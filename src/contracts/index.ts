@@ -73,6 +73,7 @@ export {
 export {
   type DriverManifestEntry,
   type ExecutorManifestEntry,
+  type ExecutorPackageProvenance,
   PROJECT_BUNDLE_MANIFEST_VERSION,
   type ProjectBundleManifest,
   // Exported because every loader of a manifest, including a third-party
@@ -81,6 +82,8 @@ export {
   bundleContainedModulePath,
   driverManifestEntrySchema,
   executorManifestEntrySchema,
+  executorPackageProvenanceSchema,
+  npmPackageNameSchema,
   parseProjectBundleManifest,
   projectBundleManifestSchema,
   readBundleContainedFile,

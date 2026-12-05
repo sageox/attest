@@ -124,8 +124,9 @@ async function main(): Promise<void> {
       : async () => {
           const launched = await launchStagehandBrowser(launchConfig);
           // The CDP session every other in-guest consumer uses, never a second
-          // connection to Chromium.
-          if (launched.cdpSession !== null) {
+          // connection to Chromium. A render-only browser has no page worth
+          // watching, so it offers no live view.
+          if (launched.cdpSession !== null && launchConfig.renderOnly !== true) {
             screencast.attach(launched.cdpSession);
             liveViewAvailable = true;
           }

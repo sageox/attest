@@ -938,6 +938,9 @@ export const screenExecutor = defineExecutor({
   configSchema: screenConfigSchema,
   evidence: { after: ["screenshot"] },
   runtime: { module: "@sageox/attest", exportName: "createScreenExecutor" },
+  // Drawing is this executor's whole job, so registering it is what starts a
+  // render-only browser; `cli`'s `screen: true` draws through the same one.
+  browser: "render",
   actions: {
     capture: (screen: RenderedScreen): ScreenCaptureAction => ({
       executor: "screen",

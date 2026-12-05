@@ -19,7 +19,7 @@ export type { ScreencastFrame };
  * at the handshake rather than misbehave later. Bump it on any wire change an
  * older daemon would silently ignore.
  */
-export const SESSION_PROTOCOL_VERSION = 7;
+export const SESSION_PROTOCOL_VERSION = 8;
 
 /**
  * The request header that carries {@link SessionDescriptor.requestToken}. It
@@ -76,10 +76,11 @@ export interface SessionDescriptor {
    */
   persona?: string;
   /**
-   * Presence means a real browser, absence means simulated; `"simulated"` is
-   * never serialized.
+   * Presence means a browser, absence means simulated; `"simulated"` is never
+   * serialized. `"render"` (revision 8) launches Chromium only to draw screens:
+   * no web executor needed, no model, no page navigated.
    */
-  browser?: { mode: "real" };
+  browser?: { mode: "real" | "render" };
   perInvocationTimeoutMs?: number;
   diagnosticsEnabled?: boolean;
   /** Per-session secret every host request carries in {@link SESSION_TOKEN_HEADER}. */

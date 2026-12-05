@@ -27,7 +27,22 @@ import { basename, dirname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { AttestError, offense } from "../../app/errors.js";
-import { projectBundleManifestSchema } from "../../contracts/project-bundle-manifest.js";
+import {
+  npmPackageNameSchema,
+  projectBundleManifestSchema,
+} from "../../contracts/project-bundle-manifest.js";
+import {
+  type ExecutorPackage,
+  assertExecutorPackageFilePath,
+  executorPackagesDigest,
+} from "../../runtime/executor-packages.js";
+import { FRAMEWORK_PACKAGE } from "../../runtime/framework-package.js";
+import {
+  type PackageManifest,
+  STRIPPED_SUFFIXES,
+  closureLayout,
+  walkPackageClosure,
+} from "../../runtime/package-closure.js";
 import { isFrameworkRuntimeModule } from "../../runtime/runtime-executors.js";
 import {
   SESSION_BUNDLE_DIR,
@@ -35,6 +50,7 @@ import {
   coveringDirectories,
   materializeSessionFiles,
 } from "../../runtime/session-files.js";
+import { ATTEST_VERSION } from "../../version.js";
 import { GUEST_FIXTURES_DIR } from "./config.js";
 import type { StagedMount } from "./invocation.js";
 import { GUEST_RUNTIME_DIR } from "./protocol.js";
@@ -57,6 +73,18 @@ export const GUEST_RUNTIME_DEPENDENCIES = ["zod"] as const;
 export const GUEST_BROWSER_RUNTIME_DEPENDENCIES = [
   "@browserbasehq/stagehand",
   "tough-cookie",
+] as const;
+
+/**
+ * What the framework's public entry (`@sageox/attest`) statically imports
+ * beyond {@link GUEST_RUNTIME_DEPENDENCIES}. An executor package imports that
+ * entry at runtime, so these are staged only into a runtime that carries one.
+ * `guest-runtime-deps.test.ts` fails when the entry's graph grows another.
+ */
+export const GUEST_FRAMEWORK_API_DEPENDENCIES = [
+  "@cucumber/gherkin",
+  "@cucumber/messages",
+  "yaml",
 ] as const;
 
 /**
@@ -183,6 +211,12 @@ export interface StageSessionOptions {
    * descriptor will carry `browser`.
    */
   realBrowser?: boolean;
+  /**
+   * Core-resolved executor packages (`SessionSpec.executorPackages`), staged
+   * into the shared runtime's `node_modules` beside an `@sageox/attest` that
+   * is the runtime itself.
+   */
+  executorPackages?: readonly ExecutorPackage[];
 }
 
 /**
@@ -190,7 +224,13 @@ export interface StageSessionOptions {
  * is derived from this build and the installed packages, both fixed, so one
  * copy serves every session.
  */
-const runRoots = new Map<string, { root: string; runtimes: Map<RuntimeVariant, string> }>();
+const runRoots = new Map<string, RunRoot>();
+
+/** `runtimes` is keyed by {@link runtimeKey}. */
+interface RunRoot {
+  root: string;
+  runtimes: Map<string, string>;
+}
 /**
  * Damaged run roots this process replaced. Kept until
  * {@link discardSharedStaging} because VMs may still mount them.
@@ -199,6 +239,15 @@ const retiredRunRoots: string[] = [];
 
 /** `lean` carries the always-staged deps; `browser` adds the Stagehand closure. */
 type RuntimeVariant = "lean" | "browser";
+
+/**
+ * Which shared runtime a session gets. Executor packages are part of the key
+ * by content, so two projects (or two installs of one package) in one process
+ * never share a runtime stocked for the other.
+ */
+function runtimeKey(variant: RuntimeVariant, packages: readonly ExecutorPackage[]): string {
+  return packages.length === 0 ? variant : `${variant}+${executorPackagesDigest(packages)}`;
+}
 
 /**
  * Copy-on-write where the filesystem supports it (Btrfs, XFS), a plain copy
@@ -258,7 +307,7 @@ export function stageSession(options: StageSessionOptions): StagedSession {
     // core-resolved list.
     const variant: RuntimeVariant =
       options.realBrowser === true || bundleUsesJudge(options.files) ? "browser" : "lean";
-    runtimeDir = stageSharedRuntime(run, variant);
+    runtimeDir = stageSharedRuntime(run, variant, options.executorPackages ?? []);
     mounts.push(
       { source: `./${basename(runtimeDir)}`, location: GUEST_RUNTIME_DIR },
       { source: `${sessionSource}/session`, location: options.sessionDir },
@@ -291,7 +340,7 @@ export function stageSession(options: StageSessionOptions): StagedSession {
   };
 }
 
-function runRootFor(base: string): { root: string; runtimes: Map<RuntimeVariant, string> } {
+function runRootFor(base: string): RunRoot {
   const existing = runRoots.get(base);
   // Re-checked, not trusted: a root removed while this process is alive must
   // cost one re-stage, not ENOENT on every later session.
@@ -331,7 +380,7 @@ function runRootFor(base: string): { root: string; runtimes: Map<RuntimeVariant,
   const tmp = join(root, `.${SHURU_CONFIG_FILE}.tmp`);
   writeFileSync(tmp, "{}\n");
   renameSync(tmp, join(root, SHURU_CONFIG_FILE));
-  const run = { root, runtimes: new Map<RuntimeVariant, string>() };
+  const run: RunRoot = { root, runtimes: new Map<string, string>() };
   runRoots.set(base, run);
   return run;
 }
@@ -344,10 +393,12 @@ const RUN_ROOT_PREFIX = "run-";
  * A failed copy is removed and not remembered, so the next session retries.
  */
 function stageSharedRuntime(
-  run: { root: string; runtimes: Map<RuntimeVariant, string> },
+  run: RunRoot,
   variant: RuntimeVariant,
+  packages: readonly ExecutorPackage[],
 ): string {
-  const staged = run.runtimes.get(variant);
+  const key = runtimeKey(variant, packages);
+  const staged = run.runtimes.get(key);
   // A tree whose completion marker is gone (removed underneath the process)
   // is never repaired in place: VMs may still mount it, so it is left exactly
   // as it is and a NEW tree is staged beside it for the sessions after.
@@ -362,7 +413,8 @@ function stageSharedRuntime(
     // dist/ has no package.json of its own; without `type: module` Node would
     // treat every `.js` there as CommonJS and refuse the ESM syntax it contains.
     writeFileSync(join(dest, "package.json"), `${JSON.stringify({ type: "module" })}\n`);
-    stageGuestDependencies(join(dest, "node_modules"), variant === "browser");
+    stageGuestDependencies(join(dest, "node_modules"), variant === "browser", packages.length > 0);
+    if (packages.length > 0) stageExecutorPackages(join(dest, "node_modules"), packages);
     // Written LAST: its presence is what makes the tree usable (above).
     writeFileSync(join(dest, RUNTIME_COMPLETE), "");
   } catch (err) {
@@ -370,7 +422,7 @@ function stageSharedRuntime(
     rmSync(dest, { recursive: true, force: true });
     throw err;
   }
-  run.runtimes.set(variant, dest);
+  run.runtimes.set(key, dest);
   return dest;
 }
 
@@ -475,108 +527,52 @@ function stageFiles(
   }));
 }
 
-interface PackageManifest {
-  dependencies?: Record<string, string>;
-  optionalDependencies?: Record<string, string>;
-  peerDependencies?: Record<string, string>;
-  peerDependenciesMeta?: Record<string, { optional?: boolean }>;
-}
-
-interface PackageInstance {
-  /** Real path of this installed instance — the identity the walk dedupes on. */
-  dir: string;
-  name: string;
-  /** depName → resolved instance dir, exactly the edges the guest can load. */
-  deps: Map<string, string>;
-  manifest: PackageManifest;
-}
-
-/** Never copied into the guest: about 40% of the closure's bytes, nothing at runtime. */
-const STRIPPED_SUFFIXES = [".map", ".d.ts", ".d.mts", ".d.cts", ".md"] as const;
-
 /**
  * Derived from the installed tree, so the host's lockfile is the version
- * authority. The layout is npm-style nested (one root winner per name, losing
- * versions under each dependent): a flat copy of a pnpm store collapses
- * multi-version packages (Stagehand's closure carries node-fetch 2 and 3).
+ * authority. The layout is npm-style nested (`closureLayout`): a flat copy of
+ * a pnpm store collapses multi-version packages (Stagehand's closure carries
+ * node-fetch 2 and 3).
  */
-function stageGuestDependencies(destNodeModules: string, realBrowser: boolean): void {
+function stageGuestDependencies(
+  destNodeModules: string,
+  realBrowser: boolean,
+  frameworkApi: boolean,
+): void {
   const entries = [
     ...GUEST_RUNTIME_DEPENDENCIES,
     ...(realBrowser ? GUEST_BROWSER_RUNTIME_DEPENDENCIES : []),
+    ...(frameworkApi ? GUEST_FRAMEWORK_API_DEPENDENCIES : []),
   ];
-  const { instances, rootPick } = walkGuestClosure(entries);
-  materializeClosure(instances, rootPick, destNodeModules);
-}
-
-/**
- * Breadth-first from the entry packages. The root winner per name is the
- * shallowest instance, the one the entry itself resolves.
- */
-function walkGuestClosure(entryNames: readonly string[]): {
-  instances: Map<string, PackageInstance>;
-  rootPick: Map<string, string>;
-} {
-  const instances = new Map<string, PackageInstance>();
-  const depth = new Map<string, number>();
-  const queue: PackageInstance[] = [];
-
-  function load(dir: string, name: string): PackageInstance {
-    const existing = instances.get(dir);
-    if (existing !== undefined) return existing;
-    const manifest = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as PackageManifest;
-    const instance: PackageInstance = { dir, name, deps: new Map(), manifest };
-    instances.set(dir, instance);
-    return instance;
-  }
-
-  for (const name of entryNames) {
-    const dir = realpathSync(packageRoot(name));
-    const entry = load(dir, name);
-    depth.set(dir, 0);
-    queue.push(entry);
-  }
-
-  while (queue.length > 0) {
-    const instance = queue.shift();
-    if (instance === undefined) break;
-    for (const { name, required } of closureEdgesOf(instance.manifest)) {
-      const dir = resolveInstalledPackage(instance.dir, name);
-      if (dir === undefined) {
-        // Refused on the host, where "fix the install" can be followed. An
-        // allowed optional is not optional at import time (see
-        // GUEST_CLOSURE_RULES).
-        throw stagingOffense(
-          `guest runtime dependency "${name}" (${required ? "required" : "optionally declared"} by ${instance.name}) is not installed, so the session could not import it. Reinstall dependencies (including optional ones) and retry.`,
-          name,
-        );
-      }
-      const dep = load(dir, name);
-      instance.deps.set(name, dir);
-      if (!depth.has(dir)) {
-        depth.set(dir, (depth.get(instance.dir) ?? 0) + 1);
-        queue.push(dep);
-      }
+  const closure = walkPackageClosure(
+    entries.map((name) => ({ name, dir: realpathSync(packageRoot(name)) })),
+    closureEdgesOf,
+    // An allowed optional is not optional at import time (see GUEST_CLOSURE_RULES).
+    (edge, dependent) =>
+      stagingOffense(
+        `guest runtime dependency "${edge.name}" (${edge.required ? "required" : "optionally declared"} by ${dependent.name}) is not installed, so the session could not import it. Reinstall dependencies (including optional ones) and retry.`,
+        edge.name,
+      ),
+  );
+  for (const { instance, dest } of closureLayout(closure)) {
+    const target = join(destNodeModules, ...dest.split("/"));
+    mkdirSync(dirname(target), { recursive: true });
+    cpSync(instance.dir, target, {
+      recursive: true,
+      dereference: true,
+      mode: CLONE_FILES,
+      filter: (src) => !STRIPPED_SUFFIXES.some((suffix) => src.endsWith(suffix)),
+    });
+    // An npm layout can carry an inner node_modules; the layout decides which
+    // versions sit where, and a parent is always placed before its children.
+    rmSync(join(target, "node_modules"), { recursive: true, force: true });
+    if (instance.name === "@browserbasehq/stagehand") {
+      // The guest imports the ESM build only; the CJS twin and the packaged test
+      // tree are about half the package's bytes. `force` keeps a layout change
+      // from failing staging.
+      rmSync(join(target, "dist", "cjs"), { recursive: true, force: true });
+      rmSync(join(target, "dist", "esm", "tests"), { recursive: true, force: true });
     }
   }
-
-  const byName = new Map<string, PackageInstance[]>();
-  for (const instance of instances.values()) {
-    const list = byName.get(instance.name) ?? [];
-    list.push(instance);
-    byName.set(instance.name, list);
-  }
-  const rootPick = new Map<string, string>();
-  for (const [name, list] of byName) {
-    list.sort(
-      (a, b) =>
-        (depth.get(a.dir) ?? Number.POSITIVE_INFINITY) -
-        (depth.get(b.dir) ?? Number.POSITIVE_INFINITY),
-    );
-    const winner = list[0];
-    if (winner !== undefined) rootPick.set(name, winner.dir);
-  }
-  return { instances, rootPick };
 }
 
 function closureEdgesOf(manifest: PackageManifest): { name: string; required: boolean }[] {
@@ -605,81 +601,74 @@ function closureEdgesOf(manifest: PackageManifest): { name: string; required: bo
 }
 
 /**
- * Nearest `node_modules/<name>` walking up from the dependent's real
- * directory, which serves both pnpm's virtual store and npm's hoisting.
+ * The framework an executor package imports is the runtime itself, never a
+ * second copy: this alias re-exports the runtime's own root entry, so the
+ * package and the daemon share one instance of every module (an
+ * `instanceof MissingSessionResourceError` holds across them). Only the root
+ * entry is exported; the adapter subpath is host-side.
  */
-function resolveInstalledPackage(fromDir: string, name: string): string | undefined {
-  let dir = fromDir;
-  for (;;) {
-    const candidate = join(dir, "node_modules", ...name.split("/"));
-    if (existsFile(join(candidate, "package.json"))) {
-      try {
-        return realpathSync(candidate);
-      } catch {
-        return undefined;
-      }
-    }
-    const parent = dirname(dir);
-    if (parent === dir) return undefined;
-    dir = parent;
-  }
+function stageFrameworkAlias(destNodeModules: string): void {
+  const dir = join(destNodeModules, ...FRAMEWORK_PACKAGE.split("/"));
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, "package.json"),
+    `${JSON.stringify(
+      {
+        name: FRAMEWORK_PACKAGE,
+        version: ATTEST_VERSION,
+        type: "module",
+        exports: { ".": "./index.js" },
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  // node_modules/@sageox/attest/index.js → the runtime root's index.js.
+  writeFileSync(join(dir, "index.js"), 'export * from "../../../index.js";\n');
 }
 
-function materializeClosure(
-  instances: Map<string, PackageInstance>,
-  rootPick: Map<string, string>,
+/**
+ * Writes each declared package's content at `node_modules/<name>/`. The
+ * content crossed the adapter seam, so every name and path is checked before
+ * it becomes a write, and a package may not land on anything the runtime
+ * already stages: the daemon would version-check one tree and import another.
+ */
+function stageExecutorPackages(
   destNodeModules: string,
+  packages: readonly ExecutorPackage[],
 ): void {
-  const placed = new Set<string>();
-
-  function copyPackage(instance: PackageInstance, parentNodeModules: string): string {
-    const dest = join(parentNodeModules, ...instance.name.split("/"));
-    if (placed.has(dest)) return dest;
-    placed.add(dest);
-    mkdirSync(dirname(dest), { recursive: true });
-    cpSync(instance.dir, dest, {
-      recursive: true,
-      dereference: true,
-      mode: CLONE_FILES,
-      filter: (src) => !STRIPPED_SUFFIXES.some((suffix) => src.endsWith(suffix)),
-    });
-    // An npm layout can carry an inner node_modules; nested placement below
-    // decides which versions sit where.
-    rmSync(join(dest, "node_modules"), { recursive: true, force: true });
-    if (instance.name === "@browserbasehq/stagehand") {
-      // The guest imports the ESM build only; the CJS twin and the packaged test
-      // tree are about half the package's bytes. `force` keeps a layout change
-      // from failing staging.
-      rmSync(join(dest, "dist", "cjs"), { recursive: true, force: true });
-      rmSync(join(dest, "dist", "esm", "tests"), { recursive: true, force: true });
+  stageFrameworkAlias(destNodeModules);
+  const seen = new Set<string>();
+  for (const pkg of packages) {
+    if (!npmPackageNameSchema.safeParse(pkg.name).success || pkg.name === FRAMEWORK_PACKAGE) {
+      throw stagingOffense(
+        `executor package name ${JSON.stringify(pkg.name)} cannot be staged: it is not a package name, or it names the framework the session runtime already is`,
+        pkg.name,
+      );
     }
-    return dest;
-  }
-
-  for (const dir of rootPick.values()) {
-    const instance = instances.get(dir);
-    if (instance !== undefined) copyPackage(instance, destNodeModules);
-  }
-
-  // Nest every edge the root level does not satisfy under its dependent, so
-  // two versions of one name coexist.
-  const nested = new Set<string>();
-  function placeNested(instance: PackageInstance, dest: string): void {
-    const key = `${dest}::${instance.dir}`;
-    if (nested.has(key)) return;
-    nested.add(key);
-    for (const [name, dir] of instance.deps) {
-      if (rootPick.get(name) === dir) continue; // the root slot serves it
-      const child = instances.get(dir);
-      if (child === undefined) continue;
-      const childDest = copyPackage(child, join(dest, "node_modules"));
-      placeNested(child, childDest);
+    const target = join(destNodeModules, ...pkg.name.split("/"));
+    if (seen.has(pkg.name) || existsSync(target)) {
+      throw stagingOffense(
+        `executor package ${pkg.name} collides with ${seen.has(pkg.name) ? "another executor package of the same name" : "a package the session runtime stages for itself"}; rename or drop one of them`,
+        pkg.name,
+      );
     }
-  }
-  for (const [name, dir] of rootPick) {
-    const instance = instances.get(dir);
-    if (instance !== undefined) {
-      placeNested(instance, join(destNodeModules, ...name.split("/")));
+    seen.add(pkg.name);
+    for (const file of pkg.files) {
+      assertExecutorPackageFilePath(file.path);
+      const dest = join(target, ...file.path.split("/"));
+      mkdirSync(dirname(dest), { recursive: true });
+      writeFileSync(
+        dest,
+        file.content.kind === "text" ? file.content.text : file.content.bytes,
+        file.executable === true ? { mode: 0o755 } : {},
+      );
+    }
+    if (!existsSync(join(target, "package.json"))) {
+      throw stagingOffense(
+        `executor package ${pkg.name} arrived without its package.json, so the session could neither import nor version-check it`,
+        pkg.name,
+      );
     }
   }
 }

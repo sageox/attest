@@ -18,4 +18,42 @@ Ship with `@sageox/attest`; register them like any other executor.
 
 ## Community executors
 
-None yet — be the first. Built an executor? Open a PR adding it here (name, handle, and a link to its repo or package) — no gate beyond the normal [CONTRIBUTING](../../CONTRIBUTING.md) process. If it's broadly useful and you'd rather it ship as a built-in, open an issue to discuss.
+An executor can ship as an npm package. A project installs it and registers
+it; Attest stages it into every session and imports it by name, at the
+version the project installed.
+
+```bash
+npm install --save-dev @acme/attest-executor-serial
+```
+
+```ts
+import { serialExecutor } from "@acme/attest-executor-serial";
+
+app.registerExecutor(serialExecutor);
+```
+
+<details><summary>What to check before you install one</summary>
+
+- **Backend:** the session backend must stage executor packages. The Shuru
+  backend does; `attest exec` names the package and refuses before any session
+  on one that does not.
+- **Platforms:** a package's `dependencies` load in the session (a Linux guest
+  on Shuru). Native addons belong in its `optionalDependencies`, which are never
+  staged.
+- **Screenshots:** a package that draws declares it, and every session then
+  starts a render-only browser.
+
+</details>
+
+To publish one, read [Ship an executor as a package](writing-runners.md#ship-an-executor-as-a-package).
+
+### Community executor packages
+
+None listed yet — be the first. Open a PR adding a row: the package, what it
+drives, and the platforms its dependencies load on.
+
+The normal [CONTRIBUTING](../../CONTRIBUTING.md) process applies. Would it be
+better as a built-in? Open an issue to discuss.
+
+| Package | What it drives | Platforms |
+|---|---|---|

@@ -21,7 +21,7 @@ cited with that repo's name.
 | [001](001-extract-attest-as-a-standalone-framework.md) | Extract Attest as a Standalone BDD Framework (@sageox/attest) | Accepted | 2026-07-15 |
 | [002](002-session-resources-port-fixed-daemon-behavior-def.md) | Session Resources: Port Fixed Daemon Behavior, Defer Provider Interface | Accepted (amended 2026-09-09: live CLI dispatch and collection preparation) | 2026-07-16 |
 | [003](003-runner-semantics-are-contract-not-configuration.md) | Runner Semantics Are Contract, Not Configuration | Accepted | 2026-07-16 |
-| [004](004-backend-adapters-are-swappable-behind-one-contract.md) | Backend Adapters Are Swappable Behind One Contract | Accepted | 2026-08-06 |
+| [004](004-backend-adapters-are-swappable-behind-one-contract.md) | Backend Adapters Are Swappable Behind One Contract | Accepted (amended 2026-12-03: executor packages) | 2026-08-06 |
 | [005](005-real-browser-sessions-widen-the-network-only-by-.md) | Real-browser sessions widen the network only by declared, reported channels | Accepted | 2026-08-24 |
 | [006](006-chromium-ships-in-the-attest-base-image.md) | Chromium ships in the attest-base image | Accepted | 2026-08-24 |
 | [007](007-the-runner-is-the-single-writer-of-an-event-journal.md) | The runner is the single writer of an event journal; every view is a fold | Accepted | 2026-08-24 |
