@@ -66,7 +66,7 @@
     "@browserbasehq/stagehand": "3.7.3",
     "@cucumber/gherkin": "^41.0.0",
     "@cucumber/messages": "^34.0.1",
-    "tough-cookie": "^6.0.2",
+    "tough-cookie": "^6.1.0",
     "typescript": "^5.7.0",
     "yaml": "^2.9.0",
     "zod": "4.6.7"
