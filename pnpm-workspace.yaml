@@ -1,0 +1,6 @@
+# First-party executor packages live under packages/ and are versioned and
+# tested against this repo's @sageox/attest (workspace:*), so an API change
+# that breaks one fails here first. The root package stays @sageox/attest; its
+# `files` allowlist keeps packages/ out of its tarball.
+packages:
+  - packages/*

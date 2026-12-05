@@ -5,11 +5,11 @@
   "type": "module",
   "license": "MIT",
   "author": "SageOx Inc.",
-  "private": true,
   "keywords": ["attest", "bdd", "tui", "pty", "terminal", "osc-7501", "sageox"],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/sageox/attest-driver-tui.git"
+    "url": "git+https://github.com/sageox/attest.git",
+    "directory": "packages/driver-tui"
   },
   "engines": {
     "node": ">=22.15"
@@ -43,12 +43,9 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^1.9.4",
-    "@sageox/attest": "link:../attest-exec-pkgs",
+    "@sageox/attest": "workspace:*",
     "@types/node": "^22.10.0",
     "typescript": "^5.7.0",
     "vitest": "^5.0.3"
-  },
-  "pnpm": {
-    "onlyBuiltDependencies": ["node-pty"]
   }
 }
