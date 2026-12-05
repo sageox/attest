@@ -1,6 +1,8 @@
 # Executor catalog
 
-An [executor](glossary.md#executor) is the plug-in a driver verb dispatches to: a browser, a subprocess, an HTTP client, or one you wrote. This page is the directory: what ships with Attest today, and where to list what you build. To write one, read [Writing custom executors](writing-runners.md).
+An [executor](glossary.md#executor) is the plug-in a driver verb dispatches to: a browser, a subprocess, an HTTP client, or one you wrote.
+
+This page is the directory: what ships with Attest today, and where to list what you build. To write one, read [Writing custom executors](writing-runners.md).
 
 **We'd love more executors here.** If you've written one — for a message queue, a mobile driver, an internal RPC client, a piece of lab hardware — it's probably useful to someone else too.
 
@@ -15,6 +17,19 @@ Ship with `@sageox/attest`; register them like any other executor.
 | [REST API](../../src/executors/rest.ts) | `rest-api` | HTTP calls over `fetch`, with a recorded [request ladder](glossary.md#request-ladder). | [Named credential scopes](rest-targets.md), [session files as bodies](rest-file-bodies.md), [binary bodies](rest-binary-bodies.md), [browser sign-in for REST](browser-authenticated-rest.md) |
 | [Screen](../../src/executors/screen.ts) | `screen` | Email and terminal captures rendered to screenshots, for steps that have no browser page of their own. | [Screens a browser does not show](rendered-screens.md) |
 | [Semantic judgment](../../src/executors/judge.ts) | `judge` | Text comparison by a language model: a validated 0–10 score, a threshold you choose, and measured usage. No browser. | [Semantic judgment](semantic-judgment.md) |
+
+## First-party executor packages
+
+Maintained in this repository under [`packages/`](../../packages) and tested in CI
+against the `@sageox/attest` beside them, so a core API change can't silently
+break one.
+
+Each installs separately, like a community package, so the core install stays
+small. Not on npm yet: each package's README says how to build it.
+
+| Package | Executor id | What it drives | Platforms |
+|---|---|---|---|
+| [`@sageox/attest-driver-tui`](../../packages/driver-tui/README.md) | `tui` | Interactive terminal programs in a real PTY: keystrokes in, the program's OSC 7501 status read (its feature query answered), and the screen drawn as a screenshot. | `script(1)` on macOS, BSD and Linux, including the Linux session guest. Optional `node-pty` adds `resize` where it loads. |
 
 ## Community executors
 
