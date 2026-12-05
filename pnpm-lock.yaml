@@ -78,6 +78,24 @@ importers:
         specifier: ^1.1.0
         version: 1.1.0
 
+  packages/driver-tui/examples/claude-code:
+    dependencies:
+      '@sageox/attest':
+        specifier: workspace:*
+        version: link:../../../..
+      '@sageox/attest-driver-tui':
+        specifier: workspace:*
+        version: link:../..
+
+  packages/driver-tui/examples/fake-deploy:
+    dependencies:
+      '@sageox/attest':
+        specifier: workspace:*
+        version: link:../../../..
+      '@sageox/attest-driver-tui':
+        specifier: workspace:*
+        version: link:../..
+
 packages:
 
   '@ai-sdk/amazon-bedrock@3.0.111':

@@ -75,11 +75,12 @@ export const verbs = {
     ctx.state.set("claude", started.raw.handle);
 
     let idle = await waitStatus(ctx, "idle", 0, STATUS_GRACE_MS);
+    let settled: TuiWaitRaw | null = null;
     if (idle === null) {
       // No status: an older Claude Code, or a first-run dialog in front of
       // the prompt. A fresh session asks whether to trust the folder.
-      const screen = await settle(ctx);
-      if (screen?.text.includes("trust")) {
+      settled = await settle(ctx);
+      if (settled?.text.includes("trust")) {
         const accept: TuiPressAction = {
           executor: "tui",
           kind: "press",
@@ -87,11 +88,17 @@ export const verbs = {
         };
         await ctx.dispatch(accept);
         idle = await waitStatus(ctx, "idle", 0, STATUS_GRACE_MS);
+        // Enter changed the screen, so the dialog's still screen no longer counts.
+        if (idle === null) settled = await settle(ctx);
       }
     }
+    // Both waits fail when Claude Code exits during startup.
+    if (idle === null && settled === null)
+      throw new Error(
+        `Claude Code never reached its prompt: no OSC 7501 "idle" status within ${STATUS_GRACE_MS / 1000} s, and its screen never held still for ${SETTLED_MS / 1000} s within ${ANSWER_TIMEOUT_MS / 1000} s`,
+      );
     ctx.state.set("mode", idle ? "status" : "stable");
     ctx.state.set("seq", idle?.statusMatch?.seq ?? 0);
-    if (!idle) await settle(ctx);
     await capture(ctx, "Claude Code at its prompt");
     return { ready: true, reportsStatus: idle !== null };
   },

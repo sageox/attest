@@ -2,5 +2,10 @@
 # tested against this repo's @sageox/attest (workspace:*), so an API change
 # that breaks one fails here first. The root package stays @sageox/attest; its
 # `files` allowlist keeps packages/ out of its tarball.
+#
+# Examples are private packages that install their executor package as a
+# project does: `attest exec` looks for it only in node_modules above the app
+# directory, never through Node's self-reference. Its `files` leaves them out.
 packages:
   - packages/*
+  - packages/driver-tui/examples/*

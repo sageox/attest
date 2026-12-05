@@ -15,12 +15,11 @@ Not run in CI: it needs a real model and a real account.
 
 ## Run it
 
-Set up as for the [fake deploy](../fake-deploy/README.md#run-it), then from `packages/driver-tui` (the app file imports `dist/`):
+Set up the checkout as for the [fake deploy](../fake-deploy/README.md#run-it), then from this directory:
 
 ```bash
-pnpm build
-pnpm exec attest compile --app examples/claude-code
-pnpm exec attest exec --app examples/claude-code
+pnpm exec attest compile
+pnpm exec attest exec
 ```
 
 <details><summary>How the driver handles first run</summary>

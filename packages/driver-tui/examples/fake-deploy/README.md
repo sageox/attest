@@ -11,12 +11,20 @@ A deploy tool with a full-screen TUI asks for approval, then deploys. The scenar
 
 ## Run it
 
-Build `@sageox/attest` at the repo root, then re-run install so it links the `attest` bin into this package. Then, from `packages/driver-tui` (the app file imports `dist/`):
+From the repo root of a fresh checkout:
 
 ```bash
-pnpm build
-pnpm exec attest compile --app examples/fake-deploy
-pnpm exec attest exec --app examples/fake-deploy
+pnpm install
+pnpm build                                     # @sageox/attest, which the attest bin runs
+pnpm install                                   # links the attest bin, now that it is built
+pnpm --filter @sageox/attest-driver-tui build  # the executor package each session stages
+```
+
+Then from this directory:
+
+```bash
+pnpm exec attest compile
+pnpm exec attest exec
 ```
 
 No network and no accounts. `attest exec` runs the session in Attest's Shuru backend, so it needs Shuru and the Attest base image.

@@ -38,7 +38,7 @@ import {
   payloadSchemas,
   tuiConfigSchema,
 } from "./schema.js";
-import { maskAcrossRows, screenName } from "./screen-evidence.js";
+import { screenName } from "./screen-evidence.js";
 import { TuiSession, type WaitCondition, type WaitResult } from "./session.js";
 
 // Finished sessions stay readable (a final `screen` after `stop`) until this
@@ -146,12 +146,11 @@ function isExecutableFile(path: string): boolean {
 function commandExists(command: string, cwd: string, path: string | undefined): boolean {
   if (command.includes("/"))
     return isExecutableFile(isAbsolute(command) ? command : resolve(cwd, command));
-  return (path ?? "")
-    .split(delimiter)
-    .some(
-      (dir) =>
-        dir !== "" && isExecutableFile(join(isAbsolute(dir) ? dir : resolve(cwd, dir), command)),
-    );
+  // An empty entry (`:/usr/bin`, a trailing `:`) is the working directory, as
+  // execvp and POSIX shells read it. An unset PATH is no entries, not one empty one.
+  return (path === undefined ? [] : path.split(delimiter)).some((dir) =>
+    isExecutableFile(join(dir === "" ? cwd : resolve(cwd, dir), command)),
+  );
 }
 
 /**
@@ -185,6 +184,10 @@ export const createTuiExecutor: InteractionExecutorFactory<TuiConfig, TuiAction>
     throw new Error(`tui executor config is invalid: ${z.prettifyError(parsedConfig.error)}`);
   const settings = parsedConfig.data;
   const sessions = new Map<string, TuiSession>();
+  // Starts past the maxSessions check whose program is not registered yet.
+  // They hold a slot, or concurrent starts would all pass a check made before
+  // any of them spawned.
+  let starting = 0;
   let ordinal = 0;
   let disposing: Promise<void> | null = null;
   let fallbackReported = false;
@@ -332,17 +335,6 @@ export const createTuiExecutor: InteractionExecutorFactory<TuiConfig, TuiAction>
         null,
         diagnostic("error", "tui.disposed", "the tui executor is shutting down"),
       );
-    const live = [...sessions.values()].filter((session) => session.exit === null).length;
-    if (live >= settings.maxSessions)
-      return fail(
-        "start",
-        null,
-        diagnostic(
-          "error",
-          "tui.session-limit",
-          `this session already runs ${live} terminal programs, the tui executor's maxSessions; stop one first, or raise maxSessions`,
-        ),
-      );
     const until = payload.until ? compileWait(payload.until) : null;
     if (typeof until === "string")
       return fail("start", null, diagnostic("error", "tui.invalid-wait", until));
@@ -359,52 +351,84 @@ export const createTuiExecutor: InteractionExecutorFactory<TuiConfig, TuiAction>
           `cannot start ${name}: its working directory ${JSON.stringify(cwd)} does not exist in the session`,
         ),
       );
-    let loaded: LoadedBackend;
-    try {
-      loaded = await loadOnce();
-    } catch (error) {
-      return fail("start", null, diagnostic("error", "tui.no-backend", message(error)));
-    }
-    const { env, token } = programEnv(resources, payload.env);
-    if (!commandExists(payload.command, cwd, env.PATH))
+    const live =
+      [...sessions.values()].filter((session) => session.exit === null).length + starting;
+    if (live >= settings.maxSessions)
       return fail(
         "start",
         null,
         diagnostic(
           "error",
-          "tui.command-not-found",
-          payload.command.includes("/")
-            ? `cannot start ${JSON.stringify(payload.command)}: no executable file is at that path in the session`
-            : `cannot start ${JSON.stringify(payload.command)}: it is not an executable on the session's PATH (install it in the session image, or pass its absolute path)`,
+          "tui.session-limit",
+          `this session already runs or is starting ${live} terminal programs, the tui executor's maxSessions; stop one first, or raise maxSessions`,
         ),
       );
-    const handle = `tui-${++ordinal}`;
+    // The slot is taken in the same synchronous turn as the check above, and
+    // freed in the same turn the program is registered (or the start fails).
+    starting += 1;
+    let loaded: LoadedBackend;
     let session: TuiSession;
     try {
-      session = new TuiSession({
-        handle,
-        backend: loaded.backend,
-        command: payload.command,
-        args: payload.args ?? [],
-        cwd,
-        env,
-        token,
-        columns: payload.columns ?? settings.defaultColumns,
-        rows: payload.rows ?? settings.defaultRows,
-        tag: payload.tag ?? null,
-      });
-    } catch (error) {
-      return fail(
-        "start",
-        null,
-        diagnostic(
-          "error",
-          "tui.spawn-failed",
-          `could not start ${name} with the ${loaded.backend.name} backend: ${message(error)}. The command exists, so the terminal backend failed here; set backend "${loaded.backend.name === "script" ? "node-pty" : "script"}" on the tui executor to tell a backend fault from a program one`,
-        ),
-      );
+      try {
+        loaded = await loadOnce();
+      } catch (error) {
+        return fail("start", null, diagnostic("error", "tui.no-backend", message(error)));
+      }
+      // dispose() picks the programs to kill when it begins, so one spawned
+      // after that would outlive it. Nothing from here to `sessions.set`
+      // awaits, so no dispose can begin between this check and registration.
+      if (disposing)
+        return fail(
+          "start",
+          null,
+          diagnostic(
+            "error",
+            "tui.disposed",
+            `the tui executor began shutting down while ${name} was starting, so it was not started`,
+          ),
+        );
+      const { env, token } = programEnv(resources, payload.env);
+      if (!commandExists(payload.command, cwd, env.PATH))
+        return fail(
+          "start",
+          null,
+          diagnostic(
+            "error",
+            "tui.command-not-found",
+            payload.command.includes("/")
+              ? `cannot start ${JSON.stringify(payload.command)}: no executable file is at that path in the session`
+              : `cannot start ${JSON.stringify(payload.command)}: it is not an executable on the session's PATH (install it in the session image, or pass its absolute path)`,
+          ),
+        );
+      const handle = `tui-${++ordinal}`;
+      try {
+        session = new TuiSession({
+          handle,
+          backend: loaded.backend,
+          command: payload.command,
+          args: payload.args ?? [],
+          cwd,
+          env,
+          token,
+          columns: payload.columns ?? settings.defaultColumns,
+          rows: payload.rows ?? settings.defaultRows,
+          tag: payload.tag ?? null,
+        });
+      } catch (error) {
+        return fail(
+          "start",
+          null,
+          diagnostic(
+            "error",
+            "tui.spawn-failed",
+            `could not start ${name} with the ${loaded.backend.name} backend: ${message(error)}. The command exists, so the terminal backend failed here; set backend "${loaded.backend.name === "script" ? "node-pty" : "script"}" on the tui executor to tell a backend fault from a program one`,
+          ),
+        );
+      }
+      sessions.set(handle, session);
+    } finally {
+      starting -= 1;
     }
-    sessions.set(handle, session);
     evictFinished();
     const diagnostics: Diagnostic[] = [];
     if (loaded.fallback !== null && !fallbackReported) {
@@ -476,9 +500,12 @@ export const createTuiExecutor: InteractionExecutorFactory<TuiConfig, TuiAction>
     const capturePayload: ScreenPayload = {
       surface: "tui",
       command: session.tag ?? screenName(session.command, session.args),
-      // Raw observations stay unmasked; what is drawn never shows the
-      // program's own OSC 7577 token, which no session redactor knows.
-      text: maskAcrossRows(observation.lines, session.token),
+      // Raw observations stay unmasked. The capturer masks the original text
+      // in one pass, with the program's own OSC 7577 token (which no session
+      // redactor knows) passed as `secrets` beside the session's secrets, and
+      // finds both where a row break splits them. Masking the token first
+      // would cut a session secret that contains it, and draw the rest.
+      text: observation.text,
       columns: observation.columns,
       rows: observation.rows,
       rowLabel: payload.label ?? null,
@@ -486,7 +513,9 @@ export const createTuiExecutor: InteractionExecutorFactory<TuiConfig, TuiAction>
         ? { status: { state: status.state, kind: status.kind, progress: status.progress } }
         : {}),
     };
-    const drawn = await draw(capturePayload, ctx.signal);
+    const drawn = await draw(capturePayload, ctx.signal, {
+      secrets: session.token === null ? [] : [session.token],
+    });
     const fault = session.takeFault();
     const diagnostics = [
       ...(drawn.diagnostic ? [drawn.diagnostic] : []),

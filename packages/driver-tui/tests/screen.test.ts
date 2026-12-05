@@ -94,6 +94,34 @@ describe.each(BACKENDS)("%s backend", (backend) => {
     expect(rendered[0]).toContain("•".repeat(19));
   });
 
+  it("masks a session secret whole even when the program's token is part of it", async () => {
+    const secret = "amber-quartz-violet";
+    const { exec, rendered } = await executor(backend, {
+      browser: true,
+      env: { DEPLOY_KEY: secret },
+    });
+    const started = await exec.execute(
+      tuiExecutor.actions.start({
+        command: NODE,
+        args: [fixture("print-env.mjs"), "DEPLOY_KEY"],
+        // Caller-chosen, and a substring of the approved secret.
+        env: { OSC7577_TOKEN: "amber" },
+        until: { text: { pattern: { source: "violet" } } },
+      }),
+      ctx(),
+    );
+    expect(started.raw.lines[0]).toBe(`DEPLOY_KEY=${secret}`);
+    const drawn = await exec.execute(
+      tuiExecutor.actions.screen({ handle: started.raw.handle as string }),
+      ctx(),
+    );
+    expect(drawn.raw.captured).toBe(true);
+    expect(rendered[0]).toContain("DEPLOY_KEY=");
+    expect(rendered[0]).not.toContain("quartz-violet");
+    expect(rendered[0]).not.toContain("amber");
+    expect(JSON.stringify(drawn.subAction)).not.toContain("quartz");
+  });
+
   it("completes without a picture, and says why, when the session has no browser", async () => {
     const { exec } = await executor(backend);
     const started = await exec.execute(
