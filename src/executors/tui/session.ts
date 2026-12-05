@@ -19,16 +19,26 @@ import {
 } from "../../runtime/program-status.js";
 import { type TuiKey, keyBytes } from "./keys.js";
 import type { PtyBackend, PtyExit, PtyProcess } from "./pty/backend.js";
-import type { TuiExit, TuiMatch, TuiObservation, TuiStatusWait } from "./schema.js";
+import type { TuiExit, TuiObservation, TuiStatusWait } from "./schema.js";
 import { ScreenModel } from "./screen-model.js";
 
 export type WaitCondition =
+  // Compiled with the `d` flag: a match reports where each group sits.
   | { kind: "text"; regex: RegExp }
   | { kind: "status"; wait: TuiStatusWait }
   | { kind: "stable"; ms: number };
 
+type Span = [start: number, end: number];
+
+/**
+ * Where a text wait matched, as offsets into the screen text it read rather
+ * than substrings: the executor masks that text, then cuts the match and its
+ * groups out of it, so a secret the rows split is masked in them too.
+ */
+export type ScreenMatch = { screen: string; whole: Span; groups: (Span | null)[] };
+
 export type WaitResult =
-  | { kind: "matched"; match: TuiMatch | null; statusMatch: ProgramStatusEvent | null }
+  | { kind: "matched"; match: ScreenMatch | null; statusMatch: ProgramStatusEvent | null }
   | { kind: "exited" }
   | { kind: "timeout" }
   | { kind: "aborted" };
@@ -301,8 +311,13 @@ export class TuiSession {
       case "text": {
         const found = condition.regex.exec(this.text);
         if (!found) return null;
-        const groups = found.slice(1).map((group) => group ?? null);
-        return { kind: "matched", match: { text: found[0], groups }, statusMatch: null };
+        // A group that did not take part has no offsets, and reads as null.
+        const groups = found.slice(1).map((_, index): Span | null => {
+          const span = found.indices?.[index + 1];
+          return span ? [span[0], span[1]] : null;
+        });
+        const whole: Span = [found.index, found.index + found[0].length];
+        return { kind: "matched", match: { screen: this.text, whole, groups }, statusMatch: null };
       }
       case "status": {
         const found = findProgramStatus(this.reader, condition.wait) ?? waiter?.found ?? null;

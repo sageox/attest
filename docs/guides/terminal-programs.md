@@ -101,7 +101,8 @@ Programs can report their own state with [OSC 7501](https://www.superlogical.com
 
 - **Resume commands are never run.** Each program gets a fresh `OSC7577_TOKEN`, so it cannot register a command with the terminal Attest runs in.
 - **The token is a session secret from start**, as for `cli`. Envelope data, diagnostics and evidence mask it; a full secret registry refuses the start.
-- **Raw observations are unmasked**, like `cli` raw output. Screenshots are masked with the session's secrets, even where a value wraps across rows.
+- **Raw observations mask only what the terminal split.** A secret shown whole stays in raw, like `cli` raw; the envelope masks it. One wrapped across rows is bulleted in `text`, `lines` and `match`, since the envelope cannot rejoin pieces.
+- **Screenshots mask the session's secrets**, whole or wrapped across rows.
 - **`start.env` values are not secrets.** A program that prints one shows it on screen. Pass credentials as approved session secrets instead.
 
 ## Platforms and backends

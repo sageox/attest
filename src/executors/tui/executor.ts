@@ -18,12 +18,13 @@ import type {
 import { PROGRAM_RESUME_TOKEN_ENV, programObservation } from "../../runtime/program-observation.js";
 import { newProgramResumeToken } from "../../runtime/program-status.js";
 import { sessionSecrets } from "../../runtime/session-secrets.js";
-import { type ScreenPayload, createScreenCapturer } from "../screen.js";
+import { type ScreenPayload, createScreenCapturer, maskWhitespaceSplitSecrets } from "../screen.js";
 import { type LoadedBackend, loadBackend } from "./pty/load.js";
 import {
   type TuiAction,
   type TuiConfig,
   type TuiExit,
+  type TuiMatch,
   type TuiObservation,
   type TuiPressPayload,
   type TuiResizePayload,
@@ -37,7 +38,7 @@ import {
   tuiConfigSchema,
 } from "./schema.js";
 import { screenName } from "./screen-evidence.js";
-import { TuiSession, type WaitCondition, type WaitResult } from "./session.js";
+import { type ScreenMatch, TuiSession, type WaitCondition, type WaitResult } from "./session.js";
 
 // Finished sessions stay readable (a final `screen` after `stop`) until this
 // many have piled up; then the oldest is freed. Bounds a long scenario that
@@ -110,7 +111,9 @@ function compileWait(wait: TuiWait): WaitCondition | string {
   if ("status" in wait) return { kind: "status", wait: wait.status };
   if ("stable" in wait) return { kind: "stable", ms: wait.stable.ms };
   try {
-    const regex = new RegExp(wait.text.pattern.source, wait.text.pattern.flags);
+    // `d` reports where each group matched, so the match can be cut from the
+    // masked screen; it changes nothing about what matches.
+    const regex = new RegExp(wait.text.pattern.source, `${wait.text.pattern.flags ?? ""}d`);
     // A pattern that matches nothing at all would be satisfied by a blank screen.
     if (regex.test("")) return "the pattern matches empty text, so any screen would satisfy it";
     return { kind: "text", regex };
@@ -212,6 +215,48 @@ export const createTuiExecutor: InteractionExecutorFactory<TuiConfig, TuiAction>
     return capture;
   };
 
+  // The secrets envelope data is masked with: approved values (all of the env
+  // when the session does not say which are secret), what the session has
+  // learned so far, and the program's own token. Plain config stays out, as
+  // it does there: bulleting `pro` wherever a gap splits it (`help roles`)
+  // would rewrite screen text drivers assert on.
+  const secretsFor = (session: TuiSession): string[] => [
+    ...(resources.secretValues ?? Object.values(resources.env)),
+    ...sessionSecrets(resources).values,
+    ...(session.token === null ? [] : [session.token]),
+  ];
+
+  /**
+   * What a verb receives. A terminal wraps a long value at its width and
+   * `text` joins the rows with "\n", so a secret printed whole would reach the
+   * envelope in pieces its redactor does not join back. Every occurrence that
+   * whitespace splits is bulleted here, over the joined text once, and `lines`
+   * are cut from that so the two agree. An occurrence the screen holds whole
+   * stays for the envelope's redactor, which also sees the credential shape
+   * around it. Waits still match the unmasked screen.
+   */
+  const reported = (session: TuiSession, observation: TuiObservation): TuiObservation => {
+    const text = maskWhitespaceSplitSecrets(observation.text, secretsFor(session));
+    if (text === observation.text) return observation;
+    return { ...observation, text, lines: text.split("\n") };
+  };
+
+  const observe = async (session: TuiSession): Promise<TuiObservation> =>
+    reported(session, await session.observe());
+
+  /**
+   * A text wait's match, cut from the screen it matched once that is masked
+   * as {@link reported} masks: a group holding one row's piece of a secret is
+   * bulleted though it does not hold the whole secret. Masking keeps every
+   * offset, one bullet per character.
+   */
+  const reportedMatch = (session: TuiSession, found: ScreenMatch | null): TuiMatch | null => {
+    if (found === null) return null;
+    const screen = maskWhitespaceSplitSecrets(found.screen, secretsFor(session));
+    const cut = ([start, end]: [number, number]) => screen.slice(start, end);
+    return { text: cut(found.whole), groups: found.groups.map((span) => span && cut(span)) };
+  };
+
   const fail = (
     kind: Kind,
     observation: TuiObservation | null,
@@ -266,14 +311,14 @@ export const createTuiExecutor: InteractionExecutorFactory<TuiConfig, TuiAction>
     // `until` cleans up the program it just started.
     if (result.kind === "aborted" || (cleanup && result.kind !== "matched"))
       await session.stop("SIGKILL");
-    const observation = await session.observe();
+    const observation = await observe(session);
     const awaited = describeWait(wait);
     const name = basename(session.command);
     switch (result.kind) {
       case "matched":
         return done(session, {
           ...observation,
-          match: result.match,
+          match: reportedMatch(session, result.match),
           statusMatch: result.statusMatch,
         });
       case "exited": {
@@ -400,9 +445,11 @@ export const createTuiExecutor: InteractionExecutorFactory<TuiConfig, TuiAction>
         );
       // The token becomes a session secret before the program can print it,
       // as `cli` does: a verb that returns what the screen shows has it masked
-      // in the envelope, diagnostics and evidence, while the raw observation
-      // the driver reads keeps it. A registry too full to take it refuses the
-      // start, so the program never holds a token nothing would mask.
+      // in the envelope, diagnostics and evidence. The raw observation the
+      // driver reads keeps it where the screen holds it whole, and bullets it
+      // where the terminal wrapped it (see `reported`). A registry too full to
+      // take it refuses the start, so the program never holds a token nothing
+      // would mask.
       if (token !== null) {
         try {
           sessionSecrets(resources).add([token]);
@@ -460,7 +507,7 @@ export const createTuiExecutor: InteractionExecutorFactory<TuiConfig, TuiAction>
       );
     }
     if (until === null || payload.until === undefined)
-      return done(session, rawFor("start", await session.observe()), diagnostics);
+      return done(session, rawFor("start", await observe(session)), diagnostics);
     const result = await session.waitFor(until, settings.defaultTimeoutMs, ctx.signal);
     const outcome = await settleWait(
       "start",
@@ -488,26 +535,27 @@ export const createTuiExecutor: InteractionExecutorFactory<TuiConfig, TuiAction>
   const type = async (payload: TuiTypePayload): Promise<Outcome> => {
     const session = lookup("type", payload.handle);
     if (!(session instanceof TuiSession)) return session;
-    if (session.exit !== null) return exitedFailure("type", session, await session.observe());
+    if (session.exit !== null) return exitedFailure("type", session, await observe(session));
     session.type(payload.text);
-    return done(session, await session.observe());
+    return done(session, await observe(session));
   };
 
   const press = async (payload: TuiPressPayload): Promise<Outcome> => {
     const session = lookup("press", payload.handle);
     if (!(session instanceof TuiSession)) return session;
-    if (session.exit !== null) return exitedFailure("press", session, await session.observe());
+    if (session.exit !== null) return exitedFailure("press", session, await observe(session));
     await session.press(payload.keys);
-    return done(session, await session.observe());
+    return done(session, await observe(session));
   };
 
   const screen = async (payload: TuiScreenPayload, ctx: ExecutorContext): Promise<Outcome> => {
     const session = lookup("screen", payload.handle);
     if (!(session instanceof TuiSession)) return session;
+    // Drawn from the unmasked screen; the driver gets it as `reported` masks it.
     const observation = await session.observe();
     const draw = capturer();
     if (draw === null)
-      return done(session, rawFor("screen", observation), [
+      return done(session, rawFor("screen", reported(session, observation)), [
         diagnostic(
           "warning",
           "tui.screen-skipped",
@@ -518,12 +566,14 @@ export const createTuiExecutor: InteractionExecutorFactory<TuiConfig, TuiAction>
     const capturePayload: ScreenPayload = {
       surface: "tui",
       command: session.tag ?? screenName(session.command, session.args),
-      // Raw observations stay unmasked. The capturer masks the original text
-      // in one pass, with the program's own OSC 7577 token passed as `secrets`
-      // beside the session's secrets (start learned it there too; passing it
-      // keeps the picture masked without that registry), and finds both where
-      // a row break splits them. Masking the token first would cut a session
-      // secret that contains it, and draw the rest.
+      // The capturer masks the original text in one pass, with the program's
+      // own OSC 7577 token passed as `secrets` beside the session's secrets
+      // (start learned it there too; passing it keeps the picture masked
+      // without that registry), and finds both where a row break splits them.
+      // Masking the token first would cut a session secret that contains it,
+      // and draw the rest. The raw observation below is masked the same way
+      // for split occurrences only (`reported`): a whole one stays for the
+      // envelope's redactor, while a picture masks both.
       text: observation.text,
       columns: observation.columns,
       rows: observation.rows,
@@ -545,7 +595,7 @@ export const createTuiExecutor: InteractionExecutorFactory<TuiConfig, TuiAction>
       // the step's verdict does not depend on it. Only the step's own budget
       // running out (an aborted invocation) is a timeout.
       status: ctx.signal.aborted ? "timeout" : "completed",
-      raw: { ...observation, captured: drawn.captured },
+      raw: { ...reported(session, observation), captured: drawn.captured },
       ...(diagnostics.length > 0 ? { diagnostics } : {}),
       ...(drawn.evidence ? { evidence: drawn.evidence } : {}),
       subAction: {
@@ -561,23 +611,23 @@ export const createTuiExecutor: InteractionExecutorFactory<TuiConfig, TuiAction>
     if (!session.canResize)
       return fail(
         "resize",
-        await session.observe(),
+        await observe(session),
         diagnostic(
           "error",
           "tui.resize-unsupported",
           `this terminal runs on the script(1) backend, which cannot resize a running program; set backend "node-pty" on the tui executor (it needs node-pty installed for this platform)`,
         ),
       );
-    if (session.exit !== null) return exitedFailure("resize", session, await session.observe());
+    if (session.exit !== null) return exitedFailure("resize", session, await observe(session));
     await session.resize(payload.columns, payload.rows);
-    return done(session, await session.observe());
+    return done(session, await observe(session));
   };
 
   const stop = async (payload: TuiStopPayload): Promise<Outcome> => {
     const session = lookup("stop", payload.handle);
     if (!(session instanceof TuiSession)) return session;
     const confirmed = await session.stop(payload.signal ?? "SIGTERM");
-    const observation = await session.observe();
+    const observation = await observe(session);
     if (!confirmed)
       return fail(
         "stop",

@@ -159,7 +159,11 @@ export type TuiObservation = {
   handle: string | null;
   columns: number;
   rows: number;
-  /** The visible screen, one entry per row, right-trimmed. */
+  /**
+   * The visible screen, one entry per row, right-trimmed. A session secret
+   * or OSC 7577 token the rows split is bulleted, one `•` per character; one
+   * a row holds whole is left for envelope masking.
+   */
   lines: string[];
   /** `lines.join("\n")`. */
   text: string;

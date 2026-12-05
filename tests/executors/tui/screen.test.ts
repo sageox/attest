@@ -69,10 +69,14 @@ describe.each(BACKENDS)("%s backend", (backend) => {
 
   it("never draws the program's token, even where the terminal wrapped it", async () => {
     const { exec, rendered } = await executor(backend, { browser: true });
+    // Raw bullets a wrapped token too, so the test supplies one it knows,
+    // as long as a generated one.
+    const token = "caller-token-7f3a9c1e5b2d8a4c-0e6b9d2f7a1c5";
     const started = await exec.execute(
       tuiExecutor.actions.start({
         command: NODE,
         args: [fixture("token.mjs")],
+        env: { OSC7577_TOKEN: token },
         // 30 columns: "token=" plus 43 characters wraps onto a second row.
         columns: 30,
         until: { status: { state: "idle" } },
@@ -80,17 +84,14 @@ describe.each(BACKENDS)("%s backend", (backend) => {
       ctx(),
     );
     const handle = started.raw.handle as string;
-    const [first = "", second = ""] = started.raw.lines;
-    const token = `${first}${second}`.slice("token=".length);
-    expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(second).toBe(token.slice(24));
+    const pieces = [`token=${"•".repeat(24)}`, "•".repeat(19)];
+    expect(started.raw.lines.slice(0, 2)).toEqual(pieces);
 
     const drawn = await exec.execute(tuiExecutor.actions.screen({ handle }), ctx());
     expect(drawn.raw.captured).toBe(true);
-    // Raw stays unmasked, like `cli` raw; only what is drawn is masked.
-    expect(drawn.raw.lines[1]).toBe(second);
+    expect(drawn.raw.lines.slice(0, 2)).toEqual(pieces);
     expect(rendered[0]).not.toContain(token.slice(0, 24));
-    expect(rendered[0]).not.toContain(second);
+    expect(rendered[0]).not.toContain(token.slice(24));
     expect(rendered[0]).toContain("•".repeat(19));
   });
 
