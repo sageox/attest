@@ -458,6 +458,7 @@ the sections below explain each rule.
 | `optionalDependencies` | Never staged, even when `dependencies` also names the package. Put native addons here and fall back without them. |
 | `files` | What sessions receive, as npm would publish it. Credential and VCS files never ship. |
 | `exports` | The factory is a named export of the root entry. Subpaths are not importable. |
+| `name` | Use the recommended prefix: `@<scope>/attest-exec-<what-it-drives>`, such as `@acme/attest-exec-serial`. Never `attest-driver-`: a driver is a project's verb module. |
 | `keywords` | Include `attest-executor`. It is how adopters find your package: the catalog links an npm search for it. |
 
 <details><summary>Why dependencies must be pure JavaScript</summary>
