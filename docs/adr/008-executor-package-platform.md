@@ -5,6 +5,15 @@
 **Decision Makers:** Attest maintainers (for review)
 **Related:** [ADR-002](002-session-resources-port-fixed-daemon-behavior-def.md), [ADR-003](003-runner-semantics-are-contract-not-configuration.md), [ADR-004](004-backend-adapters-are-swappable-behind-one-contract.md) (with its [2026-12-03 amendment](004-backend-adapters-are-swappable-behind-one-contract.md#amendment-2026-12-03-executor-packages)), [ADR-005](005-real-browser-sessions-widen-the-network-only-by-.md), [ADR-007](007-the-runner-is-the-single-writer-of-an-event-journal.md), [threat model](../security/threat-model.md)
 
+## Revision (2026-12-04): generic surfaces live in core
+
+**Rule:** generic surfaces (web, CLI, terminal, REST, screen) live in core. Specific platforms, devices and vendors ship as executor packages.
+
+- **TUI folded into core** as the built-in `tui` executor, beside `cli`. `packages/driver-tui` and the workspace are gone, so no first-party package exists yet.
+- **Why:** a terminal is a generic surface, like the browser and the CLI. As a package it had an unbounded peer range, masking split across a package/core seam, a name clashing with the glossary, and per-session staging cost.
+- **Open question 3 is resolved:** there is no package to rename.
+- **Still Proposed:** every decision below stands for the packages to come.
+
 ## Decision in plain words
 
 An executor package is an npm package that ships an [executor](../guides/glossary.md#executor). We expect 10 to 20, by different authors. This ADR gives them one versioned surface, a kit to prove it, and masking nobody hand-rolls.
@@ -30,7 +39,6 @@ flowchart TB
     api["Executor API level 1: defineExecutor, resources, evidence writer, kit"]
   end
   subgraph pkgs [Executor packages]
-    tui["TUI package"]
     ios["iPhone Simulator package"]
     hw["Hardware package"]
   end
@@ -40,7 +48,6 @@ flowchart TB
   subgraph remote [Placement on a host or remote provider]
     d2["Session daemon: ios, hardware surfaces"]
   end
-  tui -->|"builds against"| api
   ios -->|"builds against"| api
   hw -->|"builds against"| api
   runner -->|"verbs on default surfaces"| d1
@@ -51,7 +58,9 @@ flowchart TB
 
 ## Context
 
-PR #24 (not yet merged) moves the TUI executor into `packages/driver-tui`, the first first-party executor package. Two core PRs had to land before it (#16 program status, #17 executor packages). That pattern does not scale to 20 packages.
+PR #24 moved the TUI executor into `packages/driver-tui` as a first-party executor package. Two core PRs had to land before it (#16 program status, #17 executor packages). That pattern does not scale to 20 packages.
+
+The [2026-12-04 revision](#revision-2026-12-04-generic-surfaces-live-in-core) folded the TUI back into core.
 
 Each friction row below was checked against `main` at `792ffc2`.
 
@@ -60,7 +69,7 @@ Each friction row below was checked against `main` at `792ffc2`.
 | Everything runs inside a Linux VM | True, refined: a project may write a host-process backend (ADR-004 decision 11 allows it), but one backend hosts every session, so every surface would leave the VM | `src/app/app.ts:266` (one provider slot) |
 | Core has fixed lists | True for resources and evidence folders. **Corrected** for screens: publication already accepts `native`; the envelope is what refuses it | `src/executor/resources.ts:16`, `src/runtime/daemon.ts:1136`, `src/contracts/runtime-envelope.ts:84`, `src/publication/screens/screens-file.ts:50` |
 | No helpers for test authors | True for drivers. A package itself may import core at runtime | `src/runtime/bundle.ts:127`; `src/runtime/session-files.ts:45` vs `src/backends/shuru/protocol.ts:37` |
-| No conformance kit | True; the checklist tells authors to stub `resources` | `skills/attest/references/executors.md:76`; `packages/driver-tui/tests/helpers.ts` (PR #24) |
+| No conformance kit | True; the checklist tells authors to stub `resources` | `skills/attest/references/executors.md:76`; `tests/executors/tui/helpers.ts` |
 | Security left to each author | Partly. Core already masks envelope `data`, diagnostics and capturer output. **Corrected:** "six leaks" is not checkable here; PR #16's branch carries four masking fixes from 2026-12-03 and 04 | `src/runtime/daemon.ts:759`; `src/runtime/daemon.ts:569`, `:608` (one `resources` for all) |
 | Driver API isn't versioned | True, and worse: the documented peer range has no upper bound | `docs/guides/writing-runners.md:448` |
 | Process for many packages | True: one package releases; one CODEOWNERS line | `.github/workflows/release.yml:83`, `.github/CODEOWNERS` |
@@ -106,7 +115,7 @@ A package declares the level it was built for: `"attest": { "executorApi": 1 }` 
 
 - **One new channel row:** the listing walks `x/<id>/` one level deep, where `<id>` is an executor-id slug and the extension is in a core-owned set. Ids still resolve only through the listing, so traversal stays impossible.
 - **Proposed media types:** `.png`, `.jpg`, `.webp` (pixels, never masked, like web screenshots today); `.txt`, `.log` (masked as text); `.json`, `.jsonl` (masked per string leaf, like `web/network.jsonl`).
-- **A `terminal` format** masks a value split across rows. The TUI package hand-rolled this as `maskAcrossRows` (PR #24); core already has `maskWhitespaceSplitSecrets`.
+- **A `terminal` format** masks a value split across rows. PR #24's TUI package first hand-rolled this as `maskAcrossRows`; core already has `maskWhitespaceSplitSecrets`.
 - **The mask is the session's**, never an executor's granted `env` (D3): every approved value, every learned value and the credential-shape scrubber, compiled as one set.
 - **Parity with built-ins:** they learn values through the internal `sessionSecrets(resources)` (`src/runtime/session-secrets.ts:85`). `learn` gives packages the same.
 - **No sink change:** the evidence sink "pulls whatever the session lists and names no channel" (`src/runtime/runner/evidence-sink.ts`).
@@ -116,13 +125,13 @@ A package declares the level it was built for: `"attest": { "executorApi": 1 }` 
 
 ### D3. A package sees only the secrets the project grants it
 
-The project grants each executor package the secret names it may read: `app.registerExecutor(tuiExecutor, overrides, { secrets: ["DEPLOY_TOKEN"] })`. Its `resources.env`, and the children it starts, get plain values plus those names only. Built-in executors keep today's behavior.
+The project grants each executor package the secret names it may read: `app.registerExecutor(serialExecutor, overrides, { secrets: ["DEPLOY_TOKEN"] })`. Its `resources.env`, and the children it starts, get plain values plus those names only. Built-in executors keep today's behavior.
 
 This is containment, not isolation. Daemon code can still read `process.env`, where the backend placed every approved secret (`src/runtime/daemon.ts:479`). Only a separate placement (D7) keeps one executor's secrets from another.
 
 | Aspect | Detail |
 |---|---|
-| Why | Every factory receives one `resources` holding every approved value (`src/runtime/daemon.ts:569`, `:608`). The TUI package copies it and `process.env` into every program it starts (`packages/driver-tui/src/executor.ts:171`, PR #24). |
+| Why | Every factory receives one `resources` holding every approved value (`src/runtime/daemon.ts:569`, `:608`). The `tui` executor copies it and `process.env` into every program it starts (`src/executors/tui/executor.ts:161`). |
 | Tradeoff | One more registration argument, and a package must document the names it needs. Masking code must stop reading `resources.env`. |
 | Cost to reverse | Widening later is easy. Narrowing after packages ship breaks them, which is why this is phase 1. |
 
@@ -142,7 +151,7 @@ This is containment, not isolation. Daemon code can still read `process.env`, wh
 
 | Aspect | Detail |
 |---|---|
-| Why | Authors fake internals today. PR #24's `helpers.ts` mirrors "the duck type Attest's own capturer reads", and the checklist says to stub `resources`. Twenty fakes drift from one core. |
+| Why | Authors fake internals today. The `tui` tests' `helpers.ts` mirrors "the duck type the screen capturer reads", and the checklist says to stub `resources`. Twenty fakes drift from one core. |
 | Tradeoff | Core owns and maintains the kit. It is part of level 1, so breaking it opens level 2. |
 | Cost to reverse | Moderate: package test suites go back to hand-made fakes. |
 
@@ -230,13 +239,13 @@ Deferred to phase 2. A [driver](../guides/glossary.md#driver) may then import a 
 
 | Aspect | Detail |
 |---|---|
-| Why | Release publishes one package (`.github/workflows/release.yml:83` matches only `v<semver>`). CODEOWNERS has one line. PR #24 adds CI for `packages/*` but no release path. |
+| Why | Release publishes one package (`.github/workflows/release.yml:83` matches only `v<semver>`). CODEOWNERS has one line. PR #24 added CI for `packages/*` but no release path; the revision removed that CI with the package. |
 | Tradeoff | Each first-party package needs a named owner and an npm trusted-publisher entry, and maintainers review admissions. |
 | Cost to reverse | Low: moving a package out of `packages/*` is a repo move and a catalog row. |
 
 <details><summary>Naming, admission, ownership, releases and setup</summary>
 
-- **Naming:** "executor package" is the canonical term, and npm names follow `@<scope>/attest-executor-<name>`, the guide's own example. PR #24's `@sageox/attest-driver-tui` says "driver", which the glossary reserves for a project's verb module. npm names are permanent, so decide before the first publish.
+- **Naming:** "executor package" is the canonical term, and npm names follow `@<scope>/attest-executor-<name>`, the guide's own example. "Driver" is reserved for a project's verb module, which is how PR #24's unpublished `@sageox/attest-driver-tui` went wrong. npm names are permanent, so decide before the first publish.
 - **Admission to `packages/*`:** a named owner; the kit passes on hosted CI; a named lane for what hosted runners cannot run; a surface many projects need.
 - **Ownership:** a CODEOWNERS line per `packages/<name>/`, with maintainers for everything outside it.
 - **Releases:** the same human-gated draft-release flow, parameterized by package, with `<name>/v<semver>` tags under an immutable-tag ruleset and one npm trusted publisher per package name.
@@ -256,9 +265,9 @@ Masking moves (1b) before scoping (1c), so narrowing never narrows a mask.
 | 1a | D1: the level field, both checks, the snapshot section | A package without the field is refused by name |
 | 1b | D2: writer, channel, `learn`; capturer and judge mask with the session's set | The kit's planted-secret check passes for capturer, judge and writer |
 | 1c | D3: secret grants and the subprocess view | No child of a package executor holds an ungranted secret |
-| 1d | D4: the kit | PR #24's `helpers.ts` is replaced by the kit |
+| 1d | D4: the kit | The `tui` tests' `helpers.ts` fakes are replaced by the kit |
 | 1e | D5: `native` in the envelope | A native capture publishes in `screens.json` |
-| 1f | D9: naming, CODEOWNERS, per-package release | The TUI package publishes from a `<name>/v*` tag |
+| 1f | D9: naming, CODEOWNERS, per-package release | The first first-party package publishes from a `<name>/v*` tag |
 | 2 | D7 placements, D8 driver imports, platforms | A macOS-only package runs beside a web surface in one scenario |
 | Trigger | D6 registry; video evidence; built-ins moving to grants | Its stated trigger fires |
 
@@ -344,7 +353,7 @@ Partial failure is the default case: output that exists but is incomplete. Each 
 |---|---|---|
 | 1 | How long does core keep a deprecated API level? | Two core minor releases or 90 days, whichever is longer |
 | 2 | Should built-in executors also move to secret grants? | Not here: `cli` children receiving every binding is documented behavior |
-| 3 | Rename `@sageox/attest-driver-tui` before its first publish? | Yes: `@sageox/attest-executor-tui` in `packages/executor-tui` |
+| 3 | ~~Rename `@sageox/attest-driver-tui` before its first publish?~~ | Resolved 2026-12-04: TUI folded into core as the built-in `tui`, so there is no package to rename |
 | 4 | May drivers import the framework root at runtime too (D8)? | Not yet; packages first |
 | 5 | Which video formats, if any, join the evidence media types? | None until a package needs one; video is never masked |
 | 6 | Should core reclaim devices a crashed host daemon left behind? | Revisit with the first host-placed package |

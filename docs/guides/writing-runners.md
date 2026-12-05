@@ -1,8 +1,8 @@
 # Writing custom executors
 
-An [executor](glossary.md#executor) is the plug-in a [driver](glossary.md#driver) [verb](glossary.md#verb) dispatches to when it needs to touch something outside itself. Attest ships five (web, CLI, REST, rendered screens and semantic judgment), and you can write your own with `defineExecutor`.
+An [executor](glossary.md#executor) is the plug-in a [driver](glossary.md#driver) [verb](glossary.md#verb) dispatches to when it needs to touch something outside itself. Attest ships six (web, CLI, terminal, REST, rendered screens and semantic judgment), and you can write your own with `defineExecutor`.
 
-The built-in executors cover most systems under test. For anything else, such as a lab instrument on a serial port, an internal RPC client or a legacy terminal screen, define an executor with `defineExecutor`, register it like a built-in, and dispatch to it from a driver verb. The [executor catalog](runner-catalog.md) lists the first-party executors and where to list yours.
+The built-in executors cover most systems under test. For anything else, such as a lab instrument on a serial port, an internal RPC client or a phone simulator, define an executor with `defineExecutor`, register it like a built-in, and dispatch to it from a driver verb. The [executor catalog](runner-catalog.md) lists the built-in executors and where to list yours.
 
 This guide walks `defineExecutor` field by field, explains the one non-obvious design decision in the contract (why an executor's runtime is a *location*, not a function), and ends with a full worked example: a custom executor for a serial-connected lab instrument, built from nothing but the public API.
 
@@ -19,6 +19,7 @@ Before writing your own, read one of the built-ins end to end — they're the co
 | `rest-api` | [`src/executors/rest.ts`](../../src/executors/rest.ts) | nothing shared — it owns a plain `fetch` client |
 | `judge` | [`src/executors/judge.ts`](../../src/executors/judge.ts) | nothing shared — text inference through an AI SDK model adapter |
 | `screen` | [`src/executors/screen.ts`](../../src/executors/screen.ts) | the shared browser, to render email and terminal captures ([guide](rendered-screens.md)) |
+| `tui` | [`src/executors/tui/`](../../src/executors/tui/index.ts) | nothing for its programs — it owns every PTY it starts; the shared browser only to draw a screen ([guide](terminal-programs.md)) |
 
 For scored text comparisons, use the built-in [semantic judgment executor](semantic-judgment.md).
 It provides typed scores and threshold booleans through dispatch, with declared
@@ -402,7 +403,7 @@ Before an error message ships, ask of it:
 
 An executor that drives a terminal should leave a picture and report what the
 program said about itself. Both come from the same code the built-ins use, so
-masking and placement match `cli` and `screen` exactly.
+masking and placement match `cli`, `tui` and `screen` exactly.
 
 | Export | Use it to |
 |---|---|
@@ -462,8 +463,8 @@ the sections below explain each rule.
 - The Shuru backend runs sessions in a Linux microVM. A native addon your
   adopter built on a Mac cannot load there.
 - So a native addon belongs in `optionalDependencies`, and the package must
-  work without it. A terminal executor, for example, loads `node-pty` when it
-  can and falls back to the system `script(1)`.
+  work without it. The built-in `tui` executor works this way: it loads
+  `node-pty` when it can and falls back to the system `script(1)`.
 - Attest copies the package and its `dependencies` closure from the adopter's
   install into the session, without type declarations, source maps or
   Markdown. The adopter's lockfile decides every version.

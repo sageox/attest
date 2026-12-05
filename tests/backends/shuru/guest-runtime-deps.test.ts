@@ -7,6 +7,7 @@ import {
   GUEST_BROWSER_RUNTIME_DEPENDENCIES,
   GUEST_FRAMEWORK_API_DEPENDENCIES,
   GUEST_RUNTIME_DEPENDENCIES,
+  GUEST_UNSTAGED_OPTIONAL_IMPORTS,
 } from "../../../src/backends/shuru/staging.js";
 import { importSpecifiers } from "../../helpers/source-scan.js";
 
@@ -72,7 +73,11 @@ describe("the guest daemon's runtime dependencies are all staged", () => {
     expect(unresolved).toEqual([]);
     expect(visited).toBeGreaterThan(5);
     expect([...specifiers].sort()).toEqual(
-      [...GUEST_RUNTIME_DEPENDENCIES, ...GUEST_BROWSER_RUNTIME_DEPENDENCIES].sort(),
+      [
+        ...GUEST_RUNTIME_DEPENDENCIES,
+        ...GUEST_BROWSER_RUNTIME_DEPENDENCIES,
+        ...GUEST_UNSTAGED_OPTIONAL_IMPORTS,
+      ].sort(),
     );
   });
 

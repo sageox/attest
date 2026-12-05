@@ -105,6 +105,9 @@ If you've built an executor for something we don't cover yet, we'd love to have 
 
 #### Proposing a new executor package
 
+Generic surfaces (web, CLI, terminal, REST, screen) live in core; specific
+platforms, devices and vendors ship as executor packages.
+
 Planning a package for a new kind of system, such as a simulator or a device?
 Read [ADR-008](docs/adr/008-executor-package-platform.md) first. It is still a
 proposal: it covers API levels, the conformance kit, secrets and running

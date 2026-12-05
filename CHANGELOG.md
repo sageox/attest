@@ -42,6 +42,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hover at all, so suites faked a device shape by hand. With neither key set the
   browser launches exactly as before. See
   [Choose the device a persona's browser presents as](docs/guides/web-actions.md#choose-the-device-a-personas-browser-presents-as).
+- A built-in `tui` executor drives interactive terminal programs in a real
+  PTY. See [Terminal programs](docs/guides/terminal-programs.md).
+  - Actions: `start`, `type`, `press`, `waitFor` (screen text, an OSC 7501
+    status, or a still screen), `screen`, `resize` and `stop`.
+  - It answers the OSC 7501 feature query, so Claude Code reports its state.
+  - Each program's `OSC7577_TOKEN` is a session secret from start, masked in
+    envelopes, diagnostics and evidence, as for `cli`.
+  - `node-pty` is an optional peer dependency that adds `resize`. Without it,
+    and always inside the session VM, terminals run on the system `script(1)`.
 
 ### Changed
 

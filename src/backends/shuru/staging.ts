@@ -61,9 +61,17 @@ const require = createRequire(import.meta.url);
  * Third-party modules the in-session daemon imports on every session, staged
  * with their dependency closures. Exported so
  * `tests/backends/shuru/guest-runtime-deps.test.ts` can fail on a newly
- * reachable bare specifier.
+ * reachable bare specifier. `@xterm/headless` is the `tui` executor's screen:
+ * about 0.3 MB staged, with no dependencies of its own.
  */
-export const GUEST_RUNTIME_DEPENDENCIES = ["zod"] as const;
+export const GUEST_RUNTIME_DEPENDENCIES = ["zod", "@xterm/headless"] as const;
+
+/**
+ * Imported only dynamically and never staged: the `tui` executor loads
+ * `node-pty` when it is there and otherwise uses `script(1)`, which is what
+ * the Linux guest always gets (a host's node-pty build could not load there).
+ */
+export const GUEST_UNSTAGED_OPTIONAL_IMPORTS = ["node-pty"] as const;
 
 /**
  * Staged only for a real browser or a registered judge (a judge uses the AI

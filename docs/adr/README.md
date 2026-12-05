@@ -25,7 +25,7 @@ cited with that repo's name.
 | [005](005-real-browser-sessions-widen-the-network-only-by-.md) | Real-browser sessions widen the network only by declared, reported channels | Accepted | 2026-08-24 |
 | [006](006-chromium-ships-in-the-attest-base-image.md) | Chromium ships in the attest-base image | Accepted | 2026-08-24 |
 | [007](007-the-runner-is-the-single-writer-of-an-event-journal.md) | The runner is the single writer of an event journal; every view is a fold | Accepted | 2026-08-24 |
-| [008](008-executor-package-platform.md) | Executor packages get a versioned API, a conformance kit, masked evidence and placements beyond the VM | Proposed | 2026-12-04 |
+| [008](008-executor-package-platform.md) | Executor packages get a versioned API, a conformance kit, masked evidence and placements beyond the VM | Proposed (revised 2026-12-04: generic surfaces live in core) | 2026-12-04 |
 
 ## ADR Template
 

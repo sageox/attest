@@ -17,19 +17,9 @@ Ship with `@sageox/attest`; register them like any other executor.
 | [REST API](../../src/executors/rest.ts) | `rest-api` | HTTP calls over `fetch`, with a recorded [request ladder](glossary.md#request-ladder). | [Named credential scopes](rest-targets.md), [session files as bodies](rest-file-bodies.md), [binary bodies](rest-binary-bodies.md), [browser sign-in for REST](browser-authenticated-rest.md) |
 | [Screen](../../src/executors/screen.ts) | `screen` | Email and terminal captures rendered to screenshots, for steps that have no browser page of their own. | [Screens a browser does not show](rendered-screens.md) |
 | [Semantic judgment](../../src/executors/judge.ts) | `judge` | Text comparison by a language model: a validated 0–10 score, a threshold you choose, and measured usage. No browser. | [Semantic judgment](semantic-judgment.md) |
+| [Terminal](../../src/executors/tui/index.ts) | `tui` | Interactive terminal programs in a real PTY: keystrokes in, the program's OSC 7501 status read (its feature query answered), and the screen drawn as a screenshot. `script(1)` everywhere, including the session VM; the optional `node-pty` peer adds `resize` where it loads. | [Terminal programs](terminal-programs.md) |
 
-## First-party executor packages
-
-Maintained in this repository under [`packages/`](../../packages) and tested in CI
-against the `@sageox/attest` beside them, so a core API change can't silently
-break one.
-
-Each installs separately, like a community package, so the core install stays
-small. Not on npm yet: each package's README says how to build it.
-
-| Package | Executor id | What it drives | Platforms |
-|---|---|---|---|
-| [`@sageox/attest-driver-tui`](../../packages/driver-tui/README.md) | `tui` | Interactive terminal programs in a real PTY: keystrokes in, the program's OSC 7501 status read (its feature query answered), and the screen drawn as a screenshot. | `script(1)` on macOS, BSD and Linux, including the Linux session guest. Optional `node-pty` adds `resize` where it loads. |
+**Built in or a package?** Generic surfaces (web, CLI, terminal, REST, screen) live in core. Specific platforms, devices and vendors ship as executor packages.
 
 ## Community executors
 
@@ -67,8 +57,9 @@ To publish one, read [Ship an executor as a package](writing-runners.md#ship-an-
 None listed yet — be the first. Open a PR adding a row: the package, what it
 drives, and the platforms its dependencies load on.
 
-The normal [CONTRIBUTING](../../CONTRIBUTING.md) process applies. Would it be
-better as a built-in? Open an issue to discuss.
+The normal [CONTRIBUTING](../../CONTRIBUTING.md) process applies. Does it drive
+a generic surface rather than one platform or device? Open an issue to discuss
+making it a built-in.
 
 | Package | What it drives | Platforms |
 |---|---|---|
