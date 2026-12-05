@@ -28,11 +28,11 @@ it; Attest stages it into every session and imports it by name, at the
 version the project installed.
 
 ```bash
-npm install --save-dev @acme/attest-executor-serial
+npm install --save-dev @acme/attest-exec-serial
 ```
 
 ```ts
-import { serialExecutor } from "@acme/attest-executor-serial";
+import { serialExecutor } from "@acme/attest-exec-serial";
 
 app.registerExecutor(serialExecutor);
 ```

@@ -245,7 +245,7 @@ Deferred to phase 2. A [driver](../guides/glossary.md#driver) may then import a 
 
 <details><summary>Naming, admission, ownership, releases and setup</summary>
 
-- **Naming:** "executor package" is the canonical term, and npm names follow `@<scope>/attest-executor-<name>`, the guide's own example. "Driver" is reserved for a project's verb module, which is how PR #24's unpublished `@sageox/attest-driver-tui` went wrong. npm names are permanent, so decide before the first publish.
+- **Naming:** "executor package" is the canonical term, and npm names follow `@<scope>/attest-exec-<name>`, the guide's own example (revised 2026-12-05 from `attest-executor-`, to match the first device package). "Driver" is reserved for a project's verb module, which is how PR #24's unpublished `@sageox/attest-driver-tui` went wrong. npm names are permanent, so decide before the first publish.
 - **Admission to `packages/*`:** a named owner; the kit passes on hosted CI; a named lane for what hosted runners cannot run; a surface many projects need.
 - **Ownership:** a CODEOWNERS line per `packages/<name>/`, with maintainers for everything outside it.
 - **Releases:** the same human-gated draft-release flow, parameterized by package, with `<name>/v<semver>` tags under an immutable-tag ruleset and one npm trusted publisher per package name.

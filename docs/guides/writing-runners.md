@@ -439,7 +439,7 @@ the sections below explain each rule.
 
 ```json
 {
-  "name": "@acme/attest-executor-serial",
+  "name": "@acme/attest-exec-serial",
   "version": "1.0.0",
   "type": "module",
   "keywords": ["attest-executor"],
@@ -499,7 +499,7 @@ import { defineExecutor } from "@sageox/attest";
 export const serialExecutor = defineExecutor({
   id: "serial",
   defaults: { port: "/dev/ttyUSB0" },
-  runtime: { module: "@acme/attest-executor-serial", exportName: "createSerialExecutor" },
+  runtime: { module: "@acme/attest-exec-serial", exportName: "createSerialExecutor" },
   // Only if the factory draws screens with createScreenCapturer.
   browser: "render",
   actions: {},
@@ -601,6 +601,37 @@ a service on the host instead, over HTTPS.
 | **Don't pin the certificate** of a host that receives an approved secret | The proxy terminates TLS for that host to swap the secret in, so the session sees the proxy's certificate and a pin never matches. |
 | **Never auto-retry** an action whose effect is uncertain | A tap or a sent message that timed out may have landed. Fail with the device's own delivery state and let the scenario decide. |
 
+Three pieces make the token work. Without the first two the session refuses
+to start or the service gets an unresolved value; without the third the
+factory never sees it.
+
+```ts
+// attest.server.ts (the adopter's project)
+const app = createAttestApp({
+  // ...project, compiler, personas...
+  session: {
+    env: { DEVICE_URL: "https://device-host.example.com/mcp" },
+    secretNames: ["DEVICE_TOKEN"], // 1. declare the approved name
+    allowHosts: ["device-host.example.com"],
+  },
+});
+app.useSessionProvider(
+  shuruProvider({
+    // 2. bind it to the one host that may receive it
+    secrets: { DEVICE_TOKEN: { env: "DEVICE_TOKEN", hosts: ["device-host.example.com"] } },
+  }),
+);
+```
+
+```ts
+// 3. the package's session factory: a custom executor resolves `{ fromEnv }`
+// itself, from the session's approved env, never the host's process.env.
+const token = resources.env[config.token.fromEnv];
+if (token === undefined) {
+  // name both causes: not declared in secretNames, or declared but unset on the host
+}
+```
+
 <details><summary>Images from a device, today</summary>
 
 - The public evidence path is `createScreenCapturer`, which draws email HTML
@@ -644,8 +675,9 @@ Guarantees worth a red-first test each:
 
 <details><summary>Small traps</summary>
 
-- **A payload key named `then`** makes the object a thenable to linters and to
-  `await`. Name it something else (`readback`) and map it on the wire.
+- **A payload key named `then`** can trigger a lint warning, but `await` treats
+  the object as a thenable only if that value is callable. A JSON data field
+  named `then` is safe.
 - **Text the service localizes** (status lines, error text) breaks parsers in
   other locales. Prefer structured fields, and test every language you parse.
 - **A personal device leaks personal data** into evidence. Test on a dedicated
