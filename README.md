@@ -4,6 +4,8 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Node.js 22.15+](https://img.shields.io/badge/node-22.15%2B-brightgreen)](#install)
 
+[![SageOx Glance](https://sageox.ai/visual/69vv9UVFn43DUepmuph0l8t4P2xscQEfZiINXQI9_Dg/img)](https://sageox.ai/visual/69vv9UVFn43DUepmuph0l8t4P2xscQEfZiINXQI9_Dg)
+
 **Attest turns plain-English Gherkin scenarios into real end-to-end tests — and hands back a verdict with the visual evidence behind it.** Each scenario runs in its own isolated sandbox against your web app, CLI, REST API, or an executor you write.
 
 ## What a scenario looks like
