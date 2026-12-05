@@ -78,6 +78,15 @@ export function installEchoPackage(dir: string, options: EchoInstallOptions = {}
 /** The outside-the-checkout file a linked package's `dist/host-link` points at. */
 export const LINKED_OUTSIDE_SECRET = "host-only credential (synthetic)";
 
+export interface LinkedFixtureOptions {
+  /** The package's `files` list, `["dist"]` by default; `false` drops it. */
+  files?: readonly string[] | false;
+  /** More checkout files: checkout-relative path → text. */
+  write?: Record<string, string>;
+  /** More checkout symlinks: checkout-relative path → target, as `ln -s` takes it. */
+  links?: Record<string, string>;
+}
+
 /**
  * A project whose echo executor package is LINKED (`npm link`, a workspace):
  * its `node_modules` entry is a symlink to a checkout outside the project. The
@@ -85,12 +94,11 @@ export const LINKED_OUTSIDE_SECRET = "host-only credential (synthetic)";
  * would: `.env` files, an `.npmrc`, VCS metadata, sources outside `files`,
  * `dist/host-link` (a symlink to a file outside the checkout) and
  * `dist/settings` (a symlink to the checkout's `.env`). Every one is
- * written at runtime, so nothing credential-shaped is committed. `files: false`
- * drops the package's `files` list.
+ * written at runtime, so nothing credential-shaped is committed.
  */
 export function linkedFixtureProject(
   track: (dir: string) => void,
-  options: { files?: boolean } = {},
+  options: LinkedFixtureOptions = {},
 ): FixtureProject & { checkout: string } {
   const root = mkdtempSync(join(tmpdir(), "attest-executor-package-linked-"));
   track(root);
@@ -111,7 +119,7 @@ export function linkedFixtureProject(
           ".": { types: "./dist/index.d.ts", import: "./dist/index.js" },
           "./extra": "./extra.js",
         },
-        ...(options.files === false ? {} : { files: ["dist"] }),
+        ...(options.files === false ? {} : { files: options.files ?? ["dist"] }),
         dependencies: { "echo-dep": "1.0.0" },
         peerDependencies: { "@sageox/attest": "*" },
       },
@@ -140,6 +148,11 @@ export function linkedFixtureProject(
   symlinkSync(outside, join(checkout, "dist", "host-link"));
   // Inside the checkout, but still the `.env` under another name.
   symlinkSync(join("..", ".env"), join(checkout, "dist", "settings"));
+  for (const [rel, text] of Object.entries(options.write ?? {})) write(rel, text);
+  for (const [rel, target] of Object.entries(options.links ?? {})) {
+    mkdirSync(dirname(join(checkout, rel)), { recursive: true });
+    symlinkSync(target, join(checkout, rel));
+  }
 
   const dir = join(root, "project");
   const link = join(dir, "node_modules", ...ECHO_PACKAGE.split("/"));
