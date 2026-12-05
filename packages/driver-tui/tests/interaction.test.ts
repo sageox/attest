@@ -2,7 +2,7 @@
 // screen as xterm parsed it out. Every case runs on both backends.
 import { afterEach, describe, expect, it } from "vitest";
 import { tuiExecutor } from "../src/index.js";
-import { BACKENDS, NODE, ctx, disposeAll, executor, fixture } from "./helpers.js";
+import { BACKENDS, NODE, ctx, disposeAll, executor, fixture, skipUnlessLoads } from "./helpers.js";
 
 const text = (source: string, flags?: string) => ({
   text: { pattern: flags === undefined ? { source } : { source, flags } },
@@ -11,6 +11,7 @@ const text = (source: string, flags?: string) => ({
 afterEach(disposeAll);
 
 describe.each(BACKENDS)("%s backend", (backend) => {
+  skipUnlessLoads(backend);
   it("types into a prompt, edits with Backspace and submits with Enter", async () => {
     const { exec } = await executor(backend);
     const started = await exec.execute(

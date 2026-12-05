@@ -3,7 +3,7 @@
 import { execFileSync } from "node:child_process";
 import { afterEach, describe, expect, it } from "vitest";
 import { tuiExecutor } from "../src/index.js";
-import { BACKENDS, NODE, ctx, disposeAll, executor, fixture } from "./helpers.js";
+import { BACKENDS, NODE, ctx, disposeAll, executor, fixture, skipUnlessLoads } from "./helpers.js";
 
 afterEach(disposeAll);
 
@@ -21,6 +21,7 @@ function running(pid: number): boolean {
 const pids = /pids (\d+) (\d+)/;
 
 describe.each(BACKENDS)("%s backend", (backend) => {
+  skipUnlessLoads(backend);
   async function startGroup(exec: Awaited<ReturnType<typeof executor>>["exec"], mode?: string) {
     const started = await exec.execute(
       tuiExecutor.actions.start({

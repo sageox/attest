@@ -2,11 +2,12 @@
 // program's status as a chip and its OSC 7577 token masked.
 import { afterEach, describe, expect, it } from "vitest";
 import { tuiExecutor } from "../src/index.js";
-import { BACKENDS, NODE, ctx, disposeAll, executor, fixture } from "./helpers.js";
+import { BACKENDS, NODE, ctx, disposeAll, executor, fixture, skipUnlessLoads } from "./helpers.js";
 
 afterEach(disposeAll);
 
 describe.each(BACKENDS)("%s backend", (backend) => {
+  skipUnlessLoads(backend);
   it("a screen that fails to render is a warning, and the step still completes", async () => {
     const { exec } = await executor(backend, { browser: true, renderFails: true });
     const started = await exec.execute(

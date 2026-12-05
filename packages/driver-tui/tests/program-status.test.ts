@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { tuiExecutor } from "../src/index.js";
 import { PROGRAM_STATUS_QUERY_REPLY } from "../src/screen-model.js";
-import { BACKENDS, NODE, ctx, disposeAll, executor, fixture } from "./helpers.js";
+import { BACKENDS, NODE, ctx, disposeAll, executor, fixture, skipUnlessLoads } from "./helpers.js";
 
 afterEach(disposeAll);
 
@@ -16,6 +16,7 @@ describe("the OSC 7501 query reply", () => {
 });
 
 describe.each(BACKENDS)("%s backend", (backend) => {
+  skipUnlessLoads(backend);
   it("answers the OSC 7501 query before the device attributes, as the program checks", async () => {
     const { exec } = await executor(backend);
     const started = await exec.execute(

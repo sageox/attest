@@ -7,13 +7,33 @@ import {
   type SessionResourceName,
   type SessionResources,
 } from "@sageox/attest";
+import { beforeEach } from "vitest";
 import { createTuiExecutor } from "../src/executor.js";
+import { loadNodePtyBackend } from "../src/pty/node-pty.js";
 import type { TuiAction, TuiConfig } from "../src/schema.js";
 
 export const NODE = process.execPath;
 
 export const BACKENDS = ["node-pty", "script"] as const;
 export type Backend = (typeof BACKENDS)[number];
+
+// node-pty is optional: it ships prebuilt binaries for macOS and Windows, and
+// the workspace runs no dependency install scripts, so on Linux (CI) it does
+// not load. Its suites then report as skipped with the reason, never as
+// failures; script(1) runs everywhere.
+const nodePtyMissing = await loadNodePtyBackend().then(
+  () => undefined,
+  (error: unknown) => (error instanceof Error ? error.message : String(error)),
+);
+
+/** Call first in a `describe.each(BACKENDS)` body: skips its tests where the backend cannot load. */
+export function skipUnlessLoads(backend: Backend): void {
+  beforeEach(({ skip }) => {
+    if (backend === "node-pty" && nodePtyMissing !== undefined) {
+      skip(`node-pty did not load: ${nodePtyMissing}`);
+    }
+  });
+}
 
 export function fixture(name: string): string {
   return fileURLToPath(new URL(`./fixtures/${name}`, import.meta.url));
