@@ -4,8 +4,6 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Node.js 22.15+](https://img.shields.io/badge/node-22.15%2B-brightgreen)](#install)
 
-[![SageOx Glance](https://sageox.ai/visual/69vv9UVFn43DUepmuph0l8t4P2xscQEfZiINXQI9_Dg/img)](https://sageox.ai/visual/69vv9UVFn43DUepmuph0l8t4P2xscQEfZiINXQI9_Dg)
-
 **Attest turns plain-English Gherkin scenarios into real end-to-end tests — and hands back a verdict with the visual evidence behind it.** Each scenario runs in its own isolated sandbox against your web app, CLI, REST API, or an executor you write.
 
 **See it on a real project:** [Attest runs against Home Assistant](https://sageox.ai/repo/repo_01a1be54-dc56-74f1-a213-f1e72c782e4f/attest?run=bdd_01a206d7-ce78-70dc-b899-c8e6b50c552a), the open-source home automation platform, with every step's evidence.
