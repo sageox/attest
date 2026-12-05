@@ -12,8 +12,8 @@ importers:
         specifier: 3.7.3
         version: 3.7.3(@cfworker/json-schema@4.1.1)(patchright-core@1.61.1)(playwright-core@1.61.1)(zod@4.6.7)
       '@cucumber/gherkin':
-        specifier: ^41.0.0
-        version: 41.0.0
+        specifier: ^43.0.0
+        version: 43.0.0
       '@cucumber/messages':
         specifier: ^34.0.1
         version: 34.2.0
@@ -233,11 +233,8 @@ packages:
   '@cfworker/json-schema@4.1.1':
     resolution: {integrity: sha512-gAmrUZSGtKc3AiBL71iNWxDsyUC5uMaKKGdvzYsBoTW/xi42JQHl7eKV2OYzCUqvc+D2RCcf7EXY2iCyFIk6og==}
 
-  '@cucumber/gherkin@41.0.0':
-    resolution: {integrity: sha512-pKGx1EzNjtWbpw74kEevKDMj71dF3ZSaFJpLYuWVvRZKe+Cwoq5iEkuMaELIg1jxIu8jH/A2HPMpMR8UBvdG0w==}
-
-  '@cucumber/messages@33.0.4':
-    resolution: {integrity: sha512-i6P1a0bnmhecOHfvIW0rhMxv/gMKfBKwDMxmD9/Uo1HSqpQ17ocHms1JwWW6uTMLAopqqWlcz7l6Pax+qUOTzg==}
+  '@cucumber/gherkin@43.0.0':
+    resolution: {integrity: sha512-WaEgGoOVJ8yU2kyMBLxhdlSXmF/zOjdH6EUIzxEZV1UrgAekuOFjDzqYoC5LuN3PGWjjBYX9pu8l9MBn6mFMow==}
 
   '@cucumber/messages@34.2.0':
     resolution: {integrity: sha512-6X6T1TApmbQNqxC0Oh3GcnLU+gfE5fp+cEXE/ml6+Ldx76Q6BDmkgM5vagSSDXP+vetPV2Fb0kWVeP7QIR6+Aw==}
@@ -1856,11 +1853,9 @@ snapshots:
   '@cfworker/json-schema@4.1.1':
     optional: true
 
-  '@cucumber/gherkin@41.0.0':
+  '@cucumber/gherkin@43.0.0':
     dependencies:
-      '@cucumber/messages': 33.0.4
-
-  '@cucumber/messages@33.0.4': {}
+      '@cucumber/messages': 34.2.0
 
   '@cucumber/messages@34.2.0': {}
 
