@@ -18,6 +18,10 @@ updates:
       # deliberate one-off migration, not a routine weekly bump.
       - dependency-name: "@biomejs/biome"
         versions: [">=2"]
+      # @types/node tracks the engines floor (Node 22), so typecheck rejects
+      # APIs that do not exist on the oldest Node Attest supports.
+      - dependency-name: "@types/node"
+        versions: [">=23"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
