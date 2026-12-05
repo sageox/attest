@@ -56,6 +56,8 @@ interface Entry {
   program: ProgramStatusReader;
   /** This process's OSC 7577 token; "" when the caller opted out. */
   resumeToken: string;
+  /** The session's redactor with this process's token in the same pass. */
+  redact: (text: string) => string;
   /** Status waits in progress; the reader hands each accepted report to them. */
   statusWaiters: Set<StatusWaiter>;
   completion: ProcessObservation["completion"];
@@ -112,14 +114,37 @@ export function createProcessSupervisor(
       return "<redaction-failed>";
     }
   };
-  // The session's redactor plus literal values only one process knows.
-  function withSecrets(base: (text: string) => string, extra: string[]) {
-    if (extra.length === 0) return base;
-    const literal = createSecretRedactor(extra);
-    return (text: string): string => literal(base(text));
-  }
-  function entryRedact(e: Entry): (text: string) => string {
-    return withSecrets(redact, e.resumeToken ? [e.resumeToken] : []);
+  /**
+   * The session's literals plus values only one process knows (its OSC 7577
+   * token), compiled as ONE set over the original text. Chained after the
+   * session's redactor, the token pass would find a token that holds a
+   * session value (`amber` in `amber-quartz-violet-cobalt`) already cut and
+   * leave the rest of it. The session's redactor is these same rules over
+   * `secrets` and the learned values, so this replaces it rather than
+   * following it.
+   */
+  function withSecrets(extra: readonly string[]): (text: string) => string {
+    if (extra.length === 0) return redact;
+    let compiledFor: readonly string[] = [];
+    let compiled: ((text: string) => string) | undefined;
+    return (text) => {
+      try {
+        const literals = [...knownSecrets(), ...extra];
+        // Rebuilt only when a value was learned since: histories mask on
+        // every flushed line, and compiling expands every secret's spellings.
+        if (
+          compiled === undefined ||
+          literals.length !== compiledFor.length ||
+          literals.some((value, index) => value !== compiledFor[index])
+        ) {
+          compiled = createSecretRedactor(literals);
+          compiledFor = literals;
+        }
+        return compiled(text);
+      } catch {
+        return "<redaction-failed>";
+      }
+    };
   }
   const diagnostic = (
     code: string,
@@ -183,7 +208,7 @@ export function createProcessSupervisor(
       // Read straight from the histories: observation() would clone the
       // program history only to keep its ranges.
       ranges: { stdout: e.stdout.range(), stderr: e.stderr.range() },
-      program: maskProgramObservation(programObservation(e.program), entryRedact(e)),
+      program: maskProgramObservation(programObservation(e.program), e.redact),
     };
     // Checked before it is written: the evidence contract is strict, and a
     // snapshot that breaks it must never reach disk as if it were valid.
@@ -318,7 +343,6 @@ export function createProcessSupervisor(
         .length >= maxLive
     )
       throw new ProcessFault("process-limit", `Session already owns ${maxLive} live processes`);
-    const ordinal = reserveOrdinal();
     // Every process gets its own OSC 7577 token, replacing any the host
     // inherited from a real terminal (Rex sets one): a program under test
     // must never be able to register a resume command with the terminal
@@ -328,7 +352,23 @@ export function createProcessSupervisor(
     // The spec lets the token exist only in the child's environment, so a
     // child that prints its environment must not put it in evidence either.
     const tokenSecrets = resumeToken ? [resumeToken] : [];
-    const historyRedact = withSecrets(redact, tokenSecrets);
+    // It also becomes a session secret, so a driver that returns what the
+    // child printed has it masked in the envelope's data; the raw output the
+    // driver reads keeps it. A registry too full to take it refuses the
+    // launch, as a refused private input refuses its verb: the child never
+    // gets a value nothing would mask.
+    if (resumeToken && opts.learnSecrets !== undefined) {
+      try {
+        opts.learnSecrets(tokenSecrets);
+      } catch {
+        throw new ProcessFault(
+          "secret-registry-full",
+          "The session's secret registry cannot hold this process's OSC 7577 token",
+        );
+      }
+    }
+    const ordinal = reserveOrdinal();
+    const historyRedact = withSecrets(tokenSecrets);
     const historySecrets = () => [...knownSecrets(), ...tokenSecrets];
     const statusWaiters = new Set<StatusWaiter>();
     const onAccept = (event: ProgramEvent): void => {
@@ -370,6 +410,7 @@ export function createProcessSupervisor(
       ),
       program: new ProgramStatusReader(resumeToken ? { resumeToken, onAccept } : { onAccept }),
       resumeToken,
+      redact: historyRedact,
       statusWaiters,
       completion: null,
       listeners: new Set(),

@@ -6,13 +6,24 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { processSnapshotSchema } from "../../src/contracts/cli-process.js";
+import { type CliRunRaw, cliExecutor, createCliExecutor } from "../../src/executors/cli.js";
+import {
+  type DaemonClient,
+  type JsonObject,
+  type VerbContext,
+  createDaemonSession,
+} from "../../src/index.js";
+import type { AnyExecutorFactory } from "../../src/runtime/bundle-modules.js";
 import { createSecretRedactor } from "../../src/runtime/redaction.js";
 import { type SubprocRunner, createSubprocRunner } from "../../src/runtime/subproc.js";
+import { makeManifest, makeModules } from "./harness.js";
 
 const runners: SubprocRunner[] = [];
+const daemons: DaemonClient[] = [];
 const dirs: string[] = [];
 afterEach(async () => {
   for (const runner of runners.splice(0)) await runner.close();
+  for (const daemon of daemons.splice(0)) await daemon.dispose();
   // Retried: a closing child's last evidence write can land as the directory goes.
   for (const dir of dirs.splice(0))
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
@@ -280,6 +291,50 @@ describe("the OSC 7577 resume token", () => {
   });
 });
 
+describe("the OSC 7577 token in a verb's envelope", () => {
+  it.each([
+    ["generated", {}],
+    ["caller-supplied", { OSC7577_TOKEN: "caller-token-7f3a9c1e5b2d8a4c" }],
+  ])(
+    "a %s token the child prints is masked in the data, and raw for the driver",
+    async (_label, env: Record<string, string>) => {
+      const dir = await mkdtemp(join(tmpdir(), "attest-program-envelope-"));
+      dirs.push(dir);
+      let printed = "";
+      const daemon = await createDaemonSession({
+        sessionId: "s-token",
+        manifest: makeManifest([{ id: "cli" }]),
+        modules: makeModules(
+          { cli: createCliExecutor as unknown as AnyExecutorFactory },
+          {
+            surface: "cli",
+            module: "probe",
+            verbs: {
+              async printToken(ctx: VerbContext): Promise<JsonObject> {
+                const ran = await ctx.dispatch(
+                  cliExecutor.actions.run({
+                    command: process.execPath,
+                    args: ["-e", "process.stdout.write(process.env.OSC7577_TOKEN)"],
+                    env,
+                  }),
+                );
+                printed = (ran.raw as CliRunRaw).stdout;
+                return { stdout: printed };
+              },
+            },
+          },
+        ),
+        artifactsDir: dir,
+      });
+      daemons.push(daemon);
+      const envelope = await daemon.invoke({ surface: "cli", module: "probe", verb: "printToken" });
+      expect(envelope.status).toBe("completed");
+      expect(printed).toMatch(/^[A-Za-z0-9_-]{22,64}$/);
+      expect(envelope.data).toEqual({ stdout: "<redacted-secret>" });
+    },
+  );
+});
+
 describe.skipIf(LIVE_UNSUPPORTED)("program reports in evidence", () => {
   it("masks secrets in status messages and resume commands", async () => {
     const secret = "sk_live_programstatus0123456789";
@@ -303,6 +358,28 @@ describe.skipIf(LIVE_UNSUPPORTED)("program reports in evidence", () => {
     expect(JSON.stringify(snapshot.program?.records)).not.toContain(secret);
     // The raw observation handed to the driver is unmasked, like raw stdout.
     expect(exited.raw.program.status?.message).toBe(`token ${secret} rejected`);
+  });
+  it("masks a token that holds a session secret whole, in output and program fields", async () => {
+    // Masked after the session's pass, `amber` would be cut out first and the
+    // token's rest would match nothing.
+    const token = "amber-quartz-violet-cobalt";
+    const { runner, dir } = await setup({ secrets: ["amber"] });
+    const started = await runner.start({
+      ...node(
+        `${PRELUDE} const t = process.env.OSC7577_TOKEN; process.stdout.write('printed ' + t + '\\n'); status('state=error:msg=' + b64('rejected ' + t));`,
+        { OSC7577_TOKEN: token },
+      ),
+    });
+    const exited = await runner.waitForExit({ handle: started.raw.handle as string });
+    expect(exited.raw.program.status?.message).toBe(`rejected ${token}`);
+    const path = exited.evidence.at(-1)?.path as string;
+    const stored = await readFile(join(dir, path), "utf8");
+    const snapshot = processSnapshotSchema.parse(JSON.parse(stored));
+    // Not `token=`: that is a credential shape, masked whole whatever the
+    // literals. The OSC 7501 report follows on stdout, its base64 masked too.
+    expect(snapshot.stdout.split("\n")[0]).toBe("printed <redacted-secret>");
+    expect(snapshot.program?.status?.message).toBe("rejected <redacted-secret>");
+    expect(stored).not.toContain("quartz-violet-cobalt");
   });
   it("keeps the child's OSC 7577 token out of evidence even when the child prints it", async () => {
     const { runner, dir } = await setup();

@@ -260,6 +260,8 @@ export interface CreateSubprocessResourceOptions {
   redactText?: (text: string) => string;
   /** Secret values learned after resource creation, read live at every flush. */
   learnedSecrets?: () => Iterable<string>;
+  /** Adds to the store `learnedSecrets` reads (each child's OSC 7577 token). */
+  learnSecrets?: (values: readonly string[]) => void;
   /**
    * Approved env bindings delivered to every spawned child's `process.env`.
    * In-process driver and executor code does not get a session-scoped
@@ -287,6 +289,7 @@ export function createSubprocessResource(
     redact,
     secrets,
     ...(opts.learnedSecrets !== undefined ? { learnedSecrets: opts.learnedSecrets } : {}),
+    ...(opts.learnSecrets !== undefined ? { learnSecrets: opts.learnSecrets } : {}),
     suppressLogs: opts.diagnosticsEnabled === false,
     ...(opts.envBindings !== undefined ? { defaultEnv: opts.envBindings } : {}),
     ...(opts.defaultTimeoutMs !== undefined ? { defaultTimeoutMs: opts.defaultTimeoutMs } : {}),
