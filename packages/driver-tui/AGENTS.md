@@ -7,9 +7,12 @@ screen capturer, status-wait semantics) and re-implements none of it.
 
 ## Build & Test
 
+A workspace package of the Attest repo: `@sageox/attest` is `workspace:*`, so build the root first.
+
 ```bash
-pnpm install                                      # pnpm 10; node-pty's install script is allowed
-pnpm exec tsc --noEmit && pnpm exec biome check . && pnpm exec vitest run
+pnpm install && pnpm build                        # at the repo root; this package reads its dist/
+cd packages/driver-tui
+pnpm typecheck && pnpm lint && pnpm test          # CI runs these for every package under packages/
 pnpm build                                        # emit ESM + .d.ts to dist/
 ```
 
@@ -26,7 +29,7 @@ pnpm build                                        # emit ESM + .d.ts to dist/
 
 ## Conventions
 
-- **Comments explain why**, never what: tuned numbers, rejected alternatives, invariants, workarounds (with the upstream link). Same rule as attest-osc's AGENTS.md.
+- **Comments explain why**, never what: tuned numbers, rejected alternatives, invariants, workarounds (with the upstream link). Same rule as the repo's root AGENTS.md.
 - **Biome** formats and lints (`biome check .`); **Vitest** tests; strict TypeScript.
 - **Stream handlers never throw.** A fault is recorded and reported on the next action.
 - **Memory stays bounded:** one screen per session (no scrollback), flow control on PTY output, a cap on retained finished sessions.
@@ -35,6 +38,7 @@ pnpm build                                        # emit ESM + .d.ts to dist/
 ## Tests
 
 - **Real PTYs only** for behavior: small Node programs in `tests/fixtures`, run on both backends via `describe.each(BACKENDS)`.
+- **node-pty is optional.** The workspace runs no install scripts and node-pty has no Linux prebuild, so `skipUnlessLoads` reports its suites skipped there; `script(1)` runs everywhere.
 - **No sleeps to synchronize.** Wait on a condition: screen text, a status report, or the program exiting.
 - **Red-first:** break the behavior, watch the named test fail, restore it, watch it pass.
 - One exception to real PTYs: `tests/eviction.test.ts` uses a scripted backend, because only one chunk can make the eviction case deterministic.

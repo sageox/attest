@@ -14,11 +14,13 @@ flowchart LR
   S -->|screen| C[Screenshot with status chip]
 ```
 
-It is an [Attest](https://github.com/sageox/sageox-attest) executor: a plug-in a driver verb dispatches to.
+It is an [Attest](../../README.md) executor: a plug-in a driver verb dispatches to.
 
 ## Status
 
-**Runs under `attest exec`** with an `@sageox/attest` release that includes executor packages (sageox/sageox-attest#325). Attest stages this package and its dependencies into each session and binds it at the version you installed.
+**A workspace package in the Attest repo**, built and tested against the `@sageox/attest` beside it, so a core API change that breaks it fails CI. Not on npm yet.
+
+**Runs under `attest exec`.** Attest stages this package and its dependencies into each session and binds it at the version you installed.
 
 <details><summary>Inside the session VM</summary>
 
@@ -29,11 +31,16 @@ It is an [Attest](https://github.com/sageox/sageox-attest) executor: a plug-in a
 
 ## Install
 
+In this repo it is a workspace package. Build `@sageox/attest` first, because this package reads its `dist/`:
+
 ```bash
-pnpm add -D @sageox/attest-driver-tui
+pnpm install && pnpm build                      # at the repo root
+pnpm --filter @sageox/attest-driver-tui build   # emits packages/driver-tui/dist
 ```
 
-Needs `@sageox/attest` 0.0.24 or later and Node 22.15+. `node-pty` is an optional dependency; without it the executor uses `script(1)`.
+Once it is on npm, a project adds it with `pnpm add -D @sageox/attest-driver-tui`. It needs `@sageox/attest` 0.0.24 or later and Node 22.15+.
+
+`node-pty` is an optional dependency; without it the executor uses `script(1)`.
 
 ## Quick start
 
@@ -136,12 +143,17 @@ Programs can report their own state with [OSC 7501](https://www.superlogical.com
 
 ## Development
 
+From the repo root, after `pnpm install && pnpm build`:
+
 ```bash
-pnpm install
-pnpm exec tsc --noEmit && pnpm exec biome check . && pnpm exec vitest run
+pnpm --filter @sageox/attest-driver-tui typecheck
+pnpm --filter @sageox/attest-driver-tui lint
+pnpm --filter @sageox/attest-driver-tui test
 ```
 
-Tests run real PTYs against small Node programs in `tests/fixtures`, on both backends. See [AGENTS.md](AGENTS.md).
+The root `pnpm test` covers `@sageox/attest` only. CI runs these three for every package under `packages/`.
+
+Tests run real PTYs against small Node programs in `tests/fixtures`, on both backends. Where node-pty does not load (it has no Linux prebuild), its suites report skipped. See [AGENTS.md](AGENTS.md).
 
 ## License
 

@@ -74,7 +74,7 @@ export const tuiExecutor = defineExecutor({
   // a terminal mid-redraw is not a picture anyone wants after every keystroke.
   evidence: { after: [] },
   // `screen` draws with the session browser, so a TUI-only project still gets
-  // one: render-only, it never navigates (sageox/sageox-attest#325).
+  // one: render-only, it never navigates (sageox/attest#17).
   browser: "render",
   runtime: { module: "@sageox/attest-driver-tui", exportName: "createTuiExecutor" },
   actions: {

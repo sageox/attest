@@ -15,9 +15,7 @@ Not run in CI: it needs a real model and a real account.
 
 ## Run it
 
-Like the fake deploy, `attest exec` cannot load this package into a session yet; see the [package README](../../README.md#status).
-
-From the package root (the app file imports `dist/`):
+Set up as for the [fake deploy](../fake-deploy/README.md#run-it), then from `packages/driver-tui` (the app file imports `dist/`):
 
 ```bash
 pnpm build
