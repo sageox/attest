@@ -805,7 +805,7 @@ export function redactJsonLeaves(value: unknown, redact: (s: string) => string):
 const HEADER_KEY_SEGMENTS = new Set(["authorization", "cookie"]);
 const WHOLE_CREDENTIAL_KEYS = new Set(["auth", "bearer"]);
 
-function isCredentialKey(key: string): boolean {
+export function isCredentialKey(key: string): boolean {
   if (isBareCredentialName(key) || isCredentialName(key)) return true;
   const segments = keySegments(key);
   if (segments.some((segment) => HEADER_KEY_SEGMENTS.has(segment))) return true;

@@ -6,6 +6,8 @@
 
 **Attest turns plain-English Gherkin scenarios into real end-to-end tests — and hands back a verdict with the visual evidence behind it.** Each scenario runs in its own isolated sandbox against your web app, CLI, REST API, or an executor you write.
 
+**See it on a real project:** [Attest runs against Home Assistant](https://sageox.ai/repo/repo_01a1be54-dc56-74f1-a213-f1e72c782e4f/attest?run=bdd_01a206d7-ce78-70dc-b899-c8e6b50c552a), the open-source home automation platform, with every step's evidence.
+
 ## What a scenario looks like
 
 **1. Describe the behavior in plain Gherkin** (`acceptance/features/session-sanity.feature`). Each step names a persona — the user it acts as.
@@ -51,7 +53,9 @@ A Gherkin step passes through three thin layers:
 | **2. Step definition** | `acceptance/business-actions/*.md`, `verifications/*.md` | Maps a Gherkin phrase onto a typed driver call and assertions, checked once at compile time |
 | **3. Driver** | `acceptance/drivers/**/*.ts` | TypeScript verb functions that dispatch actions to a browser, CLI, REST API, or custom executor |
 
-Step matching is deterministic pattern matching during `attest compile` — no model guesses what a sentence means. Ambiguous steps fail compile, and `--strict` fails on any unmatched step (without `--strict`, scenarios with unmatched steps are warned and skipped). In day-to-day use, your coding agent writes layers 2 and 3 using the shipped Attest skill while you review the Gherkin and the HTML report.
+Step matching is deterministic pattern matching during `attest compile` — no model guesses what a sentence means. Ambiguous steps fail compile, and `--strict` fails on any unmatched step (without `--strict`, scenarios with unmatched steps are warned and skipped).
+
+In day-to-day use, your coding agent writes layers 2 and 3 using the shipped Attest skill while you review the Gherkin and the HTML report.
 
 <details>
 <summary>See the step definition and TypeScript driver for the sample above</summary>
@@ -131,7 +135,9 @@ yarn add @sageox/attest       # yarn
 Run the installed CLI with `npx --no-install attest`, `pnpm exec attest`, or `yarn attest`.
 
 > [!NOTE]
-> **Keep `--no-install` with `npx`, and include the `@sageox/` scope.** An unrelated package named `attest` exists on npm — bare `npx attest` runs that package if `@sageox/attest` isn't installed yet, and `npx sageox/attest` without `@` treats it as a GitHub repo shorthand. Under Yarn Plug'n'Play, use `yarn attest …` (there is no `node_modules/.bin`).
+> **Keep `--no-install` with `npx`, and include the `@sageox/` scope.** An unrelated package named `attest` exists on npm — bare `npx attest` runs that package when `@sageox/attest` isn't installed, and `npx sageox/attest` (no `@`) is a GitHub repo shorthand.
+
+Under Yarn Plug'n'Play, use `yarn attest …` (there is no `node_modules/.bin`).
 
 To try the CLI without installing, run `npx --yes @sageox/attest --help` (pin `@sageox/attest@<version>` in CI scripts). Installing downloads no host browser — see [Platforms, status and known limits](docs/guides/platforms.md) for everything an install brings.
 
@@ -144,7 +150,11 @@ npx --no-install attest compile --strict --app tests/bdd &&
   npx --no-install attest exec --app tests/bdd
 ```
 
-By default, `compile` warns and skips a scenario with an unmatched step. `--strict` exits `2` if a step matches neither a business action nor a verification; tag exclusions stay allowed. `attest exec` gives the verdict: it exits `4` when a selected scenario fails, and `2` for an infrastructure fault such as a sandbox that fails to start. `attest report` is for viewing a run, not gating CI: it exits `0` even on a failed run. See the full [exit code table](docs/guides/cli.md#exit-codes).
+- By default, `compile` warns and skips a scenario with an unmatched step. `--strict` exits `2` if a step matches neither a business action nor a verification; tag exclusions stay allowed.
+- `attest exec` gives the verdict: it exits `4` when a selected scenario fails, and `2` for an infrastructure fault such as a sandbox that fails to start.
+- `attest report` is for viewing a run, not gating CI: it exits `0` even on a failed run.
+
+See the full [exit code table](docs/guides/cli.md#exit-codes).
 
 ## Commands
 
@@ -182,22 +192,28 @@ The plugin and the copied skill come from the same `skills/attest/` directory sh
 
 ## Reports for other tools
 
-`attest exec` writes a run report and its evidence to a local directory. To hand a finished run to another tool (a dashboard, archive, or CI viewer), export a self-contained directory with `exportFrozenRun`. Attest ships the export format and SDK call, not a hosted upload service. See **[Exporting a run](docs/guides/publishing.md)**.
+`attest exec` writes a run report and its evidence to a local directory. To hand a finished run to another tool (a dashboard, archive, or CI viewer), export a self-contained directory with `exportFrozenRun`.
+
+Attest ships the export format and SDK call, not a hosted upload service. See **[Exporting a run](docs/guides/publishing.md)**.
 
 ## Documentation
 
-**Start here**
+### Start here
+
 - [Getting started](docs/guides/getting-started.md) — write five Gherkin scenarios for a browser app, let your coding agent wire them in Chromium, inspect the screenshots, and catch a real bug
 - [Glossary](docs/guides/glossary.md) — one-line definitions for every Attest term
 - [Platforms, status and known limits](docs/guides/platforms.md) — supported hosts, known limits, and bringing your own backend
 
-**Using Attest**
+### Using Attest
+
 - [CLI reference](docs/guides/cli.md) — every command, option, output path, and exit code
-- [Executor catalog](docs/guides/runner-catalog.md) — built-in `web`, `cli`, `rest-api`, `screen`, and `judge` executors
+- [Executor catalog](docs/guides/runner-catalog.md) — built-in `web`, `cli`, `tui`, `rest-api`, `screen`, and `judge` executors
 - [Web actions reference](docs/guides/web-actions.md) — clicking, filling, waiting, inspecting, highlighting, and opt-in AI steps
 - [Writing a custom executor](docs/guides/writing-runners.md) — author your own executor with `defineExecutor`
+- [Terminal programs](docs/guides/terminal-programs.md) — the built-in `tui` executor: drive interactive terminal programs in a real PTY
 
-**Safety & architecture**
+### Safety & architecture
+
 - [What `web.*` actions guarantee](docs/guides/web-guarantees.md) — what a completed browser action proves, and where it stops
 - [What Attest masks in evidence](docs/guides/redaction.md) — what is redacted, and what to check before sharing a run
 - [Threat model](docs/security/threat-model.md) — trust boundaries, security guarantees, and known limits

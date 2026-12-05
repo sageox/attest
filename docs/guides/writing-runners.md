@@ -1,8 +1,8 @@
 # Writing custom executors
 
-An [executor](glossary.md#executor) is the plug-in a [driver](glossary.md#driver) [verb](glossary.md#verb) dispatches to when it needs to touch something outside itself. Attest ships five (web, CLI, REST, rendered screens and semantic judgment), and you can write your own with `defineExecutor`.
+An [executor](glossary.md#executor) is the plug-in a [driver](glossary.md#driver) [verb](glossary.md#verb) dispatches to when it needs to touch something outside itself. Attest ships six (web, CLI, terminal, REST, rendered screens and semantic judgment), and you can write your own with `defineExecutor`.
 
-The built-in executors cover most systems under test. For anything else, such as a lab instrument on a serial port, an internal RPC client or a legacy terminal screen, define an executor with `defineExecutor`, register it like a built-in, and dispatch to it from a driver verb. The [executor catalog](runner-catalog.md) lists the first-party executors and where to list yours.
+The built-in executors cover most systems under test. For anything else, such as a lab instrument on a serial port, an internal RPC client or a phone simulator, define an executor with `defineExecutor`, register it like a built-in, and dispatch to it from a driver verb. The [executor catalog](runner-catalog.md) lists the built-in executors and where to list yours.
 
 This guide walks `defineExecutor` field by field, explains the one non-obvious design decision in the contract (why an executor's runtime is a *location*, not a function), and ends with a full worked example: a custom executor for a serial-connected lab instrument, built from nothing but the public API.
 
@@ -19,6 +19,7 @@ Before writing your own, read one of the built-ins end to end — they're the co
 | `rest-api` | [`src/executors/rest.ts`](../../src/executors/rest.ts) | nothing shared — it owns a plain `fetch` client |
 | `judge` | [`src/executors/judge.ts`](../../src/executors/judge.ts) | nothing shared — text inference through an AI SDK model adapter |
 | `screen` | [`src/executors/screen.ts`](../../src/executors/screen.ts) | the shared browser, to render email and terminal captures ([guide](rendered-screens.md)) |
+| `tui` | [`src/executors/tui/`](../../src/executors/tui/index.ts) | nothing for its programs — it owns every PTY it starts; the shared browser only to draw a screen ([guide](terminal-programs.md)) |
 
 For scored text comparisons, use the built-in [semantic judgment executor](semantic-judgment.md).
 It provides typed scores and threshold booleans through dispatch, with declared
@@ -49,12 +50,13 @@ export const myExecutor = defineExecutor({
 | `evidence` | An `EvidencePolicy` — `{ before?, after?, onFailure? }`, each an array of kebab-case evidence kind slugs (`"screenshot"`, `"terminal-screen"`, whatever vocabulary makes sense for your executor). `web` declares `{ after: ["screenshot"], onFailure: ["screenshot", "dom", "console"] }`; an executor with nothing to capture declares `{}`, same as `cli` and `rest-api`. |
 | `actions` | A record of **typed action constructors** — plain functions that build an `InteractionAction`, performing no I/O. `web`'s `goto(path)`, `act(instruction)`, and `extract(query)` are the model: ergonomic inputs in, a serializable `{ executor, kind, payload }` out. |
 | `runtime` | `{ module, exportName }` — see the next section. This is the one field worth slowing down for. |
+| `browser` | Optional. `"render"` when the factory draws screens with `createScreenCapturer`: every session then starts a render-only browser. Omit it otherwise. See [Ship an executor as a package](#ship-an-executor-as-a-package). |
 
 ### Why `runtime` is a location, not a function
 
 `defineExecutor` takes your factory's *address*, not the function itself — a real constraint, not a preference. A registered executor type is projected into the `ProjectBundleManifest`, a plain-JSON document the session daemon boots from, and a function can't be JSON. Just as important, that daemon never imports your `attest.server.ts` — a live function reference would drag a closure over your entire host config across a boundary meant to stay thin. A `{ module, exportName }` pair lets the daemon `import()` exactly your factory and nothing else.
 
-Built-ins point `module` at the package — `{ module: "@sageox/attest", exportName: "createWebExecutor" }`. Your own executor points at your file, resolved relative to `attest.server.ts`:
+Built-ins point `module` at the package — `{ module: "@sageox/attest", exportName: "createWebExecutor" }`. A published executor points it at its own package name ([Ship an executor as a package](#ship-an-executor-as-a-package)). Your own executor points at your file, resolved relative to `attest.server.ts`:
 
 ```ts
 runtime: { module: "./executors/my-executor-factory.js", exportName: "createMyExecutor" }
@@ -396,6 +398,188 @@ Before an error message ships, ask of it:
 - If the executor cannot tell which fired, is the harness-side cause first?
 - If it can tell, does it say so instead of hedging?
 - Did an underlying error get swallowed into a generic phrase ("no result", "failed") on the way here? Carry it verbatim.
+
+## Drawing a screen and reading program status
+
+An executor that drives a terminal should leave a picture and report what the
+program said about itself. Both come from the same code the built-ins use, so
+masking and placement match `cli`, `tui` and `screen` exactly.
+
+| Export | Use it to |
+|---|---|
+| `createScreenCapturer(resources, prefix)` | Draw a `ScreenPayload` (a terminal's text, with an optional status chip) with the session's browser and get back evidence and a page to place it. Captures land as `screen/<prefix>-001-tui.png`; `prefix` is a short slug such as `tui`. Pass `{ secrets }` as the third argument of a capture to mask values only that call knows, such as a per-call credential or the child's `OSC7577_TOKEN`. A capture can complete with `captured: false` and no evidence, in a dry run or a session with no evidence writer, so check `captured` before you use the result as evidence. Throws `MissingSessionResourceError` without a browser. |
+| `ProgramStatusReader` | Feed it the raw bytes the program prints; it parses [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status) status and [OSC 7577](https://www.superlogical.com/rex/docs/build/program-resume) resume reports. |
+| `programObservation`, `maskProgramObservation` | Return the reader's state as `raw.program`, and store a masked copy in evidence. |
+| `matchesStatusWait`, `findProgramStatus` | Implement a `status: { state, kind?, id?, after? }` wait with the same meaning as `cli.waitFor`. |
+| `newProgramResumeToken`, `PROGRAM_RESUME_TOKEN_ENV` | Give each child its own `OSC7577_TOKEN`, replacing one inherited from the host terminal. |
+
+Return the program observation from your actions. A status may decide when a
+wait ends, never whether a step passed: it is the program's own claim. A resume
+command is recorded, never run.
+
+A session has a browser to draw with only when something asks for one. Declare
+`browser: "render"` on your `defineExecutor` so every session starts a
+render-only one.
+
+## Ship an executor as a package
+
+Publish an executor to npm, and any project uses it with one install and one
+`registerExecutor` line. Attest stages the package into every session and
+imports it by name. No custom VM image is needed.
+
+| You publish | The adopter does |
+|---|---|
+| A package whose `defineExecutor` names the package itself as `runtime.module` | `npm install --save-dev <your-package>` |
+| The session factory as a named export of the package's main entry | `app.registerExecutor(yourExecutor)` in `attest.server.ts` |
+
+Start from the [authoring checklist](../../skills/attest/references/executors.md);
+the sections below explain each rule.
+
+### `package.json`
+
+```json
+{
+  "name": "@acme/attest-executor-serial",
+  "version": "1.0.0",
+  "type": "module",
+  "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
+  "files": ["dist"],
+  "dependencies": { "zod": "^4.0.0" },
+  "optionalDependencies": { "serialport": "^13.0.0" },
+  "peerDependencies": { "@sageox/attest": ">=0.0.24" }
+}
+```
+
+| Field | Rule |
+|---|---|
+| `peerDependencies` | `@sageox/attest`, never a dependency. In a session it resolves to the session runtime itself. |
+| `dependencies` | Staged with the package. Keep them pure JavaScript: they run in a Linux guest. |
+| `optionalDependencies` | Never staged, even when `dependencies` also names the package. Put native addons here and fall back without them. |
+| `files` | What sessions receive, as npm would publish it. Credential and VCS files never ship. |
+| `exports` | The factory is a named export of the root entry. Subpaths are not importable. |
+
+<details><summary>Why dependencies must be pure JavaScript</summary>
+
+- The Shuru backend runs sessions in a Linux microVM. A native addon your
+  adopter built on a Mac cannot load there.
+- So a native addon belongs in `optionalDependencies`, and the package must
+  work without it. The built-in `tui` executor works this way: it loads
+  `node-pty` when it can and falls back to the system `script(1)`.
+- Attest copies the package and its `dependencies` closure from the adopter's
+  install into the session, without type declarations, source maps or
+  Markdown. The adopter's lockfile decides every version.
+
+</details>
+
+<details><summary>Which of your package's files reach a session</summary>
+
+- **With `files`:** what npm would publish. That is the listed entries, plus
+  `package.json`, `README*`, `LICENSE*` and the `main` and `exports` targets.
+  A `!` entry removes what earlier entries added, an `exports` target
+  included; the last matching entry wins.
+- **Without `files`:** everything outside the package's own `node_modules`.
+- **Never:** `.git`, `.hg`, `.svn`, `.env`, `.env.*`, `.npmrc`, `.yarnrc`,
+  `.yarnrc.yml`, `.netrc`, `.pypirc`, `.aws` or `.ssh`, at any depth.
+- **A symlink out of the package, or a dangling one,** is left out, and
+  `attest exec` warns (`attest.executor-package.link-outside-package`). Make a
+  file the session needs a real file of the package. A link `files` does not
+  select is never followed.
+- This matters most for a linked or workspace checkout, which is a working
+  tree rather than a published tarball.
+
+</details>
+
+### The registration
+
+```ts
+import { defineExecutor } from "@sageox/attest";
+
+export const serialExecutor = defineExecutor({
+  id: "serial",
+  defaults: { port: "/dev/ttyUSB0" },
+  runtime: { module: "@acme/attest-executor-serial", exportName: "createSerialExecutor" },
+  // Only if the factory draws screens with createScreenCapturer.
+  browser: "render",
+  actions: {},
+});
+```
+
+`runtime.module` is the package's own name. When `attest exec` bundles a
+project, it resolves that name from the project's `node_modules` and records
+the installed version. The session imports exactly that version, or refuses to
+boot.
+
+<details><summary>What the version check refuses, and why</summary>
+
+- **Not installed:** bundling fails and names the install command.
+- **Another version staged:** the session refuses to boot, naming the package
+  and both versions. A stale shared runtime can never serve the wrong code.
+- **No package provenance:** a bare specifier in a manifest is never imported.
+  Only a registration that names a package records the provenance the daemon
+  checks.
+- **Backend cannot stage packages:** `attest exec` refuses before any session,
+  naming the packages and `capabilities.supportsExecutorPackages`. The Shuru
+  backend stages them.
+
+</details>
+
+### The session factory
+
+The factory may import `@sageox/attest` at runtime, unlike a project factory:
+inside a session the name resolves to the runtime itself, so
+`MissingSessionResourceError`, `createScreenCapturer` and the program status
+reader are the daemon's own.
+
+```ts
+import { MissingSessionResourceError, createScreenCapturer } from "@sageox/attest";
+import type { InteractionExecutor, SessionResources } from "@sageox/attest";
+
+export function createSerialExecutor(
+  config: { port: string },
+  resources: SessionResources,
+): InteractionExecutor<SerialAction> {
+  let draw: ReturnType<typeof createScreenCapturer> | null = null;
+  try {
+    draw = createScreenCapturer(resources, "serial");
+  } catch (error) {
+    if (!(error instanceof MissingSessionResourceError)) throw error;
+  }
+  const port = openPort(config.port);
+  return {
+    id: "serial",
+    async execute(action, ctx) {
+      /* talk to the port; thread ctx.signal into every await */
+    },
+    // Release what the factory opened, even after a failed action.
+    dispose: () => port.close(),
+  };
+}
+```
+
+| Rule | Why |
+|---|---|
+| Declare `browser: "render"` only if you draw | Every session of the adopter's project then launches Chromium, a few seconds each. |
+| Implement `dispose()` | The daemon calls it in reverse registration order, on success and failure. |
+| Mask what you write yourself | Evidence written through `createScreenCapturer` is masked; raw text you return is not. |
+
+<details><summary>What a render-only browser is</summary>
+
+- Chromium launched only to draw. It never navigates, calls no model, and
+  opens no network channel the session did not already have.
+- A `web` action against it fails with `attest.web.render-only-browser`. Web
+  steps in the run get the session a real browser instead.
+- `screenExecutor` declares it. `cli` does not, so a project using `cli`'s
+  `screen: true` registers `screenExecutor` to get the pictures.
+- On a backend that cannot launch a browser, or under `--dry-run`, captures
+  complete with `captured: false`.
+
+</details>
+
+### List it in the catalog
+
+Open a pull request adding a row to the
+[community executors](runner-catalog.md#community-executor-packages) table:
+the package name, what it drives, and the platforms its dependencies load on.
 
 ## Where to take it from here
 

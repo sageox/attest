@@ -76,6 +76,36 @@ export {
 } from "./cli.js";
 
 export {
+  createTuiExecutor,
+  type TuiAction,
+  type TuiConfig,
+  type TuiExit,
+  type TuiKey,
+  type TuiMatch,
+  type TuiObservation,
+  type TuiPressAction,
+  type TuiPressPayload,
+  type TuiResizeAction,
+  type TuiResizePayload,
+  type TuiScreenAction,
+  type TuiScreenPayload,
+  type TuiScreenRaw,
+  type TuiStartAction,
+  type TuiStartPayload,
+  type TuiStatusWait,
+  type TuiStopAction,
+  type TuiStopPayload,
+  type TuiTypeAction,
+  type TuiTypePayload,
+  type TuiWait,
+  type TuiWaitForAction,
+  type TuiWaitForPayload,
+  type TuiWaitRaw,
+  tuiConfigSchema,
+  tuiExecutor,
+} from "./tui/index.js";
+
+export {
   createRestApiExecutor,
   type RestApiConfig,
   type RestBodyBytes,
@@ -93,15 +123,35 @@ export {
 export { DEFAULT_BUSY_SELECTORS, DEFAULT_HIDE_SELECTORS } from "./web-capture.js";
 
 export {
+  createScreenCapturer,
   createScreenExecutor,
   type EmailScreen,
   type RenderedScreen,
   screenExecutor,
   type ScreenAction,
   type ScreenCaptureAction,
+  type ScreenCaptureOutcome,
   type ScreenCaptureRaw,
+  type ScreenPayload,
   type TerminalScreen,
+  type TerminalStatus,
 } from "./screen.js";
+
+// For executors in other packages that read a program's OSC 7501 / 7577
+// reports: the same reader, observation shape and status waits the cli and
+// tui executors use, so every executor reports status identically.
+export {
+  ProgramStatusReader,
+  type ProgramStatusReaderOptions,
+  newProgramResumeToken,
+} from "../runtime/program-status.js";
+export {
+  PROGRAM_RESUME_TOKEN_ENV,
+  findProgramStatus,
+  maskProgramObservation,
+  matchesStatusWait,
+  programObservation,
+} from "../runtime/program-observation.js";
 
 export * from "./cli-actions.js";
 export {

@@ -25,7 +25,7 @@ the last column says so.
 
 | Term | Meaning | Also seen as |
 |---|---|---|
-| <a id="executor"></a>**Executor** | The plug-in a verb dispatches to when it needs to touch something outside itself. Built in: `web`, `cli`, `rest-api`, `screen`, `judge`. You write your own with `defineExecutor`. | "Runner" in older text and in the file names `writing-runners.md` and `runner-catalog.md` |
+| <a id="executor"></a>**Executor** | The plug-in a verb dispatches to when it needs to touch something outside itself. Built in: `web`, `cli`, `tui`, `rest-api`, `screen`, `judge`. You write your own with `defineExecutor`. | "Runner" in older text and in the file names `writing-runners.md` and `runner-catalog.md` |
 | <a id="action"></a>**Action** | The plain JSON object a verb hands to `ctx.dispatch`: `{ executor, kind, payload }`. | "wire action" |
 | <a id="action-constructor"></a>**Action constructor** | A function on an executor (`webExecutor.actions.click(...)`) that builds an action and fills its defaults. It is host-side only: a driver cannot import it and writes the action as a typed literal instead. | |
 | <a id="dispatch"></a>**Dispatch** | `ctx.dispatch(action)`: send an action to the executor named in it and wait for the outcome. | |

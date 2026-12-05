@@ -2,3 +2,7 @@
 # hash is committed into every golden report (engine.corpusHash): a CRLF
 # checkout would hash different bytes and make the fixtures unregenerable.
 tests/fixtures/golden-runs/app/** text eol=lf
+
+# SageOx team context
+.sageox/** linguist-language=SageOx
+*.ox linguist-language=SageOx

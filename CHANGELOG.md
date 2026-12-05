@@ -7,9 +7,70 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Attest reads the program status ([OSC 7501](https://www.superlogical.com/rex/docs/build/program-status))
+  and program resume ([OSC 7577](https://www.superlogical.com/rex/docs/build/program-resume))
+  sequences a program prints, from every `cli` `run` and live process. They
+  arrive as `raw.program`: the current status, every status record, the
+  latest verified resume declaration, and counts of rejected reports.
+  `cli.waitFor` takes `status: { state, kind?, id?, after? }` to wait on a
+  program's own report instead of its output text. Each process gets its
+  own `OSC7577_TOKEN`, so a program under test cannot register a resume
+  command with the terminal Attest runs in, and Attest never runs one.
+  See [What the program says about itself](docs/guides/live-cli-processes.md#what-the-program-says-about-itself).
+- Executors can ship as npm packages. `npm install` one, register it in
+  `attest.server.ts`, and `attest exec` stages it, with its `dependencies`,
+  into every session, then imports it at the version the project installed.
+  A package that is not installed, or a session holding another version, is
+  refused with the package named. `optionalDependencies` are never staged, so
+  host-built native addons stay out of the Linux guest. Backends declare
+  `capabilities.supportsExecutorPackages`; Shuru does. See
+  [Ship an executor as a package](docs/guides/writing-runners.md#ship-an-executor-as-a-package)
+  and the new `executors` skill reference.
+- `defineExecutor({ browser: "render" })` marks an executor that draws
+  screens. Registering one starts a render-only browser in each session:
+  Chromium that draws captures and never navigates, calls a model, or widens
+  the network. `screenExecutor` declares it.
+- The web executor can present a persona's browser as a named device.
+  `browser.device` sets one for every persona and `browser.devices` sets one per
+  persona key; both take `"desktop"` (1440x900, fine pointer with hover, a Windows
+  Chrome user agent) or `"phone"` (390x844, mobile layout, touch, no hover, an
+  iPhone Safari user agent). Media queries such as `(hover: hover) and
+  (pointer: fine)`, the request's `User-Agent` and `navigator.userAgent` see the
+  device from the first request. The headless guest used to report no pointer or
+  hover at all, so suites faked a device shape by hand. With neither key set the
+  browser launches exactly as before. See
+  [Choose the device a persona's browser presents as](docs/guides/web-actions.md#choose-the-device-a-personas-browser-presents-as).
+- A built-in `tui` executor drives interactive terminal programs in a real
+  PTY. See [Terminal programs](docs/guides/terminal-programs.md).
+  - Actions: `start`, `type`, `press`, `waitFor` (screen text, an OSC 7501
+    status, or a still screen), `screen`, `resize` and `stop`.
+  - It answers the OSC 7501 feature query, so Claude Code reports its state.
+  - Each program's `OSC7577_TOKEN` is a session secret from start, masked in
+    envelopes, diagnostics and evidence, as for `cli`.
+  - `node-pty` is an optional peer dependency that adds `resize`. Without it,
+    and always inside the session VM, terminals run on the system `script(1)`.
+
+### Changed
+
+- A project that registers `screenExecutor` now gets its email and terminal
+  captures drawn without registering `webExecutor` or a web step: a
+  render-only browser starts for it. `cli`'s `screen: true` draws through the
+  same browser, so register `screenExecutor` for those pictures. A project
+  that registers `screenExecutor` pays a Chromium launch per session.
+- The Shuru host/guest protocol moves to revision 8. A checkpoint carrying an
+  older session daemon is refused at the handshake.
+
 ### Fixed
 
-- **Masking no longer hides clean values in a session that learned thousands of similar ones**: a sensitive response listing thousands of links on one origin made later clean URLs on that origin read `<redacted-secret>`. A cut secret is now looked up among those that share its opening instead of compared with each one ([#7](https://github.com/sageox/attest/issues/7)).
+- **Masking no longer hides clean values in a session that learned thousands
+  of similar ones**: a sensitive response listing thousands of links on one
+  origin made later clean URLs on that origin read `<redacted-secret>`. A cut
+  secret is now looked up among those that share its opening instead of
+  compared with each one ([#7](https://github.com/sageox/attest/issues/7)).
+
+## [0.0.23] - 2026-11-30
 
 ## [0.1.0] - 2026-12-04
 

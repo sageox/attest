@@ -1,7 +1,7 @@
-import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import type { ChildProcess } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { SESSION_PROTOCOL_VERSION } from "../../../src/backends/shuru/protocol.js";
@@ -12,7 +12,10 @@ import {
 import { type SessionFile, generateBundle } from "../../../src/index.js";
 import { resolveBundleSessionFiles } from "../../../src/runtime/index.js";
 import type { SessionSpec } from "../../../src/runtime/orchestrator/provider.js";
-import { SESSION_DESCRIPTOR, hostPathOf } from "./staged-mounts.js";
+import {
+  DAEMON_ENTRY_REL,
+  hostProcessLauncher as sharedHostProcessLauncher,
+} from "./host-process-launcher.js";
 import { repoRoot } from "./tier1.js";
 
 /**
@@ -24,7 +27,6 @@ import { repoRoot } from "./tier1.js";
  * Skips, never fails, when `dist/` is absent.
  */
 
-const DAEMON_ENTRY_REL = join("backends", "shuru", "guest", "daemon-entry.js");
 const reason = existsSync(join(repoRoot, "dist", DAEMON_ENTRY_REL))
   ? null
   : "dist/ is not built (run `pnpm build`)";
@@ -69,57 +71,30 @@ function bundleFiles(): SessionFile[] {
 }
 
 function hostProcessLauncher(patchRuntimeToProtocol?: number): ShuruLauncher {
-  return {
-    requireBinary: () => process.execPath,
-    // A supported version string: the adapter refuses shuru < 0.7.0 before launch.
-    version: async () => "shuru 0.11.0 (host-process guest harness, no real shuru)",
-    launch: (_binary, args, options) => {
-      const cwd = options.cwd;
-      const forward = args[args.indexOf("-p") + 1];
-      const hostPort = Number(String(forward).split(":")[0]);
-
-      if (patchRuntimeToProtocol !== undefined) {
-        const protocolJs = hostPathOf(args, cwd, "/attest/runtime/backends/shuru/protocol.js");
-        const source = readFileSync(protocolJs, "utf8");
-        const current = `export const SESSION_PROTOCOL_VERSION = ${SESSION_PROTOCOL_VERSION};`;
-        if (!source.includes(current)) {
-          throw new Error(
-            `staged protocol.js does not declare "${current}" — the compiled shape moved; update this harness`,
-          );
-        }
-        writeFileSync(
-          protocolJs,
-          source.replace(
-            current,
-            `export const SESSION_PROTOCOL_VERSION = ${patchRuntimeToProtocol};`,
-          ),
-        );
-      }
-
-      const staged = JSON.parse(
-        readFileSync(hostPathOf(args, cwd, SESSION_DESCRIPTOR), "utf8"),
-      ) as Record<string, unknown>;
-      const sessionDir = hostPathOf(args, cwd, "/attest/session");
-      const artifactsDir = join(dirname(sessionDir), "artifacts");
-      mkdirSync(artifactsDir, { recursive: true });
-      const hostDescriptor = {
-        ...staged,
-        port: hostPort,
-        bundleDir: hostPathOf(args, cwd, String(staged.bundleDir)),
-        artifactsDir,
-      };
-      const descriptorPath = join(sessionDir, "host-session.json");
-      writeFileSync(descriptorPath, JSON.stringify(hostDescriptor, null, 2));
-
-      const child = spawn(
-        process.execPath,
-        [hostPathOf(args, cwd, `/attest/runtime/${DAEMON_ENTRY_REL}`), descriptorPath],
-        { cwd, stdio: ["ignore", "pipe", "pipe"] },
-      );
-      children.push(child);
-      return child;
-    },
-  };
+  return sharedHostProcessLauncher({
+    children,
+    ...(patchRuntimeToProtocol === undefined
+      ? {}
+      : {
+          beforeLaunch: (guestPath) => {
+            const protocolJs = guestPath("/attest/runtime/backends/shuru/protocol.js");
+            const source = readFileSync(protocolJs, "utf8");
+            const current = `export const SESSION_PROTOCOL_VERSION = ${SESSION_PROTOCOL_VERSION};`;
+            if (!source.includes(current)) {
+              throw new Error(
+                `staged protocol.js does not declare "${current}" — the compiled shape moved; update this harness`,
+              );
+            }
+            writeFileSync(
+              protocolJs,
+              source.replace(
+                current,
+                `export const SESSION_PROTOCOL_VERSION = ${patchRuntimeToProtocol};`,
+              ),
+            );
+          },
+        }),
+  });
 }
 
 function spec(sessionId: string): SessionSpec {

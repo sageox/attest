@@ -40,6 +40,7 @@ import { writeRunReportFile } from "../../events/report-file.js";
 import { assertRunIdSegment } from "../../events/run-dir.js";
 // The leaf version module, not the root barrel, which re-exports this file.
 import { ATTEST_VERSION, ENGINE_NAME } from "../../version.js";
+import type { ExecutorPackage } from "../executor-packages.js";
 import {
   allowAllHostsEnforcementGapMessage,
   contradictoryNetworkPostureMessage,
@@ -104,12 +105,15 @@ export interface RunnerOptions {
    */
   allowAllHosts?: true;
   /**
-   * Asks every session for a real browser; absence means simulated. The mode
-   * sessions actually ran under is recorded in {@link RunReport.browser}.
+   * Asks every session for a browser; absence means simulated. `"render"`
+   * only draws screens. The mode sessions actually ran under is recorded in
+   * {@link RunReport.browser} for runs with web steps.
    */
-  browser?: { mode: "real" };
+  browser?: { mode: "real" | "render" };
   /** The core-resolved file list forwarded to every session (ADR-004 decision 3). */
   files?: readonly SessionFile[];
+  /** Declared executor packages forwarded to every session (`SessionSpec.executorPackages`). */
+  executorPackages?: readonly ExecutorPackage[];
   /** Seed substitution vars for the scenario-scoped bag. */
   vars?: Record<string, string>;
   /**
@@ -433,6 +437,7 @@ export async function runPlans(
           allowAllHosts: opts.allowAllHosts,
           browser: opts.browser,
           files: opts.files,
+          executorPackages: opts.executorPackages,
           seedVars: opts.vars,
           instanceId,
           groupPlans,
@@ -479,7 +484,8 @@ export async function runPlans(
         ? sessionBrowserModes.every((mode) => mode === "real")
           ? "real"
           : "simulated"
-        : opts.browser !== undefined
+        : // A render-only browser drives no page, so it never makes web steps real.
+          opts.browser?.mode === "real"
           ? "real"
           : "simulated";
 
@@ -540,8 +546,9 @@ interface ScenarioContext {
   secretNames?: readonly string[];
   allowHosts?: readonly string[];
   allowAllHosts?: true;
-  browser?: { mode: "real" };
+  browser?: { mode: "real" | "render" };
   files?: readonly SessionFile[];
+  executorPackages?: readonly ExecutorPackage[];
   seedVars?: Record<string, string>;
   instanceId: string;
   groupPlans: ExpandedRunPlan[];
@@ -598,6 +605,7 @@ async function runScenarioInstance(ctx: ScenarioContext): Promise<void> {
           ...(ctx.allowAllHosts === true ? { allowAllHosts: true as const } : {}),
           ...(ctx.browser !== undefined ? { browser: ctx.browser } : {}),
           ...(ctx.files !== undefined ? { files: ctx.files } : {}),
+          ...(ctx.executorPackages !== undefined ? { executorPackages: ctx.executorPackages } : {}),
         });
         if (outcome.ok) ctx.liveSessionIds.add(outcome.sessionId);
         return outcome;

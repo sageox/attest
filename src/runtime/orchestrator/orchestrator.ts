@@ -22,6 +22,7 @@ import type {
   ScreencastFrame,
   VerbInventoryEntry,
 } from "../daemon.js";
+import type { ExecutorPackage } from "../executor-packages.js";
 import { contradictoryNetworkPostureMessage } from "../network-posture.js";
 import { createSecretRedactor } from "../redaction.js";
 import type { SessionFile } from "../session-files.js";
@@ -32,6 +33,7 @@ import {
   type SessionSpec,
   allowAllHostsEnforcementGapMessage,
   backendCapabilitiesOf,
+  executorPackagesGapMessage,
   networkEnforcementGapMessage,
   realBrowserGapMessage,
 } from "./provider.js";
@@ -183,11 +185,14 @@ export interface RequestSessionOptions {
   /** Grant unrestricted egress ({@link SessionSpec.allowAllHosts}). Refused
    *  against a backend that does not declare `enforcesNetworkAllowlist`. */
   allowAllHosts?: true;
-  /** Ask for a real browser ({@link SessionSpec.browser}). Refused against a
+  /** Ask for a browser ({@link SessionSpec.browser}). Refused against a
    *  backend that does not declare `supportsRealBrowser`. */
-  browser?: { mode: "real" };
+  browser?: { mode: "real" | "render" };
   /** The core-resolved file list the session needs (ADR-004 decision 3). Omitted means empty. */
   files?: readonly SessionFile[];
+  /** Declared executor packages ({@link SessionSpec.executorPackages}). Refused
+   *  against a backend that does not declare `supportsExecutorPackages`. */
+  executorPackages?: readonly ExecutorPackage[];
   /** Cancels the admission wait. */
   signal?: AbortSignal;
 }
@@ -508,6 +513,22 @@ export class Orchestrator {
         sessionId,
         code: "BACKEND_CANNOT_LAUNCH_REAL_BROWSER",
         reason: realBrowserGapMessage(this.provider.name),
+      };
+    }
+
+    if (
+      opts.executorPackages !== undefined &&
+      opts.executorPackages.length > 0 &&
+      !backendCapabilitiesOf(this.provider).supportsExecutorPackages
+    ) {
+      return {
+        ok: false,
+        sessionId,
+        code: "BACKEND_CANNOT_STAGE_EXECUTOR_PACKAGES",
+        reason: executorPackagesGapMessage(
+          opts.executorPackages.map((pkg) => pkg.name),
+          this.provider.name,
+        ),
       };
     }
 
@@ -1019,6 +1040,8 @@ export class Orchestrator {
     if (opts.secretNames !== undefined) spec.secretNames = opts.secretNames;
     if (opts.allowAllHosts === true) spec.allowAllHosts = true;
     if (opts.browser !== undefined) spec.browser = opts.browser;
+    if (opts.executorPackages !== undefined && opts.executorPackages.length > 0)
+      spec.executorPackages = opts.executorPackages;
     return spec;
   }
 

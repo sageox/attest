@@ -30,11 +30,14 @@ import {
   RUN_ADMISSION_FILENAME,
   scenarioKey,
 } from "../../src/publication/index.js";
+import { ECHO_PACKAGE, installEchoPackage } from "../helpers/executor-package-fixture.js";
 
 const receivedFilesSchema = z
   .object({
     locations: z.array(z.string()),
     manifest: z.object({ kind: z.literal("text"), text: z.string() }).strict(),
+    browser: z.strictObject({ mode: z.enum(["real", "render"]) }).nullable(),
+    executorPackages: z.array(z.strictObject({ name: z.string(), version: z.string() })),
   })
   .strict();
 
@@ -1460,6 +1463,77 @@ aliases:
     // in the session.
     expect(existsSync(join(bundleDir, "modules", "executors", "cli.js"))).toBe(false);
     expect(existsSync(join(bundleDir, "modules", "executors", "echo.js"))).toBe(true);
+  });
+
+  it("execBindsAnExecutorPackageInstalledInTheProject: declared, shipped as content, staged and bound", () => {
+    // Every manifest executor is instantiated at session boot, so exit 0 is only
+    // reachable if the package was collected from THIS project's node_modules,
+    // staged by the backend and bound at its installed version.
+    const dir = stage(boardFixture);
+    installEchoPackage(dir);
+    const recordPath = join(dir, "received-files.json");
+    runCliOk(dir, ["compile"]);
+    const result = runCli(dir, ["exec"], {
+      ATTEST_FIXTURE_EXECUTOR_PACKAGE: "1",
+      ATTEST_FIXTURE_RECORD_FILES: recordPath,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    const received = receivedFilesSchema.parse(JSON.parse(readFileSync(recordPath, "utf8")));
+    expect(received.executorPackages).toEqual([{ name: ECHO_PACKAGE, version: "1.2.3" }]);
+    // Never bundle material: the package travels beside the file list.
+    expect(received.locations.some((location) => location.includes("echo-executor"))).toBe(false);
+    const manifest = parseProjectBundleManifest(JSON.parse(received.manifest.text));
+    expect(manifest.executors.find((e) => e.id === "echo-pkg")?.package).toEqual({
+      name: ECHO_PACKAGE,
+      version: "1.2.3",
+    });
+  });
+
+  it("execRefusesAnExecutorPackageTheProjectHasNotInstalled: exit 2 naming the install command", () => {
+    const dir = stage(boardFixture);
+    runCliOk(dir, ["compile"]);
+    const result = runCli(dir, ["exec"], { ATTEST_FIXTURE_EXECUTOR_PACKAGE: "1" });
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("could not build the session bundle");
+    expect(result.stderr).toContain(`npm install --save-dev ${ECHO_PACKAGE}`);
+  });
+
+  it("execRefusesAnExecutorPackageOnABackendThatCannotStageIt: one message before any session", () => {
+    const dir = stage(boardFixture);
+    installEchoPackage(dir);
+    runCliOk(dir, ["compile"]);
+    const result = runCli(dir, ["exec"], {
+      ATTEST_FIXTURE_EXECUTOR_PACKAGE: "1",
+      ATTEST_FIXTURE_NO_PACKAGE_SUPPORT: "1",
+    });
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("supportsExecutorPackages");
+    expect(result.stderr).toContain(ECHO_PACKAGE);
+    expect(result.stdout).not.toContain("run ");
+  });
+
+  it("execAsksForARenderOnlyBrowserWhenADrawingExecutorIsRegistered", () => {
+    const dir = stage(boardFixture);
+    const recordPath = join(dir, "received-files.json");
+    runCliOk(dir, ["compile"]);
+    const drawing = runCli(dir, ["exec"], {
+      ATTEST_FIXTURE_SCREEN: "1",
+      ATTEST_FIXTURE_RECORD_FILES: recordPath,
+      ATTEST_FIXTURE_RECORD_CLAIMS_BROWSER: "1",
+    });
+    expect(drawing.status, drawing.stderr).toBe(0);
+    expect(receivedFilesSchema.parse(JSON.parse(readFileSync(recordPath, "utf8"))).browser).toEqual(
+      { mode: "render" },
+    );
+
+    const plain = runCli(dir, ["exec"], {
+      ATTEST_FIXTURE_RECORD_FILES: recordPath,
+      ATTEST_FIXTURE_RECORD_CLAIMS_BROWSER: "1",
+    });
+    expect(plain.status, plain.stderr).toBe(0);
+    expect(
+      receivedFilesSchema.parse(JSON.parse(readFileSync(recordPath, "utf8"))).browser,
+    ).toBeNull();
   });
 
   it("legacyProviderHandleIsRefusedInsteadOfSilentlyIgnored: a non-adapter `{ passEnv }` object fails the run", () => {
