@@ -975,11 +975,95 @@ describe("masking depends on the text, never on how much the session has learned
       (_, i) => `abcdefgh${syntheticSecret(38, i + 900)}`,
     );
     const out = createSecretValueRedactor(shared)('abcdefgh…"'.repeat(5_000));
-    // Past the budget an opening is masked through the cuts in its reach,
-    // so some markers go with it; none of the openings is published.
-    expect(out).toMatch(/^(?:<redacted-secret>|…")+$/);
-    expect(out.startsWith('<redacted-secret>…"<redacted-secret>…"')).toBe(true);
+    // Each opening is masked up to its own cut, and every marker stays.
+    expect(out).toBe('<redacted-secret>…"'.repeat(5_000));
   }, 5_000);
+
+  // One sensitive response listing this many links on the app's own origin
+  // teaches every one of them. Each is longer than a clean URL on that origin
+  // and shares its first 8 characters, so each is a candidate wherever one ends.
+  const links = Array.from(
+    { length: 50_000 },
+    (_, i) => `http://127.0.0.1:5000/items/${i}?view=full`,
+  );
+  // Each paired with the same redactor for a session that learned nothing.
+  const linkRedactors = [
+    [createSecretRedactor(links), createSecretRedactor([])],
+    [createSecretValueRedactor(links), createSecretValueRedactor([])],
+  ] as const;
+
+  it("leavesACleanValueReadableHoweverManyLearnedValuesShareItsOpening", () => {
+    const page = "http://127.0.0.1:5000/items?page=2";
+    for (const [redact, unlearned] of linkRedactors) {
+      for (const text of [page, `GET ${page}`]) expect(redact(text)).toBe(unlearned(text));
+    }
+    expect(createSecretValueRedactor(links)(page)).toBe(page);
+  }, 5_000);
+
+  it("stillMasksACutValueAmongThousandsThatShareItsOpening", () => {
+    const cut = (links[4_321] as string).slice(0, 32);
+    for (const [redact, unlearned] of linkRedactors) {
+      expect(redact(`body ${cut}…[truncated to 64 bytes]`)).toBe(
+        "body <redacted-secret>…[truncated to 64 bytes]",
+      );
+      // A cut that no learned value continues is left as it was.
+      const unknown = '"http://127.0.0.1:5000/items/x…"';
+      expect(redact(unknown)).toBe(unlearned(unknown));
+    }
+  }, 5_000);
+
+  it("keepsATextThatSortsBetweenTwoSecretsAgreeingWithParts", () => {
+    // The text sorts between the two: it differs from the first at its 9th
+    // character and from the second at its 10th, while the first agrees
+    // with it again after that. Neither secret starts with it.
+    const secrets = ["ababababaaa", "ababababbbbaa"];
+    const pairs = [
+      [createSecretRedactor(secrets), createSecretRedactor([])],
+      [createSecretValueRedactor(secrets), createSecretValueRedactor([])],
+    ] as const;
+    for (const [redact, unlearned] of pairs) {
+      expect(redact("id ababababba")).toBe(unlearned("id ababababba"));
+      expect(redact("id ababababbbb")).toBe("id <redacted-secret>");
+    }
+  });
+
+  it("masksACutSecretWhenItsNeighboursSettleTheSearchWithoutReadingTheText", () => {
+    // Secrets that agree with each other longer than with the text let the
+    // search decide a step from what it knows of them. One secret in each set
+    // starts with the text, and is found only if those steps go the right way.
+    const sets = [
+      [["aaa", "aab", "aba", "b"], "id ababababab"],
+      [["aa", "baa", "bbaa", "bbab", "bbb"], "id ababababba"],
+    ] as const;
+    for (const [suffixes, text] of sets) {
+      const secrets = suffixes.map((suffix) => `abababab${suffix}`);
+      for (const redact of [createSecretRedactor(secrets), createSecretValueRedactor(secrets)])
+        expect(redact(text)).toBe("id <redacted-secret>");
+    }
+  });
+
+  it("leavesALongCleanValueReadableBesideLearnedValuesThatShareMostOfIt", () => {
+    // Half the learned values agree with the clean ones for 2,000 characters,
+    // half part from them right after the origin. A search that read those
+    // 2,000 characters again at every step ran out of budget and masked them.
+    const origin = "http://127.0.0.1:5000";
+    const deep = `${origin}/${"segment/".repeat(250)}item-`;
+    const learnedHere = [
+      ...Array.from({ length: 128 }, (_, i) => `${deep}${1_000 + i}/private`),
+      ...Array.from({ length: 128 }, (_, i) => `${origin}/a${i}`),
+    ];
+    const pairs = [
+      [createSecretRedactor(learnedHere), createSecretRedactor([])],
+      [createSecretValueRedactor(learnedHere), createSecretValueRedactor([])],
+    ] as const;
+    for (const [redact, unlearned] of pairs) {
+      // One sorts among the learned values, one after all of them.
+      for (const text of [`${deep}0999`, `${deep}9999`]) expect(redact(text)).toBe(unlearned(text));
+      expect(redact(`body ${deep}10…[truncated to 64 bytes]`)).toBe(
+        "body <redacted-secret>…[truncated to 64 bytes]",
+      );
+    }
+  });
 
   it("staysFastForShortTextsWhenTensOfThousandsOfSecretsShareAnOpening", () => {
     const shared = Array.from(
