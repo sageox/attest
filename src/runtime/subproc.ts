@@ -102,6 +102,11 @@ export interface CreateSubprocRunnerOptions {
   secrets?: string[];
   /** Values learned after creation, read live at each flush (see resources.ts). */
   learnedSecrets?: () => Iterable<string>;
+  /**
+   * Adds to the store `learnedSecrets` reads: each process's OSC 7577 token
+   * joins it at launch. Throws when the store cannot hold more.
+   */
+  learnSecrets?: (values: readonly string[]) => void;
   /** Where per-invocation log files land: `<artifactsDir>/subproc/<ts>-<tag>.log`. */
   artifactsDir: string;
   /** Default per-call timeout. Falls back to {@link DEFAULT_SUBPROC_TIMEOUT_MS}. */

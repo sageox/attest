@@ -474,12 +474,15 @@ the sections below explain each rule.
 
 - **With `files`:** what npm would publish. That is the listed entries, plus
   `package.json`, `README*`, `LICENSE*` and the `main` and `exports` targets.
+  A `!` entry removes what earlier entries added, an `exports` target
+  included; the last matching entry wins.
 - **Without `files`:** everything outside the package's own `node_modules`.
 - **Never:** `.git`, `.hg`, `.svn`, `.env`, `.env.*`, `.npmrc`, `.yarnrc`,
   `.yarnrc.yml`, `.netrc`, `.pypirc`, `.aws` or `.ssh`, at any depth.
-- **A symlink out of the package** is left out, and `attest exec` warns
-  (`attest.executor-package.link-outside-package`). Make a file the session
-  needs a real file of the package.
+- **A symlink out of the package, or a dangling one,** is left out, and
+  `attest exec` warns (`attest.executor-package.link-outside-package`). Make a
+  file the session needs a real file of the package. A link `files` does not
+  select is never followed.
 - This matters most for a linked or workspace checkout, which is a working
   tree rather than a published tarball.
 

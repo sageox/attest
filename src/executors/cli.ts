@@ -217,9 +217,11 @@ function displayArg(arg: string): string {
 
 /**
  * The run as its terminal showed it: the prompt line, then stdout and stderr.
- * Unmasked: the screen capturer masks it, with the run's own secrets passed to
- * it, in one pass. A stream the runner `cut` at its cap loses its first line,
- * which can open with the tail of a secret whose start was cut away.
+ * A stream the runner `cut` at its cap loses its first line, which can open
+ * with the tail of a secret whose start was cut away. The caller masks each
+ * stream whole BEFORE that: a multi-line secret that opens on the dropped line
+ * would leave its later lines with nothing to match. The capturer masks the
+ * result again, prompt line included, with the run's own secrets.
  */
 export function terminalScreenOf(
   raw: CliRunRaw,
@@ -429,12 +431,19 @@ export const createCliExecutor: InteractionExecutorFactory<CliConfig, CliAction>
         const credentials = Object.entries(p.env ?? {})
           .filter(([name, value]) => value !== "" && isCredentialKey(name))
           .map(([, value]) => value);
-        const screen = terminalScreenOf(raw, result.truncated);
+        const secrets = [...(result.drawSecrets ?? []), ...credentials];
         const draw = capturer();
+        // Each stream masked whole before terminalScreenOf drops a cut line.
+        const shown = draw
+          ? {
+              ...raw,
+              stdout: draw.mask(raw.stdout, { secrets }),
+              stderr: draw.mask(raw.stderr, { secrets }),
+            }
+          : raw;
+        const screen = terminalScreenOf(shown, result.truncated);
         if (screen && draw) {
-          drawn = await draw(screen, ctx.signal, {
-            secrets: [...(result.drawSecrets ?? []), ...credentials],
-          });
+          drawn = await draw(screen, ctx.signal, { secrets });
           if (drawn.diagnostic) diagnostics.push(drawn.diagnostic);
         } else {
           diagnostics.push({
@@ -447,7 +456,9 @@ export const createCliExecutor: InteractionExecutorFactory<CliConfig, CliAction>
         }
       }
       return {
-        status: timedOut ? "timeout" : "completed",
+        // Read again after the capture: an abort that lands while the screen
+        // is drawn means the invocation's budget ran out all the same.
+        status: timedOut || ctx.signal.aborted ? "timeout" : "completed",
         raw: raw as RawOf<A>,
         diagnostics,
         ...(drawn?.evidence ? { evidence: drawn.evidence } : {}),

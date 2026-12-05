@@ -677,16 +677,21 @@ framework peer is never followed.
 
 **Which files.** A linked or workspace package is a working tree, not a
 published tarball, and every session receives what is collected. So each
-package in the closure contributes what npm would publish from it: with a
-`files` list, the listed entries (a file, a directory, or a glob) plus
-`package.json`, `README*`, `LICENSE*`/`LICENCE*` and the `main` and `exports`
-targets; without one, everything outside its own `node_modules`. Never
-collected, at any depth or through a link: `.git`, `.hg`, `.svn`, `.env`,
-`.env.*`, `.npmrc`, `.yarnrc`, `.yarnrc.yml`, `.netrc`, `.pypirc`, `.aws` and
-`.ssh`. Every entry's real path is resolved; a symlink whose target is outside
-its package is left out and counted in an
+package in the closure contributes what npm would publish from it. With a
+`files` list, its entries are read in order (a file, a directory, or a glob);
+a `!` entry removes what earlier ones added, and the last entry matching a path
+decides it. `package.json`, `README*`, `LICENSE*`/`LICENCE*` and the `main`
+target always ship, as npm forces them; the `exports` targets ship unless a `!`
+entry removes them. Without a list, everything outside its own `node_modules`
+is a candidate. Never collected, at any depth or through a link: `.git`, `.hg`,
+`.svn`, `.env`, `.env.*`, `.npmrc`, `.yarnrc`, `.yarnrc.yml`, `.netrc`,
+`.pypirc`, `.aws` and `.ssh`. Selection is decided from an entry's path before
+it is resolved, so a link the package would not publish is never followed.
+A selected entry's real path is resolved; a symlink whose target is outside its
+package, or missing, is left out and counted in an
 `attest.executor-package.link-outside-package` warning, which `attest exec`
-prints.
+prints. A directory reached through two paths is copied under each; only a
+link back into its own ancestry is cut.
 
 **The framework peer.** `@sageox/attest` inside a session is a two-file alias
 that re-exports the runtime's own root entry, so a package and the daemon share

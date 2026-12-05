@@ -20,6 +20,7 @@ import {
   ECHO_EXPORT,
   ECHO_PACKAGE,
   LINKED_OUTSIDE_SECRET,
+  type LinkedFixtureOptions,
   type StorePackage,
   fixtureProject,
   linkedFixtureProject,
@@ -235,12 +236,21 @@ const linkWarningSchema = z.strictObject({
   message: z.string(),
   detail: z.strictObject({
     offender: z.literal(ECHO_PACKAGE),
-    count: z.literal(1),
-    paths: z.tuple([z.literal("dist/host-link")]),
+    count: z.number().int(),
+    paths: z.array(z.string()),
   }),
 });
 
-function collectLinked(options: { files?: boolean } = {}) {
+/** The paths each link warning names, its count checked against them. */
+function linksLeftOut(diagnostics: readonly Diagnostic[]): string[][] {
+  return diagnostics.map((diagnostic) => {
+    const { detail } = linkWarningSchema.parse(diagnostic);
+    expect(detail.count).toBe(detail.paths.length);
+    return detail.paths;
+  });
+}
+
+function collectLinked(options: LinkedFixtureOptions = {}) {
   const project = linkedFixtureProject(track, options);
   const { manifest } = bundle(project.appDir);
   const diagnostics: Diagnostic[] = [];
@@ -262,22 +272,68 @@ function textOf(pkg: ExecutorPackage): string {
     .join("\n");
 }
 
+// What the linked checkout publishes with its default `files: ["dist"]`.
+const LINKED_PUBLISHED = [
+  "LICENSE",
+  "dist/echo.js",
+  "dist/index.js",
+  "extra.js",
+  "legacy.js",
+  "node_modules/echo-dep/index.js",
+  "node_modules/echo-dep/package.json",
+  "package.json",
+];
+
+// Synthetic, and written only at runtime.
+const PRIVATE_KEY_TEXT = "synthetic private key material";
+
 describe("the files of a linked executor package that reach a session", () => {
   it("shipsOnlyWhatNpmWouldPublish: files, main and exports targets, license, never the rest", () => {
     const { pkg, diagnostics } = collectLinked();
-    expect(pkg.files.map((file) => file.path)).toEqual([
-      "LICENSE",
-      "dist/echo.js",
-      "dist/index.js",
-      "extra.js",
-      "legacy.js",
-      "node_modules/echo-dep/index.js",
-      "node_modules/echo-dep/package.json",
-      "package.json",
-    ]);
+    expect(pkg.files.map((file) => file.path)).toEqual(LINKED_PUBLISHED);
     expect(textOf(pkg)).not.toContain("SYNTHETIC_TOKEN");
     expect(textOf(pkg)).not.toContain(LINKED_OUTSIDE_SECRET);
-    expect(diagnostics.map((diagnostic) => linkWarningSchema.parse(diagnostic))).toHaveLength(1);
+    expect(linksLeftOut(diagnostics)).toEqual([["dist/host-link"]]);
+  });
+
+  it("dropsWhatANegatedFilesEntryRemoves: the last entry matching a path decides it", () => {
+    const write = {
+      "dist/private/key.pem": PRIVATE_KEY_TEXT,
+      "dist/private/cert.pem": "synthetic certificate",
+    };
+    const excluded = collectLinked({ files: ["dist", "!dist/private/**"], write });
+    expect(excluded.pkg.files.map((file) => file.path)).toEqual(LINKED_PUBLISHED);
+    expect(textOf(excluded.pkg)).not.toContain(PRIVATE_KEY_TEXT);
+
+    // A later entry adds back what an earlier `!` removed, as npm's does.
+    const readded = collectLinked({
+      files: ["dist", "!dist/private/**", "dist/private/cert.pem"],
+      write,
+    });
+    expect(readded.pkg.files.map((file) => file.path)).toContain("dist/private/cert.pem");
+    expect(readded.pkg.files.map((file) => file.path)).not.toContain("dist/private/key.pem");
+  });
+
+  it("skipsAnUnselectedOrDanglingLinkRatherThanStoppingTheRun: only a selected one is reported", () => {
+    const { pkg, diagnostics } = collectLinked({
+      links: {
+        // Outside `files`: never resolved, so never reported.
+        "tests/fixture-link": "../missing.js",
+        // Selected by `dist`, but its target was never built.
+        "dist/gone.js": "never-built.js",
+      },
+    });
+    expect(pkg.files.map((file) => file.path)).toEqual(LINKED_PUBLISHED);
+    expect(linksLeftOut(diagnostics)).toEqual([["dist/gone.js", "dist/host-link"]]);
+  });
+
+  it.each([
+    { files: ["dist"], through: [] },
+    { files: ["dist", "build"], through: ["build/echo.js", "build/index.js"] },
+  ])("walksADirectoryAgainWhenALinkReachedItFirst: files $files", ({ files, through }) => {
+    // `build` sorts first, so the walk reaches dist's real directory through it.
+    const { pkg } = collectLinked({ files, links: { build: "dist" } });
+    expect(pkg.files.map((file) => file.path)).toEqual([...LINKED_PUBLISHED, ...through].sort());
   });
 
   it("neverShipsCredentialOrVcsFilesWithoutAFilesListEither", () => {
@@ -295,7 +351,7 @@ describe("the files of a linked executor package that reach a session", () => {
     ]);
     expect(textOf(pkg)).not.toContain("SYNTHETIC_TOKEN");
     expect(textOf(pkg)).not.toContain(LINKED_OUTSIDE_SECRET);
-    expect(diagnostics.map((diagnostic) => linkWarningSchema.parse(diagnostic))).toHaveLength(1);
+    expect(linksLeftOut(diagnostics)).toEqual([["dist/host-link"]]);
   });
 
   it("reportsNothingForAPackageWithNoLinkOutOfIt", () => {
@@ -382,6 +438,32 @@ describe("the staged layout of a closure with two versions of a name", () => {
     expect(resolvedFrom(root, b2, "./index.js")).toBe("b@2.0.0");
     expect(resolvedFrom(root, b2, "x")).toBe("x@1.0.0");
     expect(resolvedFrom(root, `${b2}/node_modules/x`, "a")).toBe("a@2.0.0");
+  });
+
+  it("stagesADependencyTheExecutorAliasesBesideItsOthers: b resolves from the executor", () => {
+    // entry → a@1 under two names, `a` and `b` (pnpm's `"b": "npm:a@1"`).
+    const root = stageFromStore({
+      entry: { name: LAYOUT_PACKAGE, version: "1.0.0", deps: { a: "a@1", b: "a@1" } },
+      "a@1": { name: "a", version: "1.0.0" },
+    });
+    expect(resolvedFrom(root, "", "a")).toBe("a@1.0.0");
+    expect(resolvedFrom(root, "", "b")).toBe("a@1.0.0");
+  });
+
+  it("refusesAnAliasThatWouldShareADirectoryWithAnotherPackage: never a merged copy", () => {
+    // entry → a@1 as `a` and `b`, q@1; q@1 → a real b@1 that takes the root `b`.
+    expect(() =>
+      stageFromStore({
+        entry: {
+          name: LAYOUT_PACKAGE,
+          version: "1.0.0",
+          deps: { a: "a@1", b: "a@1", q: "q@1" },
+        },
+        "a@1": { name: "a", version: "1.0.0" },
+        "q@1": { name: "q", version: "1.0.0", deps: { b: "b@1" } },
+        "b@1": { name: "b", version: "1.0.0" },
+      }),
+    ).toThrow(/would share node_modules\/b in it/);
   });
 
   it("refusesACycleItCouldOnlyNestForever: a clear error, never a runaway recursion", () => {

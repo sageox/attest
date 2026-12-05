@@ -18,6 +18,12 @@ import { join } from "node:path";
 // Type-only: Stagehand's runtime must be imported dynamically (see above).
 import type { ActOptions, V3Options } from "@browserbasehq/stagehand";
 
+import {
+  DEVICE_PROFILES,
+  type DeviceProfileName,
+  deviceProfileNameSchema,
+  resolveDeviceProfileName,
+} from "../../../contracts/device-profile.js";
 import type {
   ExecutorManifestEntry,
   ProjectBundleManifest,
@@ -75,6 +81,8 @@ export function forbidCertificateOverride(dir: string = CHROMIUM_MANAGED_POLICY_
  *  - `--use-file-for-fake-audio-capture=<wav>`, iff the host mounted one:
  *    Chromium's default 440 Hz tone transcribes to nothing. Chromium loops
  *    the file.
+ *  - A `device` adds the profile's input and identity flags; see
+ *    {@link deviceProfileArgs}.
  *  - No certificate flag of any kind. Shuru's proxy presents its own
  *    certificate for hosts a secret is bound to, and Chromium refusing it is
  *    what keeps a page from using a bound secret. Node-side callers trust the
@@ -84,6 +92,7 @@ export function forbidCertificateOverride(dir: string = CHROMIUM_MANAGED_POLICY_
 export function chromiumLaunchArgs(
   baseUrl: string | undefined,
   fakeAudioCaptureFile?: string,
+  device?: DeviceProfileName,
 ): string[] {
   return [
     "--no-sandbox",
@@ -95,7 +104,54 @@ export function chromiumLaunchArgs(
       ? [`--use-file-for-fake-audio-capture=${fakeAudioCaptureFile}`]
       : []),
     ...insecureOriginAsSecureArgs(baseUrl),
+    ...(device !== undefined ? deviceProfileArgs(device) : []),
   ];
+}
+
+/**
+ * The launch-time half of a device profile. Flags, not per-page CDP, so a popup
+ * or a second tab presents as the same device as the scenario page.
+ *
+ *  - `--user-agent`: the request header and `navigator.userAgent` agree from
+ *    the first request, which a CDP override applied after launch would not
+ *    guarantee.
+ *  - `--blink-settings` input types: the `pointer`/`hover` media features.
+ *    The microVM's headless Chromium has no input device and reports
+ *    `pointer: none, hover: none`, which no CDP command changes. Values are
+ *    Blink's bit flags (HoverType none=1 hover=2; PointerType none=1 coarse=2
+ *    fine=4); a phone's primary input cannot hover.
+ *  - `--touch-events=enabled`: exposes the touch event interface; the touch
+ *    points themselves come from {@link applyDeviceEmulation}.
+ */
+export function deviceProfileArgs(name: DeviceProfileName): string[] {
+  const profile = DEVICE_PROFILES[name];
+  const hover = profile.pointer === "fine" ? 2 : 1;
+  const pointer = profile.pointer === "fine" ? 4 : 2;
+  return [
+    `--user-agent=${profile.userAgent}`,
+    `--blink-settings=primaryHoverType=${hover},availableHoverTypes=${hover},primaryPointerType=${pointer},availablePointerTypes=${pointer}`,
+    ...(profile.touch ? ["--touch-events=enabled"] : []),
+  ];
+}
+
+/** The page-level half: what Chromium takes only as CDP emulation. */
+export async function applyDeviceEmulation(
+  page: { sendCDP<T = unknown>(method: string, params?: object): Promise<T> },
+  name: DeviceProfileName,
+): Promise<void> {
+  const profile = DEVICE_PROFILES[name];
+  // Stagehand already sizes the page from the launch viewport, but without
+  // `mobile` the page keeps desktop layout: `<meta name=viewport>` is ignored.
+  if (profile.mobile) {
+    await page.sendCDP("Emulation.setDeviceMetricsOverride", {
+      ...profile.viewport,
+      deviceScaleFactor: 1,
+      mobile: true,
+    });
+  }
+  if (profile.touch) {
+    await page.sendCDP("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
+  }
 }
 
 /**
@@ -211,6 +267,8 @@ export interface StagehandLaunchConfig {
    * is opened).
    */
   renderOnly?: true;
+  /** Absent means Stagehand's defaults, exactly as before profiles existed. */
+  device?: DeviceProfileName;
 }
 
 function unconfiguredModelMessage(action: "web.act" | "web.extract" | "web"): string {
@@ -253,7 +311,7 @@ function unconfiguredLlmClient(): StagehandLlmClient {
  * host refuses the mismatch via the hello handshake.
  */
 export function resolveBrowserLaunchConfig(
-  descriptor: Pick<SessionDescriptor, "browser" | "baseUrl">,
+  descriptor: Pick<SessionDescriptor, "browser" | "baseUrl" | "persona">,
   manifest: Pick<ProjectBundleManifest, "executors">,
 ): StagehandLaunchConfig | undefined {
   if (descriptor.browser === undefined) return undefined;
@@ -276,15 +334,44 @@ export function resolveBrowserLaunchConfig(
     !Array.isArray(browserConfig) &&
     browserConfig.headless === false
   );
+  const device = resolveDeviceProfileName(descriptor.persona, rawDeviceSelection(browserConfig));
   return {
     ...(model !== undefined ? { model } : {}),
     headless,
     ...(descriptor.baseUrl !== undefined ? { baseUrl: descriptor.baseUrl } : {}),
+    ...(device !== undefined ? { device } : {}),
+  };
+}
+
+/**
+ * The host validated `browser.device(s)` when the app registered the web
+ * executor; the guest still reads the manifest as untrusted JSON, and an
+ * unknown name must fall back to no profile rather than crash daemon boot.
+ */
+function rawDeviceSelection(
+  browserConfig: unknown,
+): Parameters<typeof resolveDeviceProfileName>[1] {
+  if (typeof browserConfig !== "object" || browserConfig === null || Array.isArray(browserConfig)) {
+    return undefined;
+  }
+  const { device, devices } = browserConfig as { device?: unknown; devices?: unknown };
+  const parsedDevice = deviceProfileNameSchema.safeParse(device);
+  const entries =
+    typeof devices === "object" && devices !== null && !Array.isArray(devices)
+      ? Object.entries(devices).flatMap(([persona, name]) => {
+          const parsed = deviceProfileNameSchema.safeParse(name);
+          return parsed.success ? [[persona, parsed.data] as const] : [];
+        })
+      : [];
+  return {
+    ...(parsedDevice.success ? { device: parsedDevice.data } : {}),
+    devices: Object.fromEntries(entries),
   };
 }
 
 /** Split out so tests can assert the options, above all `disableAPI`. */
 export function stagehandOptionsFor(config: StagehandLaunchConfig, fakeAudioCaptureFile?: string) {
+  const profile = config.device !== undefined ? DEVICE_PROFILES[config.device] : undefined;
   return {
     env: "LOCAL" as const,
     // When no model is declared, pass a refusing llmClient instead of `model`
@@ -303,7 +390,12 @@ export function stagehandOptionsFor(config: StagehandLaunchConfig, fakeAudioCapt
     localBrowserLaunchOptions: {
       executablePath: CHROMIUM_EXECUTABLE,
       headless: config.headless,
-      args: chromiumLaunchArgs(config.baseUrl, fakeAudioCaptureFile),
+      args: chromiumLaunchArgs(config.baseUrl, fakeAudioCaptureFile, config.device),
+      // Stagehand sizes every page it opens from these, replacing its own
+      // 1288x711 default.
+      ...(profile !== undefined
+        ? { viewport: { ...profile.viewport }, deviceScaleFactor: 1, hasTouch: profile.touch }
+        : {}),
       // Stagehand adds --remote-allow-origins=*, which lets any web page open
       // the browser's DevTools socket. Its own Node CDP client sends no
       // Origin, so it connects without the flag.
@@ -1058,6 +1150,28 @@ export function driverHandleFor(
 }
 
 /**
+ * Exported so a browser test runs the production init order against its own
+ * Chromium binary: the launch itself writes managed policy under /etc.
+ */
+export async function initScenarioPage(
+  stagehand: InstanceType<typeof import("@browserbasehq/stagehand").Stagehand>,
+  config: Pick<StagehandLaunchConfig, "device">,
+) {
+  await stagehand.init();
+
+  // Stagehand 3.3 has no `.page` getter: the driving
+  // page is the context's active one, falling back to the first it opened.
+  const page = stagehand.context.activePage() ?? stagehand.context.pages()[0];
+  if (page === undefined) {
+    await stagehand.close().catch(() => undefined);
+    throw new Error("Stagehand initialized but opened no page");
+  }
+
+  if (config.device !== undefined) await applyDeviceEmulation(page, config.device);
+  return page;
+}
+
+/**
  * A throw here rejects daemon boot, so the hello is never answered and the
  * host reports a provisioning failure (ADR-002).
  */
@@ -1078,15 +1192,7 @@ export async function launchStagehandBrowser(config: StagehandLaunchConfig): Pro
   const { Stagehand } = await import("@browserbasehq/stagehand");
   const { createBrowserCookies } = await import("../../../runtime/browser-cookies.js");
   const stagehand = new Stagehand(stagehandOptionsFor(config, fakeAudioCaptureFile));
-  await stagehand.init();
-
-  // Stagehand 3.3 has no `.page` getter: the driving
-  // page is the context's active one, falling back to the first it opened.
-  const page = stagehand.context.activePage() ?? stagehand.context.pages()[0];
-  if (page === undefined) {
-    await stagehand.close().catch(() => undefined);
-    throw new Error("Stagehand initialized but opened no page");
-  }
+  const page = await initScenarioPage(stagehand, config);
 
   // One throwaway navigation absorbs a residual ERR_NETWORK_CHANGED. It must
   // go through the network stack (about:blank never leaves the renderer), so

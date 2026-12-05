@@ -13,8 +13,10 @@ import {
   MAX_CONSOLE_LINE_CHARS,
   type RuntimeExceptionThrownEvent,
   type StagehandConsoleMessage,
+  applyDeviceEmulation,
   chromiumLaunchArgs,
   createConsoleRing,
+  deviceProfileArgs,
   driverHandleFor,
   forbidCertificateOverride,
   formatConsoleLine,
@@ -285,6 +287,112 @@ describe("the real-launch gate (ADR-002 amendment)", () => {
     expect(config([])?.headless).toBe(true);
     expect(config("headed")?.headless).toBe(true);
     expect(config({ headless: "false" })?.headless).toBe(true);
+  });
+});
+
+describe("device profiles in the guest launch", () => {
+  const manifest = (browser: unknown) => ({
+    executors: [
+      {
+        id: "web",
+        runtime: { module: "@sageox/attest", exportName: "createWebExecutor" },
+        config: { model: "anthropic/claude-x", browser: browser as never },
+        evidence: {},
+      } satisfies ExecutorManifestEntry,
+    ],
+  });
+  const REAL_AS = (persona: string | undefined) => ({
+    browser: { mode: "real" as const },
+    ...(persona !== undefined ? { persona } : {}),
+  });
+
+  it("resolvesTheProfileForTheSessionsPersona", () => {
+    const browser = { device: "desktop", devices: { riley: "phone" } };
+    expect(resolveBrowserLaunchConfig(REAL_AS("riley"), manifest(browser))?.device).toBe("phone");
+    expect(resolveBrowserLaunchConfig(REAL_AS("sam"), manifest(browser))?.device).toBe("desktop");
+    expect(resolveBrowserLaunchConfig(REAL_AS(undefined), manifest(browser))?.device).toBe(
+      "desktop",
+    );
+  });
+
+  it("addsNoDeviceKeyWithoutAProfile_soTodaysConfigIsByteIdentical", () => {
+    expect(resolveBrowserLaunchConfig(REAL_AS("sam"), manifest({ headless: true }))).toEqual({
+      model: "anthropic/claude-x",
+      headless: true,
+    });
+    expect(resolveBrowserLaunchConfig(REAL_AS("sam"), manifest(undefined))).not.toHaveProperty(
+      "device",
+    );
+  });
+
+  it("ignoresAnUnknownNameInAManifestTheHostNeverValidated", () => {
+    const browser = { device: "tablet", devices: { sam: "Phone", riley: "phone" } };
+    expect(resolveBrowserLaunchConfig(REAL_AS("sam"), manifest(browser))).not.toHaveProperty(
+      "device",
+    );
+    expect(resolveBrowserLaunchConfig(REAL_AS("riley"), manifest(browser))?.device).toBe("phone");
+  });
+
+  it("keepsAPersonaNamedProtoAsAnOrdinaryKey", () => {
+    const browser = JSON.parse('{"devices":{"__proto__":"phone"}}');
+    expect(resolveBrowserLaunchConfig(REAL_AS("__proto__"), manifest(browser))?.device).toBe(
+      "phone",
+    );
+    expect(resolveBrowserLaunchConfig(REAL_AS("sam"), manifest(browser))).not.toHaveProperty(
+      "device",
+    );
+  });
+
+  it("appendsTheProfileFlagsToTheLaunchArgsAndNothingWithoutOne", () => {
+    expect(chromiumLaunchArgs(undefined, undefined, "phone")).toEqual([
+      ...chromiumLaunchArgs(undefined),
+      ...deviceProfileArgs("phone"),
+    ]);
+    expect(deviceProfileArgs("desktop")).toEqual([
+      expect.stringMatching(/^--user-agent=.*Windows/),
+      "--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
+    ]);
+    expect(deviceProfileArgs("phone")).toEqual([
+      expect.stringMatching(/^--user-agent=.*iPhone/),
+      "--blink-settings=primaryHoverType=1,availableHoverTypes=1,primaryPointerType=2,availablePointerTypes=2",
+      "--touch-events=enabled",
+    ]);
+  });
+
+  it("sizesStagehandsPagesFromTheProfileOnlyWhenOneIsChosen", () => {
+    const base = { model: "anthropic/claude-x", headless: true };
+    expect(stagehandOptionsFor(base).localBrowserLaunchOptions).not.toHaveProperty("viewport");
+    const phone = stagehandOptionsFor({ ...base, device: "phone" }).localBrowserLaunchOptions;
+    expect(phone).toMatchObject({
+      viewport: { width: 390, height: 844 },
+      deviceScaleFactor: 1,
+      hasTouch: true,
+    });
+    const desktop = stagehandOptionsFor({ ...base, device: "desktop" }).localBrowserLaunchOptions;
+    expect(desktop).toMatchObject({ viewport: { width: 1440, height: 900 }, hasTouch: false });
+  });
+
+  it("emulatesMobileAndTouchOnAPhoneAndSendsNothingForDesktop", async () => {
+    const sent: { method: string; params?: object }[] = [];
+    const page = {
+      sendCDP: async (method: string, params?: object) => {
+        sent.push({ method, ...(params !== undefined ? { params } : {}) });
+        return undefined as never;
+      },
+    };
+    await applyDeviceEmulation(page, "desktop");
+    expect(sent).toEqual([]);
+    await applyDeviceEmulation(page, "phone");
+    expect(sent).toEqual([
+      {
+        method: "Emulation.setDeviceMetricsOverride",
+        params: { width: 390, height: 844, deviceScaleFactor: 1, mobile: true },
+      },
+      {
+        method: "Emulation.setTouchEmulationEnabled",
+        params: { enabled: true, maxTouchPoints: 5 },
+      },
+    ]);
   });
 });
 
