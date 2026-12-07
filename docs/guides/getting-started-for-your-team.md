@@ -37,6 +37,8 @@ brew tap superhq-ai/tap && brew install shuru
 node_modules/@sageox/attest/scripts/attest-base/build.sh
 ```
 
+*(Under Yarn, this build script requires `node_modules` mode rather than Plug'n'Play.)*
+
 ## 3. Tell your coding agent to write and run a test for your latest UI change
 
 Open your repository in your coding agent and paste this prompt:
@@ -45,7 +47,7 @@ Open your repository in your coding agent and paste this prompt:
 Use the installed Attest skill to inspect the latest UI change in this repo (check recent git commits or uncommitted changes), create an Attest BDD test for it under tests/bdd/, compile strictly, and run it in real Chromium with `npx --no-install attest exec --app tests/bdd --report`. Prefer deterministic web actions so no model API key is needed.
 ```
 
-If your app needs a running URL, export `APP_URL=https://...` or bind your local dev server to `0.0.0.0` (for example `vite --host` or `next dev -H 0.0.0.0`).
+If your app needs a running URL, export `APP_URL=https://...` — or, for a plain-HTTP local dev server, bind it to `0.0.0.0` (e.g. `vite --host` or `next dev -H 0.0.0.0`) and replace `allowHosts` with `allowAllHosts: true` in `tests/bdd/attest.server.ts` (which grants the session unrestricted network access).
 
 ## 4. Open the Attest report
 
