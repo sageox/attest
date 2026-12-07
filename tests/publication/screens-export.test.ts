@@ -515,7 +515,12 @@ describe("screens.json export", () => {
   });
 
   it("places screenshots of staged file:// fixtures by fixture location, never an undeclared path", async () => {
-    const exported = await exportRun(writeFrozenRun({ facts: true, files: true }));
+    const exported = await exportRun(writeFrozenRun({ facts: true, files: true }), {
+      // A catch-all matches any path; a fixture file is still not one of the app's routes.
+      sources: [
+        { file: "app/[...slug]/page.tsx", segments: [{ kind: "catch-all", optional: false }] },
+      ],
+    });
     const doc = readScreens(exported.directory);
     expectCrossReferencesValid(doc, exported.directory);
     const byPath = new Map(doc.captures.map((c) => [c.evidence_path, c]));
@@ -526,6 +531,7 @@ describe("screens.json export", () => {
       encodeURI(FILE_FIXTURES["/signup/verify"]),
     );
     expect(doc.captures.every((c) => c.surface === "web" && c.origin === undefined)).toBe(true);
+    expect(doc.captures.every((c) => c.source === undefined)).toBe(true);
     expect(byPath.has(`scenarios/${ROW0}/violet/web/001-act.png`)).toBe(false);
     const privateDir = UNSTAGED_FILE_ROUTE.split("/").slice(0, 3).join("/");
     for (const text of stringValues(doc)) expect(text).not.toContain(privateDir);
@@ -536,6 +542,31 @@ describe("screens.json export", () => {
       reason: "unstaged-file-page",
       examples: [`scenarios/${ROW0}/violet/web/001-act.png`],
     });
+  });
+
+  it("keeps a fixture page and an http page at the same path apart", async () => {
+    const exported = await exportRun(writeFrozenRun({ facts: true, files: "mixed" }), {
+      // A catch-all matches any path, a fixture file's included.
+      sources: [
+        { file: "app/[...slug]/page.tsx", segments: [{ kind: "catch-all", optional: false }] },
+      ],
+    });
+    const doc = readScreens(exported.directory);
+    expectCrossReferencesValid(doc, exported.directory);
+    expectNoHosts(doc);
+    const byPath = new Map(doc.captures.map((c) => [c.evidence_path, c]));
+    const file = byPath.get(`scenarios/${PLAIN}/violet/web/001-goto.png`);
+    const http = byPath.get(`scenarios/${ROW0}/violet/web/001-act.png`);
+    if (file === undefined || http === undefined) throw new Error("both captures must publish");
+    // Same route, outline and pixels: only the scheme says they are two sites.
+    expect([file.route, file.struct_hash, file.dhash]).toEqual([
+      http.route,
+      http.struct_hash,
+      http.dhash,
+    ]);
+    expect(groupOf(doc, file.id)).not.toBe(groupOf(doc, http.id));
+    expect(file.source).toBeUndefined();
+    expect(http.source).toBe("app/[...slug]/page.tsx");
   });
 
   it("writes no screens.json for a run whose screenshots carry no page facts", async () => {

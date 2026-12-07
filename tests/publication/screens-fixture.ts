@@ -163,8 +163,11 @@ export interface FixtureOptions {
   /**
    * `true` opens every page from a staged `file://` fixture (FILE_FIXTURES),
    * except ROW0's, which opens UNSTAGED_FILE_ROUTE: a path no fixture declares.
+   * `"mixed"` instead puts ROW0 on APP_HOST over http, at the `/signup`
+   * fixture's path with its outline and pixels, so only the scheme tells
+   * the two apart.
    */
-  files?: boolean;
+  files?: boolean | "mixed";
 }
 
 /** Staged fixture locations, by the http route they stand in for. */
@@ -183,30 +186,40 @@ function scenarios(opts: FixtureOptions): Array<[string, string, StepSpec[]]> {
   const thirdParty = opts.hosts === true;
   const secondThirdParty = thirdParty && opts.secondThirdParty === true;
   const page = (route: string, title: string, structHash: string, alert = false, host?: string) =>
-    opts.facts && opts.files
+    opts.facts && opts.files === "mixed" && host === "unstaged"
       ? {
           page: {
-            // The recorder keeps a file page's URL path, percent-encoded.
-            route: encodeURI(host === "unstaged" ? UNSTAGED_FILE_ROUTE : FILE_FIXTURES[route]),
+            route: encodeURI(FILE_FIXTURES["/signup"]),
             title,
             structHash,
             alert,
-            scheme: "file" as const,
+            host: APP_HOST,
           },
         }
-      : opts.facts
+      : opts.facts && opts.files
         ? {
             page: {
-              route,
+              // The recorder keeps a file page's URL path, percent-encoded.
+              route: encodeURI(host === "unstaged" ? UNSTAGED_FILE_ROUTE : FILE_FIXTURES[route]),
               title,
               structHash,
               alert,
-              ...(opts.hosts
-                ? { host: host ?? (alert && thirdParty ? THIRD_PARTY_HOST : APP_HOST) }
-                : {}),
+              scheme: "file" as const,
             },
           }
-        : {};
+        : opts.facts
+          ? {
+              page: {
+                route,
+                title,
+                structHash,
+                alert,
+                ...(opts.hosts
+                  ? { host: host ?? (alert && thirdParty ? THIRD_PARTY_HOST : APP_HOST) }
+                  : {}),
+              },
+            }
+          : {};
   return [
     [
       PLAIN,
@@ -285,7 +298,10 @@ function scenarios(opts: FixtureOptions): Array<[string, string, StepSpec[]]> {
                 false,
                 opts.files ? "unstaged" : secondThirdParty ? SECOND_THIRD_PARTY_HOST : undefined,
               ),
-              shot: { path: "web/001-act.png", bytes: secondThirdParty ? BRIGHT : STRIPES },
+              shot: {
+                path: "web/001-act.png",
+                bytes: opts.files === "mixed" ? FLAT : secondThirdParty ? BRIGHT : STRIPES,
+              },
             },
           ],
         },

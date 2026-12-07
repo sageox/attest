@@ -296,6 +296,8 @@ export async function buildScreensDocument(opts: {
   const captures: Omit<ScreenCapture, "id">[] = [];
   // Parallel to captures: each one's host, read for site labels and dropped.
   const hosts: (string | undefined)[] = [];
+  // Parallel to captures: whether each one is a file:// fixture page.
+  const files: boolean[] = [];
   const steps: ScreenStep[] = [];
   const skipped = new Map<SkipReason, string[]>();
   const skip = (reason: SkipReason, path: string) => {
@@ -397,6 +399,7 @@ export async function buildScreensDocument(opts: {
               alert: page.alert,
             });
             hosts.push(page.host);
+            files.push(page.scheme === "file");
           }
         }
       }
@@ -407,11 +410,17 @@ export async function buildScreensDocument(opts: {
   const sources = opts.screens?.sources ?? [];
   for (const [index, capture] of captures.entries()) {
     // Sources describe this repo's app; only a host known to be it gets them.
-    if (sources.length === 0 || capture.surface !== "web" || !sites.owned[index]) continue;
+    // A fixture file is not one of the app's routes, though a catch-all would match it.
+    if (sources.length === 0 || capture.surface !== "web" || files[index] || !sites.owned[index])
+      continue;
     const file = matchSource(capture.route, sources);
     if (file !== undefined && validSource(file)) capture.source = file;
   }
-  const build = finalizeScreensDocument(report.runId, captures, skipped, steps, sites.keys);
+  // A fixture page and an http page at the same path are different sites even
+  // when the run has one host, which labelSites leaves unkeyed. `file:` cannot
+  // equal a label (a slug) or a host key (`host <name>`).
+  const siteKeys = captures.map((_, index) => (files[index] ? "file:" : sites.keys[index]));
+  const build = finalizeScreensDocument(report.runId, captures, skipped, steps, siteKeys);
   if (sources.length > 0 && captures.length > 0 && !sites.owned.some(Boolean)) {
     build.diagnostics.push({
       severity: "warning",
