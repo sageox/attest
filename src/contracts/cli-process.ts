@@ -18,6 +18,50 @@ export const processResultSchema = z.strictObject({
   terminationReason: z.string().nullable(),
   durationMs: z.number().nonnegative(),
 });
+const programStream = z.enum(["stdout", "stderr"]);
+const programStatusEventSchema = z.strictObject({
+  protocol: z.literal("program-status"),
+  stream: programStream,
+  offset: z.number().int().nonnegative(),
+  atMs: z.number().nonnegative(),
+  seq: z.number().int().positive(),
+  id: z.string(),
+  state: z.enum(["idle", "working", "done", "blocked", "error", "clear"]),
+  kind: z.enum(["permission", "question", "auth"]).nullable(),
+  progress: z.number().int().min(0).max(100).nullable(),
+  app: z.string().nullable(),
+  title: z.string().nullable(),
+  message: z.string().nullable(),
+  revision: z.string(),
+});
+const programResumeEventSchema = z.strictObject({
+  protocol: z.literal("program-resume"),
+  stream: programStream,
+  offset: z.number().int().nonnegative(),
+  atMs: z.number().nonnegative(),
+  seq: z.number().int().positive(),
+  verified: z.boolean(),
+  pid: z.number().int(),
+  time: z.number().int(),
+  argv: z.array(z.string()).nullable(),
+  cwd: z.string().nullable(),
+  clear: z.boolean(),
+  need: z.array(z.string()),
+  revision: z.string(),
+});
+/** OSC 7501 / 7577 reports, as process evidence stores them (free text masked). */
+export const programObservationSchema = z.strictObject({
+  status: programStatusEventSchema.nullable(),
+  records: z.array(programStatusEventSchema),
+  resume: programResumeEventSchema.nullable(),
+  events: z.array(z.union([programStatusEventSchema, programResumeEventSchema])),
+  counts: z.strictObject({
+    accepted: z.number().int().nonnegative(),
+    rejected: z.number().int().nonnegative(),
+    dropped: z.number().int().nonnegative(),
+    queries: z.number().int().nonnegative(),
+  }),
+});
 export const processSnapshotSchema = z.strictObject({
   format: z.literal("attest.cli.process.v1"),
   handle: z.string(),
@@ -34,4 +78,6 @@ export const processSnapshotSchema = z.strictObject({
   stdout: z.string(),
   stderr: z.string(),
   ranges: processRangesSchema,
+  // Optional: snapshots written before Attest read OSC 7501 / 7577 have none.
+  program: programObservationSchema.optional(),
 });

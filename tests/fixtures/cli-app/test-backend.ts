@@ -4,11 +4,14 @@
  * Shuru adapter runs only on Apple Silicon macOS and ARM64 Linux.
  */
 
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   type BundleModules,
+  type ExecutorPackage,
+  type ExecutorPackageSource,
   type ProjectBundleManifest,
   type ProvisionedSession,
   type SessionFile,
@@ -34,6 +37,47 @@ export interface TestBackendOptions {
   failBootPersona?: string;
   /** Test seam: throw from teardown on an otherwise-passing run. */
   failTeardown?: boolean;
+  /** Test seam: a backend that cannot stage executor packages declares nothing. */
+  withoutExecutorPackages?: boolean;
+}
+
+/**
+ * Stages the declared executor packages the way a host-side backend must: as
+ * the session's own node_modules, beside an `@sageox/attest` that is the
+ * framework this backend runs, never a second copy. Resolution happens from a
+ * module inside that tree, so a bare name finds the staged package first.
+ */
+async function stageExecutorPackages(
+  packages: readonly ExecutorPackage[],
+): Promise<ExecutorPackageSource> {
+  const root = mkdtempSync(join(tmpdir(), "attest-fixture-packages-"));
+  const modules = join(root, "node_modules");
+  const write = (path: string, content: string | Uint8Array): void => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, content);
+  };
+  for (const pkg of packages) {
+    for (const file of pkg.files) {
+      write(
+        join(modules, ...pkg.name.split("/"), ...file.path.split("/")),
+        file.content.kind === "text" ? file.content.text : file.content.bytes,
+      );
+    }
+  }
+  const framework = join(modules, "@sageox", "attest");
+  write(
+    join(framework, "package.json"),
+    JSON.stringify({ name: "@sageox/attest", type: "module", exports: { ".": "./index.js" } }),
+  );
+  write(
+    join(framework, "index.js"),
+    `export * from ${JSON.stringify(import.meta.resolve("@sageox/attest"))};\n`,
+  );
+  write(join(root, "resolve.mjs"), "export const resolve = (s) => import.meta.resolve(s);\n");
+  const { resolve } = (await import(pathToFileURL(join(root, "resolve.mjs")).href)) as {
+    resolve: (specifier: string) => string;
+  };
+  return { modulesDir: pathToFileURL(`${modules}/`), resolve };
 }
 
 interface LoadedBundle {
@@ -82,10 +126,15 @@ export function createTestBackend(opts: TestBackendOptions = {}): SessionProvide
       throw new Error(`fixture: simulated provision failure for persona "${spec.persona}"`);
     }
     const { manifest, modules } = await loadOnce(spec.files);
+    const executorPackages =
+      spec.executorPackages !== undefined && spec.executorPackages.length > 0
+        ? await stageExecutorPackages(spec.executorPackages)
+        : undefined;
     const client = await createDaemonSession({
       sessionId: spec.sessionId,
       manifest,
       modules,
+      ...(executorPackages !== undefined ? { executorPackages } : {}),
       artifactsDir: sessionArtifactsDir(opts.artifactsRoot, spec),
       ...(spec.env !== undefined ? { env: spec.env } : {}),
       ...(spec.secretNames !== undefined ? { secretNames: spec.secretNames } : {}),
@@ -105,7 +154,11 @@ export function createTestBackend(opts: TestBackendOptions = {}): SessionProvide
     name: "attest-test-fixture",
     // No launchBrowser is supplied, so sessions get only the dry-run stub and
     // the core refuses a real-mode request.
-    capabilities: { enforcesNetworkAllowlist: false, supportsRealBrowser: false },
+    capabilities: {
+      enforcesNetworkAllowlist: false,
+      supportsRealBrowser: false,
+      supportsExecutorPackages: opts.withoutExecutorPackages !== true,
+    },
     async provision(spec: SessionSpec): Promise<ProvisionedSession> {
       try {
         return await provisionSession(spec);

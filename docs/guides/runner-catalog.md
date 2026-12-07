@@ -1,6 +1,8 @@
 # Executor catalog
 
-An [executor](glossary.md#executor) is the plug-in a driver verb dispatches to: a browser, a subprocess, an HTTP client, or one you wrote. This page is the directory: what ships with Attest today, and where to list what you build. To write one, read [Writing custom executors](writing-runners.md).
+An [executor](glossary.md#executor) is the plug-in a driver verb dispatches to: a browser, a subprocess, an HTTP client, or one you wrote.
+
+This page is the directory: what ships with Attest today, and where to list what you build. To write one, read [Writing custom executors](writing-runners.md).
 
 **We'd love more executors here.** If you've written one — for a message queue, a mobile driver, an internal RPC client, a piece of lab hardware — it's probably useful to someone else too.
 
@@ -15,7 +17,49 @@ Ship with `@sageox/attest`; register them like any other executor.
 | [REST API](../../src/executors/rest.ts) | `rest-api` | HTTP calls over `fetch`, with a recorded [request ladder](glossary.md#request-ladder). | [Named credential scopes](rest-targets.md), [session files as bodies](rest-file-bodies.md), [binary bodies](rest-binary-bodies.md), [browser sign-in for REST](browser-authenticated-rest.md) |
 | [Screen](../../src/executors/screen.ts) | `screen` | Email and terminal captures rendered to screenshots, for steps that have no browser page of their own. | [Screens a browser does not show](rendered-screens.md) |
 | [Semantic judgment](../../src/executors/judge.ts) | `judge` | Text comparison by a language model: a validated 0–10 score, a threshold you choose, and measured usage. No browser. | [Semantic judgment](semantic-judgment.md) |
+| [Terminal](../../src/executors/tui/index.ts) | `tui` | Interactive terminal programs in a real PTY: keystrokes in, the program's OSC 7501 status read (its feature query answered), and the screen drawn as a screenshot. `script(1)` everywhere, including the session VM; the optional `node-pty` peer adds `resize` where it loads. | [Terminal programs](terminal-programs.md) |
+
+**Built in or a package?** Generic surfaces (web, CLI, terminal, REST, screen) live in core. Specific platforms, devices and vendors ship as executor packages.
 
 ## Community executors
 
-None yet — be the first. Built an executor? Open a PR adding it here (name, handle, and a link to its repo or package) — no gate beyond the normal [CONTRIBUTING](../../CONTRIBUTING.md) process. If it's broadly useful and you'd rather it ship as a built-in, open an issue to discuss.
+An executor can ship as an npm package. A project installs it and registers
+it; Attest stages it into every session and imports it by name, at the
+version the project installed.
+
+```bash
+npm install --save-dev @acme/attest-executor-serial
+```
+
+```ts
+import { serialExecutor } from "@acme/attest-executor-serial";
+
+app.registerExecutor(serialExecutor);
+```
+
+<details><summary>What to check before you install one</summary>
+
+- **Backend:** the session backend must stage executor packages. The Shuru
+  backend does; `attest exec` names the package and refuses before any session
+  on one that does not.
+- **Platforms:** a package's `dependencies` load in the session (a Linux guest
+  on Shuru). Native addons belong in its `optionalDependencies`, which are never
+  staged.
+- **Screenshots:** a package that draws declares it, and every session then
+  starts a render-only browser.
+
+</details>
+
+To publish one, read [Ship an executor as a package](writing-runners.md#ship-an-executor-as-a-package).
+
+### Community executor packages
+
+None listed yet — be the first. Open a PR adding a row: the package, what it
+drives, and the platforms its dependencies load on.
+
+The normal [CONTRIBUTING](../../CONTRIBUTING.md) process applies. Does it drive
+a generic surface rather than one platform or device? Open an issue to discuss
+making it a built-in.
+
+| Package | What it drives | Platforms |
+|---|---|---|

@@ -13,7 +13,7 @@ Start with one of the tutorials below, then jump to the executor or safety refer
 
 ## Built-in executors
 
-See the [executor catalog](runner-catalog.md) for the full overview of all five built-in executors.
+See the [executor catalog](runner-catalog.md) for the full overview of all six built-in executors.
 
 | Guide | Executor | What it covers |
 |---|---|---|
@@ -24,6 +24,7 @@ See the [executor catalog](runner-catalog.md) for the full overview of all five 
 | [Session files as REST bodies](rest-file-bodies.md) | `rest-api` | Uploading declared session fixtures over HTTP without reading bytes into driver code |
 | [Binary REST bodies](rest-binary-bodies.md) | `rest-api` | Sending raw binary payloads in REST calls |
 | [Browser sign-in for REST calls](browser-authenticated-rest.md) | `rest-api` + `web` | Borrowing the session browser's cookies for same-origin REST requests (`credentials: "browser"`) |
+| [Terminal programs](terminal-programs.md) | `tui` | Driving interactive terminal programs in a real PTY: keystrokes, waits on screen text or OSC 7501 status, screenshots |
 | [Screens a browser does not show](rendered-screens.md) | `screen` | Capturing email and terminal (`tui`) views as screenshots |
 | [Semantic judgment](semantic-judgment.md) | `judge` | Scoring text similarity with an LLM (0–10 score, inclusive threshold, usage metering) |
 

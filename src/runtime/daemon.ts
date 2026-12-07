@@ -49,6 +49,11 @@ import type {
 } from "../executor/types.js";
 import type { BundleModules } from "./bundle-modules.js";
 import { DISPOSE_DRAIN_HARD_CAP_MS } from "./cleanup-limits.js";
+import {
+  type ExecutorPackageSource,
+  bindExecutorPackage,
+  sessionRuntimePackages,
+} from "./executor-package-binding.js";
 import { SECRET_MARKER } from "./redaction.js";
 import {
   type BrowserSessionResource,
@@ -264,11 +269,22 @@ export interface CreateDaemonSessionOptions {
   perInvocationTimeoutMs?: number;
   clock?: RuntimeClock;
   scheduler?: RuntimeScheduler;
-  /** Builds a real browser page. When omitted the browser resource is the ADR-002 dry-run stub. */
+  /**
+   * Where the manifest's executor packages were staged. Defaults to the
+   * session runtime's own `node_modules`, where a backend adapter stages them;
+   * a host-process harness points it at the tree it materialized.
+   */
+  executorPackages?: ExecutorPackageSource;
+  /**
+   * Builds a real browser page. When omitted the browser resource is the
+   * ADR-002 dry-run stub. `renderOnly` marks a browser launched only to draw
+   * screens: nothing may navigate it, and `web` refuses every action.
+   */
   launchBrowser?: () => Promise<{
     page: unknown;
     filesystem?: "shared";
     cookies?: BrowserCookies;
+    renderOnly?: true;
     close(): Promise<void>;
   }>;
 }
@@ -541,6 +557,7 @@ export async function createDaemonSession(
       secrets,
       redactText: redact,
       learnedSecrets: () => learnedSecrets.values,
+      learnSecrets: (values) => learnedSecrets.add(values),
       // Delivered to subprocess children, not only to the redactor.
       envBindings: sessionEnv,
       diagnosticsEnabled: options.diagnosticsEnabled,
@@ -565,16 +582,25 @@ export async function createDaemonSession(
 
     const instances = new Map<string, InteractionExecutor<AnyInteractionAction>>();
     for (const entry of options.manifest.executors) {
-      // A factory the bundle carries wins; otherwise the session runtime supplies
-      // the built-in (ADR-004 D10), whose `@sageox/attest` module is not resolvable
-      // from a bundle directory.
+      // Three provenances (ADR-004 D10). A declared executor package binds only
+      // through its version-checked staged copy, never through a bundle module
+      // of the same id. Otherwise a factory the bundle carries wins, and the
+      // session runtime supplies the built-ins, whose `@sageox/attest` module is
+      // not resolvable from a bundle directory. A bare specifier with no
+      // provenance matches neither and is refused, never imported.
       const factory =
-        options.modules.executorFactories.get(entry.id) ?? runtimeProvidedFactory(entry.runtime);
+        entry.package !== undefined
+          ? await bindExecutorPackage(
+              { ...entry, package: entry.package },
+              options.executorPackages ?? sessionRuntimePackages,
+            )
+          : (options.modules.executorFactories.get(entry.id) ??
+            runtimeProvidedFactory(entry.runtime));
       if (factory === undefined) {
         throw AttestError.of(
           offense(
             "attest.runtime.missing-executor-factory",
-            `bundle declares executor "${entry.id}" with runtime module "${entry.runtime.module}" (export "${entry.runtime.exportName}"), but neither the loaded bundle modules nor the session runtime provide a factory for it; the bundle is incomplete`,
+            `bundle declares executor "${entry.id}" with runtime module "${entry.runtime.module}" (export "${entry.runtime.exportName}"), but neither the loaded bundle modules nor the session runtime provide a factory for it; the bundle is incomplete. A package module is loaded only when the bundle declares it as an executor package`,
             entry.id,
           ),
         );
@@ -1156,7 +1182,8 @@ function listArtifactEntries(artifactsDir: string): ListedArtifact[] {
   return out;
 }
 
-function listArtifacts(artifactsDir: string): DaemonArtifact[] {
+/** Exported for tests: what a session can hand back is exactly what this lists. */
+export function listArtifacts(artifactsDir: string): DaemonArtifact[] {
   return listArtifactEntries(artifactsDir).map((e) => e.artifact);
 }
 

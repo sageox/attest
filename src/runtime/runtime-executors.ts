@@ -13,6 +13,7 @@ import { createCliExecutor } from "../executors/cli.js";
 import { createJudgeExecutor } from "../executors/judge.js";
 import { createRestApiExecutor } from "../executors/rest.js";
 import { createScreenExecutor } from "../executors/screen.js";
+import { createTuiExecutor } from "../executors/tui/executor.js";
 import { createWebExecutor } from "../executors/web.js";
 import type { AnyExecutorFactory } from "./bundle-modules.js";
 import { FRAMEWORK_PACKAGE } from "./framework-package.js";
@@ -27,6 +28,7 @@ const FRAMEWORK_FACTORIES = new Map<string, AnyExecutorFactory>([
   ["createJudgeExecutor", createJudgeExecutor as unknown as AnyExecutorFactory],
   ["createRestApiExecutor", createRestApiExecutor as unknown as AnyExecutorFactory],
   ["createScreenExecutor", createScreenExecutor as unknown as AnyExecutorFactory],
+  ["createTuiExecutor", createTuiExecutor as unknown as AnyExecutorFactory],
 ]);
 
 /** Sub-path specifiers (`@sageox/attest/...`) count as the session runtime too. */

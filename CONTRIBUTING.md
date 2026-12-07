@@ -103,6 +103,16 @@ If you've built an executor for something we don't cover yet, we'd love to have 
 - Add yours to the [executor catalog](docs/guides/runner-catalog.md) so others can
   find it.
 
+#### Proposing a new executor package
+
+Generic surfaces (web, CLI, terminal, REST, screen) live in core; specific
+platforms, devices and vendors ship as executor packages.
+
+Planning a package for a new kind of system, such as a simulator or a device?
+Read [ADR-008](docs/adr/008-executor-package-platform.md) first. It is still a
+proposal: it covers API levels, the conformance kit, secrets and running
+outside the session VM. Open an issue before building one that needs the host.
+
 ### Working on Attest itself
 
 Where things live: `src/executor/` is the executor contract (`defineExecutor`

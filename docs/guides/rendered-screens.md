@@ -76,9 +76,12 @@ before anything is dispatched.) One that cannot be masked or
 rendered is a failed sub-action row with an `attest.screen.render-failed`
 warning. Under `--dry-run` nothing is rendered.
 
-A real run renders a capture only when it starts a browser: the web executor
-is registered and at least one selected scenario has a step on the `web`
-surface. A warm-up step does not count. In a run with no such step the action
+Registering `screenExecutor` gives every session a render-only browser: it
+draws captures and never navigates, calls a model, or reaches the network. A
+`cli` run's `screen: true` draws with it too, so register `screenExecutor`
+for those pictures.
+
+Under `--dry-run`, or on a backend that cannot launch a browser, the action
 completes with `captured: false`, and no warning says so.
 
 <details><summary>How rendering and masking work</summary>

@@ -16,7 +16,14 @@ import type {
 import type { AnyExecutorFactory } from "../../src/runtime/bundle-modules.js";
 
 export function makeManifest(
-  executors: { id: string; config?: Record<string, unknown> }[],
+  executors: {
+    id: string;
+    config?: Record<string, unknown>;
+    /** Defaults to a bundle-relative placeholder. */
+    runtime?: { module: string; exportName: string };
+    /** Executor-package provenance; `runtime.module` must then be `package.name`. */
+    package?: { name: string; version: string };
+  }[],
 ): ProjectBundleManifest {
   return parseProjectBundleManifest({
     version: 1,
@@ -26,9 +33,10 @@ export function makeManifest(
       id: e.id,
       // Placeholder specifier: the in-memory daemon never loads it (modules are
       // injected), but it must satisfy the manifest grammar.
-      runtime: { module: `./executors/${e.id}.js`, exportName: "create" },
+      runtime: e.runtime ?? { module: `./executors/${e.id}.js`, exportName: "create" },
       config: e.config ?? {},
       evidence: {},
+      ...(e.package !== undefined ? { package: e.package } : {}),
     })),
     acceptanceRoot: "acceptance",
     envAllowlist: [],

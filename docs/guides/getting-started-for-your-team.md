@@ -112,7 +112,7 @@ When you're ready to go deeper, explore the rest of the documentation:
 - **[All Attest guides](README.md)** — full categorized documentation index
 - **[CLI reference](cli.md)** — every command, scenario selector (`--tag`, `--scenario`), live dashboard, and CI exit code
 - **[Web actions reference](web-actions.md)** — deterministic clicks, fills, waits, and DOM inspections, plus opt-in AI `act` and `extract` steps
-- **[Executor catalog](runner-catalog.md)** — testing browsers (`web`), CLIs (`cli`), REST APIs (`rest-api`), emails/terminals (`screen`), and LLM rubric checks (`judge`)
+- **[Executor catalog](runner-catalog.md)** — testing browsers (`web`), CLIs (`cli`), terminal programs (`tui`), REST APIs (`rest-api`), rendered screens (`screen`), and LLM rubric checks (`judge`)
 - **[What Attest masks in evidence](redaction.md)** — secret redaction rules and pre-sharing checklist
 - **[Glossary](glossary.md)** — one-line definitions for every Attest term
 - **[Platforms, status and known limits](platforms.md)** — supported hosts and bringing your own sandbox backend

@@ -16,6 +16,7 @@ export {
   UNDECLARED_BACKEND_CAPABILITIES,
   allowAllHostsEnforcementGapMessage,
   backendCapabilitiesOf,
+  executorPackagesGapMessage,
   networkEnforcementGapMessage,
   realBrowserGapMessage,
   redactAdapterError,

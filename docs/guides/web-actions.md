@@ -61,6 +61,39 @@ A constructor fills the `null`s and validates its input when called. A driver
 cannot call one, and an action a driver writes by hand is validated when it is
 dispatched.
 
+## Choose the device a persona's browser presents as
+
+By default every persona's browser is the guest's: 1288x711, Linux, and no
+pointer or hover (`(hover: hover) and (pointer: fine)` is false). A journey that
+differs by device, such as a computer handing off to a phone, names a profile in
+the web executor's config. Each [persona](glossary.md#persona) gets its own
+session and browser, so the profile is chosen per persona.
+
+```ts
+app.registerExecutor(webExecutor, {
+  model: "anthropic/claude-sonnet-5",
+  browser: {
+    device: "desktop", // every persona without its own entry
+    devices: { riley: "phone" }, // by persona key from personas.md
+  },
+});
+```
+
+| Profile | Viewport | Input | User agent |
+|---|---|---|---|
+| `desktop` | 1440x900 | Fine pointer, hover | Chrome on Windows |
+| `phone` | 390x844, mobile layout | Touch, coarse pointer, no hover | iPhone Safari |
+
+Both keys are optional. With neither, the browser launches exactly as before.
+A profile is applied when the browser launches, so the first request, the media
+queries and `navigator.userAgent` all see the device. Device scale factor stays
+1 so screenshots and the recorded viewport are in the same pixels. An unknown
+profile name is refused when the app registers the executor. Profiles are
+built in; there is no raw user-agent or viewport setting, because a profile's
+facts have to agree with each other.
+
+A profile covers the browser the session launches, which `--dry-run` does not.
+
 ## Navigate, act and extract
 
 `goto` opens a URL. The browser gets `path` exactly as written, never joined

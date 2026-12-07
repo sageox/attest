@@ -594,6 +594,9 @@ describe("staging the Stagehand closure for real-browser sessions", () => {
     const staged = stage();
     const nm = join(staged.runtimeDir, "node_modules");
     expect(existsSync(join(nm, "zod", "package.json"))).toBe(true);
+    // The tui executor's screen loads at every daemon boot; its PTY addon never does.
+    expect(existsSync(join(nm, "@xterm", "headless", "package.json"))).toBe(true);
+    expect(existsSync(join(nm, "node-pty"))).toBe(false);
     expect(existsSync(join(nm, "@browserbasehq"))).toBe(false);
     expect(existsSync(join(nm, "@ai-sdk"))).toBe(false);
   });

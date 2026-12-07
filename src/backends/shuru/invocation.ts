@@ -87,7 +87,8 @@ export function refuseUnsetSecretUnderRealMode(
   bindings: Readonly<Record<string, ShuruSecretBinding>> | undefined,
   env: NodeJS.ProcessEnv = process.env,
 ): void {
-  if (spec.browser === undefined) return;
+  // A render-only browser navigates nothing and calls no model.
+  if (spec.browser?.mode !== "real") return;
   // An unbound name is resolveSecretFlags' refusal, with its own remedy.
   const bound = (spec.secretNames ?? []).flatMap((name) => {
     const binding = bindings?.[name];
@@ -110,7 +111,8 @@ export function refuseUnsetSecretUnderRealMode(
 export function refuseLoopbackBaseUrlUnderRealMode(
   spec: Pick<SessionSpec, "baseUrl" | "browser">,
 ): void {
-  if (spec.browser === undefined) return;
+  // A render-only browser navigates nothing and calls no model.
+  if (spec.browser?.mode !== "real") return;
   let hostname: string;
   try {
     hostname = new URL(spec.baseUrl).hostname.toLowerCase();
@@ -160,7 +162,8 @@ export function refuseSecretBoundBaseUrlUnderRealMode(
   spec: Pick<SessionSpec, "baseUrl" | "browser" | "secretNames">,
   bindings: Readonly<Record<string, ShuruSecretBinding>> | undefined,
 ): void {
-  if (spec.browser === undefined) return;
+  // A render-only browser navigates nothing and calls no model.
+  if (spec.browser?.mode !== "real") return;
   let hostname: string;
   try {
     const url = new URL(spec.baseUrl);

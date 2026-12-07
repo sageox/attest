@@ -6,6 +6,7 @@ import {
   createAttestApp,
   defineExecutor,
   defineSurface,
+  screenExecutor,
 } from "@sageox/attest";
 import { echoExecutor } from "./executors/echo.js";
 import { createTestBackend } from "./test-backend.js";
@@ -144,6 +145,10 @@ app.useSessionProvider(
       : {}),
     // Test seam: a provider teardown fault on an otherwise passing run.
     ...(process.env.ATTEST_FIXTURE_FAIL_TEARDOWN === "1" ? { failTeardown: true } : {}),
+    // Test seam: a backend that cannot stage executor packages.
+    ...(process.env.ATTEST_FIXTURE_NO_PACKAGE_SUPPORT === "1"
+      ? { withoutExecutorPackages: true }
+      : {}),
   }),
 );
 
@@ -159,7 +164,14 @@ if (process.env.ATTEST_FIXTURE_RECORD_FILES !== undefined) {
   const recordTo = process.env.ATTEST_FIXTURE_RECORD_FILES;
   const inner = createTestBackend({ artifactsRoot });
   app.useSessionProvider({
-    capabilities: inner.capabilities,
+    capabilities: {
+      ...(inner.capabilities ?? { enforcesNetworkAllowlist: false, supportsRealBrowser: false }),
+      // Test seam: claims a browser so the browser request reaches the spec;
+      // the inner backend still boots the dry-run stub.
+      ...(process.env.ATTEST_FIXTURE_RECORD_CLAIMS_BROWSER === "1"
+        ? { supportsRealBrowser: true }
+        : {}),
+    },
     provision(spec) {
       writeFileSync(
         recordTo,
@@ -167,6 +179,11 @@ if (process.env.ATTEST_FIXTURE_RECORD_FILES !== undefined) {
           {
             locations: spec.files.map((f) => f.location),
             manifest: spec.files.find((f) => f.location.endsWith("/manifest.json"))?.content,
+            browser: spec.browser ?? null,
+            executorPackages: (spec.executorPackages ?? []).map((pkg) => ({
+              name: pkg.name,
+              version: pkg.version,
+            })),
           },
           null,
           2,
@@ -225,6 +242,25 @@ if (process.env.ATTEST_FIXTURE_WEB === "1") {
 // session runtime (ADR-004 D10) rather than in project source.
 if (process.env.ATTEST_FIXTURE_BUILTIN_EXECUTOR === "1") {
   app.registerExecutor(cliExecutor);
+}
+
+// Test seam: an executor package the test installs into this project's
+// node_modules. The session instantiates every registered executor at boot,
+// so a passing run proves the package was declared, shipped, staged and bound.
+if (process.env.ATTEST_FIXTURE_EXECUTOR_PACKAGE === "1") {
+  app.registerExecutor(
+    defineExecutor({
+      id: "echo-pkg",
+      defaults: { greeting: "hello", id: "echo-pkg" },
+      runtime: { module: "@fixture/attest-echo-executor", exportName: "createEchoExecutor" },
+      actions: {},
+    }),
+  );
+}
+
+// Test seam: the drawing executor, which asks every session for a render-only browser.
+if (process.env.ATTEST_FIXTURE_SCREEN === "1") {
+  app.registerExecutor(screenExecutor);
 }
 
 export default app;
