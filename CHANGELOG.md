@@ -62,6 +62,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Shuru host/guest protocol moves to revision 8. A checkpoint carrying an
   older session daemon is refused at the handshake.
 
+### Fixed
+
+- Screenshots of a staged HTML fixture (`session.baseUrl` at
+  `file:///fixtures/...`) now appear in published Flows. Before, the run
+  published but Flows showed "No screens for this run". A `file://` page is
+  placed by its declared fixture location. The export leaves out a page at
+  any other path, so a host path never reaches `screens.json`.
+
 ## [0.0.23] - 2026-11-30
 
 ## [0.1.0] - 2026-12-04

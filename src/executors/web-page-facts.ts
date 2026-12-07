@@ -167,6 +167,17 @@ export function templateRoute(rawUrl: string): string | null {
   return route;
 }
 
+/**
+ * The route for a `file://` page: its path as-is. Not templated, because the
+ * export matches it against declared fixture locations, which are authored
+ * paths, not record ids. `null` past `MAX_ROUTE_BYTES`: a cut path names no
+ * fixture.
+ */
+function fileRoute(url: URL): string | null {
+  if (url.host !== "") return null;
+  return Buffer.byteLength(url.pathname) > MAX_ROUTE_BYTES ? null : url.pathname;
+}
+
 /** Decodes one document snapshot, or `undefined` if its facts or URL are unusable. */
 export function pageFactsFrom(answer: unknown): SubActionPage | undefined {
   if (typeof answer !== "string") return undefined;
@@ -179,11 +190,19 @@ export function pageFactsFrom(answer: unknown): SubActionPage | undefined {
   const parsed = answerSchema.safeParse(decoded);
   if (!parsed.success) return undefined;
   const { href, title, width, height, alert, outline } = parsed.data;
-  const route = templateRoute(href);
+  let url: URL;
+  try {
+    url = new URL(href);
+  } catch {
+    return undefined;
+  }
+  const isFile = url.protocol === "file:";
+  const route = isFile ? fileRoute(url) : templateRoute(href);
   if (route === null) return undefined;
   return {
     route,
-    host: new URL(href).host.toLowerCase(),
+    // A file page has no host, and a `host` would only be a site label anyway.
+    ...(isFile ? { scheme: "file" as const } : { host: url.host.toLowerCase() }),
     title,
     viewport: { width, height },
     alert,
