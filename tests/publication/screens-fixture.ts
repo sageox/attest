@@ -30,7 +30,14 @@ interface Shot {
 interface SubActionSpec {
   label: string;
   status?: "completed" | "failed" | "timeout";
-  page?: { route: string; title: string; structHash: string; alert?: boolean; host?: string };
+  page?: {
+    route: string;
+    title: string;
+    structHash: string;
+    alert?: boolean;
+    host?: string;
+    scheme?: "file";
+  };
   shot: Shot;
 }
 
@@ -67,6 +74,7 @@ function subActionRecord(spec: SubActionSpec, seq: number) {
             alert: spec.page.alert ?? false,
             structHash: spec.page.structHash,
             ...(spec.page.host === undefined ? {} : { host: spec.page.host }),
+            ...(spec.page.scheme === undefined ? {} : { scheme: spec.page.scheme }),
           },
         }),
   };
@@ -152,7 +160,23 @@ export interface FixtureOptions {
   hosts?: boolean | "app-only";
   /** With `hosts: true`, also move the outline's first row to a second third party, with the banner's pixels. */
   secondThirdParty?: boolean;
+  /**
+   * `true` opens every page from a staged `file://` fixture (FILE_FIXTURES),
+   * except ROW0's, which opens UNSTAGED_FILE_ROUTE: a path no fixture declares.
+   * `"mixed"` instead puts ROW0 on APP_HOST over http, at the `/signup`
+   * fixture's path with its outline and pixels, so only the scheme tells
+   * the two apart.
+   */
+  files?: boolean | "mixed";
 }
+
+/** Staged fixture locations, by the http route they stand in for. */
+export const FILE_FIXTURES: Record<string, string> = {
+  "/signup": "/fixtures/signup app/index.html",
+  "/signup/verify": "/fixtures/signup app/verify.html",
+};
+/** A file page outside every fixture, as a host's private path would be. */
+export const UNSTAGED_FILE_ROUTE = "/Users/someone/private-repo/app/index.html";
 
 export const APP_HOST = "app.example:3000";
 export const THIRD_PARTY_HOST = "slack.example";
@@ -162,19 +186,40 @@ function scenarios(opts: FixtureOptions): Array<[string, string, StepSpec[]]> {
   const thirdParty = opts.hosts === true;
   const secondThirdParty = thirdParty && opts.secondThirdParty === true;
   const page = (route: string, title: string, structHash: string, alert = false, host?: string) =>
-    opts.facts
+    opts.facts && opts.files === "mixed" && host === "unstaged"
       ? {
           page: {
-            route,
+            route: encodeURI(FILE_FIXTURES["/signup"]),
             title,
             structHash,
             alert,
-            ...(opts.hosts
-              ? { host: host ?? (alert && thirdParty ? THIRD_PARTY_HOST : APP_HOST) }
-              : {}),
+            host: APP_HOST,
           },
         }
-      : {};
+      : opts.facts && opts.files
+        ? {
+            page: {
+              // The recorder keeps a file page's URL path, percent-encoded.
+              route: encodeURI(host === "unstaged" ? UNSTAGED_FILE_ROUTE : FILE_FIXTURES[route]),
+              title,
+              structHash,
+              alert,
+              scheme: "file" as const,
+            },
+          }
+        : opts.facts
+          ? {
+              page: {
+                route,
+                title,
+                structHash,
+                alert,
+                ...(opts.hosts
+                  ? { host: host ?? (alert && thirdParty ? THIRD_PARTY_HOST : APP_HOST) }
+                  : {}),
+              },
+            }
+          : {};
   return [
     [
       PLAIN,
@@ -251,9 +296,12 @@ function scenarios(opts: FixtureOptions): Array<[string, string, StepSpec[]]> {
                 "Verify email",
                 S1,
                 false,
-                secondThirdParty ? SECOND_THIRD_PARTY_HOST : undefined,
+                opts.files ? "unstaged" : secondThirdParty ? SECOND_THIRD_PARTY_HOST : undefined,
               ),
-              shot: { path: "web/001-act.png", bytes: secondThirdParty ? BRIGHT : STRIPES },
+              shot: {
+                path: "web/001-act.png",
+                bytes: opts.files === "mixed" ? FLAT : secondThirdParty ? BRIGHT : STRIPES,
+              },
             },
           ],
         },
@@ -365,6 +413,15 @@ export function writeFrozenRun(root: string, opts: FixtureOptions): string {
       version: "1.0.0",
       corpusHash: CORPUS_HASH,
       corpusRoot: "acceptance",
+      ...(opts.files
+        ? {
+            fixtures: Object.values(FILE_FIXTURES).map((location) => ({
+              location,
+              size: 0,
+              sha256: "0".repeat(64),
+            })),
+          }
+        : {}),
     },
     createdAt: STARTED_AT,
     durationMs: 0,

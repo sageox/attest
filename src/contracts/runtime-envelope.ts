@@ -79,9 +79,15 @@ export type SubActionResolvedAction = z.infer<typeof subActionResolvedActionSche
  * A screen the `screen` executor rendered carries `surface` (absent means a
  * web page): `email` is placed by `/mail/<slug>` and its masked subject, `tui`
  * by its command line (the route, not a path) and its first non-empty line.
+ *
+ * A web page opened from a `file://` URL carries `scheme: "file"`, no `host`,
+ * and its URL path untemplated as the route (absent `scheme` means http(s)). Its
+ * route is a filesystem path, so the export publishes it only when it names a
+ * declared session fixture.
  */
 export const subActionPageSchema = z.strictObject({
   surface: z.enum(["email", "tui"]).optional(),
+  scheme: z.literal("file").optional(),
   route: z.string().min(1),
   title: z.string(),
   viewport: z.strictObject({

@@ -103,6 +103,18 @@ describe("pageFactsFrom", () => {
     });
   });
 
+  it("keeps a file:// page's path untemplated, marked as a file and with no host", () => {
+    const page = pageFactsFrom(answer({ href: "file:///fixtures/app%201/7/index.html?t=1#x" }));
+    expect(subActionPageSchema.parse(page)).toEqual({
+      route: "/fixtures/app%201/7/index.html",
+      scheme: "file",
+      title: "Verify email",
+      viewport: { width: 1280, height: 800 },
+      alert: true,
+      structHash: createHash("sha256").update(outline).digest("hex").slice(0, 16),
+    });
+  });
+
   it("states no structure for an empty outline instead of hashing nothing", () => {
     expect(pageFactsFrom(answer({ outline: "" }))?.structHash).toBe("");
   });
@@ -110,6 +122,8 @@ describe("pageFactsFrom", () => {
   const unusable: Array<[string, unknown]> = [
     ["a non-http page", answer({ href: "about:blank" })],
     ["a non-string answer", { title: "x" }],
+    ["a file:// page on a remote host", answer({ href: "file://share.example/app/index.html" })],
+    ["a file:// path past the route bound", answer({ href: `file:///${"d/".repeat(300)}x.html` })],
     ["malformed JSON", "{"],
     ["a zero viewport", answer({ width: 0 })],
     ["a fractional viewport", answer({ height: 800.5 })],
