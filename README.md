@@ -39,7 +39,8 @@ Feature: Session sanity
 
 ## Getting started
 
-Follow the **[Getting started guide](docs/guides/getting-started.md)** to scaffold a project, run five browser scenarios in real Chromium (no model key required), inspect the screenshots, and watch Attest catch a bug (~10 minutes).
+- **In your own repo (fastest path):** Follow **[Your first Attest test in your repo](docs/guides/getting-started-for-your-team.md)** to install Attest, run `attest init`, let your coding agent test your latest UI change, open the HTML report, and optionally upload it to SageOx.
+- **Hands-on tutorial from scratch:** Follow the **[Getting started guide](docs/guides/getting-started.md)** to scaffold a project, run five browser scenarios in real Chromium (no model key required), inspect the screenshots, and watch Attest catch a bug (~10 minutes).
 
 Requires **Node.js 22.15 or newer** and **Apple Silicon macOS** or **ARM64 Linux with `/dev/kvm`** ([other hosts](docs/guides/platforms.md)).
 
@@ -200,6 +201,7 @@ Attest ships the export format and SDK call, not a hosted upload service. See **
 
 ### Start here
 
+- [Your first Attest test in your repo](docs/guides/getting-started-for-your-team.md) — install Attest in an existing repo, let your coding agent create and run a BDD test for your latest UI change, inspect the report, and upload to SageOx
 - [Getting started](docs/guides/getting-started.md) — write five Gherkin scenarios for a browser app, let your coding agent wire them in Chromium, inspect the screenshots, and catch a real bug
 - [Glossary](docs/guides/glossary.md) — one-line definitions for every Attest term
 - [Platforms, status and known limits](docs/guides/platforms.md) — supported hosts, known limits, and bringing your own backend
