@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-07
+
 ### Added
 
 - Attest reads the program status ([OSC 7501](https://www.superlogical.com/rex/docs/build/program-status))
@@ -70,8 +72,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   placed by its declared fixture location. The export leaves out a page at
   any other path, so a host path never reaches `screens.json`.
 
-## [0.0.23] - 2026-11-30
-
 ## [0.1.0] - 2026-12-04
 
 Initial public release of Attest (`@sageox/attest`).
@@ -88,4 +88,5 @@ Initial public release of Attest (`@sageox/attest`).
 - **Exports for other tools**: `exportFrozenRun` freezes a run directory with `run.json` and `screens.json`.
 - **Platforms**: Node.js 22.15 or newer, on Apple Silicon macOS or ARM64 Linux with `/dev/kvm`.
 
+[0.2.0]: https://github.com/sageox/attest/releases/tag/v0.2.0
 [0.1.0]: https://github.com/sageox/attest/releases/tag/v0.1.0

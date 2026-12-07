@@ -177,6 +177,7 @@ if (reason === null) {
           enforcesNetworkAllowlist: true,
           supportsRealBrowser: true,
           supportsSessionFixtures: true,
+          supportsExecutorPackages: true,
         },
         secrets: {
           supported: false,
