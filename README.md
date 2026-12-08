@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Node.js 22.15+](https://img.shields.io/badge/node-22.15%2B-brightgreen)](#install)
 
-**Give your coding agent a target it can see.** Describe the experience your users should have in plain-English Gherkin. Claude Code, Codex or any coding agent builds until Attest proves it, with screenshots for every step.
+**Give your coding agent a target it can see.** Describe the experience your users should have in plain-English Gherkin. Claude Code, Codex or any coding agent builds until Attest proves it, with evidence for every step.
 
 Each scenario runs as a real end-to-end test in its own isolated sandbox, against your web app, CLI, terminal program, REST API or an executor you write, and ends in a verdict with the evidence behind it.
 
@@ -34,7 +34,7 @@ Feature: Session sanity
 
 ## Why Attest?
 
-- **A target for your coding agent:** A unit test tells an agent the code runs; a scenario tells it what the user must see. It iterates until the report proves it, and you review screenshots, not diffs.
+- **A target for your coding agent:** A unit test tells an agent the code runs; a scenario tells it what the user must see. It iterates until the report proves it, and you review the evidence, not diffs.
 - **Plain English anyone can read:** Scenarios are standard Gherkin (`Given / When / Then`). Product managers, designers, and reviewers read what the product should do; CSS selectors and plumbing stay in TypeScript drivers.
 - **One isolated sandbox per persona:** Every user in a multi-user scenario gets their own filesystem, browser, and allowlisted network — discarded when the scenario ends.
 - **Visual proof, not just green checkmarks:** Open the offline HTML report with `attest report` (or `attest exec --report`) to inspect the evidence for each step, such as a browser screenshot, an HTTP exchange, or a redacted command transcript.
