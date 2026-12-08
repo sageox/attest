@@ -4,7 +4,9 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Node.js 22.15+](https://img.shields.io/badge/node-22.15%2B-brightgreen)](#install)
 
-**Attest turns plain-English Gherkin scenarios into real end-to-end tests — and hands back a verdict with the visual evidence behind it.** Each scenario runs in its own isolated sandbox against your web app, CLI, REST API, or an executor you write.
+**Give your coding agent a target it can see.** Describe the experience your users should have in plain-English Gherkin. Claude Code, Codex or any coding agent builds until Attest proves it, with evidence for every step.
+
+Each scenario runs as a real end-to-end test in its own isolated sandbox, against your web app, CLI, terminal program, REST API or an executor you write, and ends in a verdict with the evidence behind it.
 
 **See it on a real project:** [Attest runs against Home Assistant](https://sageox.ai/repo/repo_01a1be54-dc56-74f1-a213-f1e72c782e4f/attest?run=bdd_01a206d7-ce78-70dc-b899-c8e6b50c552a), the open-source home automation platform, with every step's evidence.
 
@@ -32,10 +34,11 @@ Feature: Session sanity
 
 ## Why Attest?
 
+- **A target for your coding agent:** A unit test tells an agent the code runs; a scenario tells it what the user must see. It iterates until the report proves it, and you review the evidence, not diffs.
 - **Plain English anyone can read:** Scenarios are standard Gherkin (`Given / When / Then`). Product managers, designers, and reviewers read what the product should do; CSS selectors and plumbing stay in TypeScript drivers.
 - **One isolated sandbox per persona:** Every user in a multi-user scenario gets their own filesystem, browser, and allowlisted network — discarded when the scenario ends.
 - **Visual proof, not just green checkmarks:** Open the offline HTML report with `attest report` (or `attest exec --report`) to inspect the evidence for each step, such as a browser screenshot, an HTTP exchange, or a redacted command transcript.
-- **Built for AI coding agents:** Write the scenarios, let your coding agent wire the step definitions and drivers using the shipped Attest skill, and iterate until the report proves it works.
+- **Agents wire the plumbing:** The shipped Attest skill lets your coding agent write the step definitions and drivers; you write and review the Gherkin.
 
 ## Executors
 
