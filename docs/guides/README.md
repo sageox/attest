@@ -6,7 +6,8 @@ Start with one of the tutorials below, then jump to the executor or safety refer
 
 | Guide | What you will learn |
 |---|---|
-| [Getting started](getting-started.md) | Write five Gherkin scenarios for a real browser app with no model key, let your agent wire them up, inspect screenshots, and catch a real bug |
+| [Your first Attest test in your repo](getting-started-for-your-team.md) | Fastest path for your team: install Attest, run `attest init`, let your coding agent test your latest UI change, open the HTML report, and upload to SageOx |
+| [Getting started](getting-started.md) | Hands-on tutorial: write five Gherkin scenarios for a real browser app with no model key, let your agent wire them up, inspect screenshots, and catch a real bug |
 | [Glossary](glossary.md) | One-line definitions for every term used across the docs, CLI, and source |
 | [Platforms, status and known limits](platforms.md) | Supported hosts, current limits, what installing brings, and how to bring your own sandbox backend |
 

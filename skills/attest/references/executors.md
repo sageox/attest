@@ -42,6 +42,9 @@ The human guide is
 - [ ] `browser: "render"` only if the factory draws with
       `createScreenCapturer`. It costs every session a Chromium launch.
 - [ ] `"type": "module"` and an `exports` map with an `import` condition.
+- [ ] Named with the recommended prefix `@<scope>/attest-exec-<name>` (never
+      `attest-driver-`), decided before the first publish: npm names are permanent.
+- [ ] `keywords` includes `attest-executor`, so the catalog's npm search finds it.
 - [ ] The README tells adopters: `npm install --save-dev <package>`, then
       `app.registerExecutor(<executor>)`.
 
@@ -74,8 +77,18 @@ The human guide is
 ## Verify before publishing
 
 - [ ] Unit-test the factory by calling it directly with a stub `resources`.
+- [ ] A device or host service is reached over HTTPS by a publicly resolvable
+      hostname listed in `session.allowHosts`; its token is an approved secret;
+      no certificate pin for that host. See
+      [Reaching a device or service outside the session](../../../docs/guides/writing-runners.md#reaching-a-device-or-service-outside-the-session).
+- [ ] Red-first tests: token sent, token never in outcomes or run files,
+      service error fails the step, uncertain actions not retried, unreachable
+      host names both causes.
 - [ ] In a fresh project, `npm install` the packed tarball (`npm pack`),
       register the executor, and run `npx attest exec` against a scenario that
-      dispatches to it. The session boots only if the package binds.
+      dispatches to it. The session boots only if the package binds. Without
+      the device, the package's own "unreachable" diagnostic proves it ran.
+- [ ] Optional, from the host: a read-only smoke call against the real
+      device that prints only pass or fail.
 - [ ] List it in the catalog:
       [Community executor packages](../../../docs/guides/runner-catalog.md#community-executor-packages).

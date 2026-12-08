@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Masking no longer hides clean values in a session that learned thousands
+  of similar ones**: a sensitive response listing thousands of links on one
+  origin made later clean URLs on that origin read `<redacted-secret>`. A cut
+  secret is now looked up among those that share its opening instead of
+  compared with each one ([#7](https://github.com/sageox/attest/issues/7)).
+
+## [0.2.0] - 2026-12-07
+
 ### Added
 
 - Attest reads the program status ([OSC 7501](https://www.superlogical.com/rex/docs/build/program-status))
@@ -64,13 +74,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Masking no longer hides clean values in a session that learned thousands
-  of similar ones**: a sensitive response listing thousands of links on one
-  origin made later clean URLs on that origin read `<redacted-secret>`. A cut
-  secret is now looked up among those that share its opening instead of
-  compared with each one ([#7](https://github.com/sageox/attest/issues/7)).
-
-## [0.0.23] - 2026-11-30
+- Screenshots of a staged HTML fixture (`session.baseUrl` at
+  `file:///fixtures/...`) now appear in published Flows. Before, the run
+  published but Flows showed "No screens for this run". A `file://` page is
+  placed by its declared fixture location. The export leaves out a page at
+  any other path, so a host path never reaches `screens.json`.
 
 ## [0.1.0] - 2026-12-04
 
@@ -88,4 +96,5 @@ Initial public release of Attest (`@sageox/attest`).
 - **Exports for other tools**: `exportFrozenRun` freezes a run directory with `run.json` and `screens.json`.
 - **Platforms**: Node.js 22.15 or newer, on Apple Silicon macOS or ARM64 Linux with `/dev/kvm`.
 
+[0.2.0]: https://github.com/sageox/attest/releases/tag/v0.2.0
 [0.1.0]: https://github.com/sageox/attest/releases/tag/v0.1.0
