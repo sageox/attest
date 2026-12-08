@@ -439,9 +439,10 @@ the sections below explain each rule.
 
 ```json
 {
-  "name": "@acme/attest-executor-serial",
+  "name": "@acme/attest-exec-serial",
   "version": "1.0.0",
   "type": "module",
+  "keywords": ["attest-executor"],
   "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
   "files": ["dist"],
   "dependencies": { "zod": "^4.0.0" },
@@ -457,6 +458,8 @@ the sections below explain each rule.
 | `optionalDependencies` | Never staged, even when `dependencies` also names the package. Put native addons here and fall back without them. |
 | `files` | What sessions receive, as npm would publish it. Credential and VCS files never ship. |
 | `exports` | The factory is a named export of the root entry. Subpaths are not importable. |
+| `name` | Use the recommended prefix: `@<scope>/attest-exec-<what-it-drives>`, such as `@acme/attest-exec-serial`. Never `attest-driver-`: a driver is a project's verb module. |
+| `keywords` | Include `attest-executor`. It is how adopters find your package: the catalog links an npm search for it. |
 
 <details><summary>Why dependencies must be pure JavaScript</summary>
 
@@ -497,7 +500,7 @@ import { defineExecutor } from "@sageox/attest";
 export const serialExecutor = defineExecutor({
   id: "serial",
   defaults: { port: "/dev/ttyUSB0" },
-  runtime: { module: "@acme/attest-executor-serial", exportName: "createSerialExecutor" },
+  runtime: { module: "@acme/attest-exec-serial", exportName: "createSerialExecutor" },
   // Only if the factory draws screens with createScreenCapturer.
   browser: "render",
   actions: {},
@@ -577,9 +580,111 @@ export function createSerialExecutor(
 
 ### List it in the catalog
 
-Open a pull request adding a row to the
-[community executors](runner-catalog.md#community-executor-packages) table:
-the package name, what it drives, and the platforms its dependencies load on.
+Two steps, so adopters can find it:
+
+- **Tag it:** `"keywords": ["attest-executor"]` puts it in the catalog's npm
+  search the day you publish.
+- **List it:** open a pull request adding a row to the
+  [community executors](runner-catalog.md#community-executor-packages) table:
+  the package name, what it drives, and the platforms its dependencies load on.
+
+## Reaching a device or service outside the session
+
+Executors run inside the session's Linux microVM. A phone on a USB cable, a
+bench instrument or a simulator on the host is out of reach. Talk to it through
+a service on the host instead, over HTTPS.
+
+| Rule | Why |
+|---|---|
+| Serve the device over **HTTPS with a resolvable hostname**, and list it in `session.allowHosts` | The allowlist matches the TLS server name. Plain HTTP under an armed allowlist hangs silently. |
+| Use a name **public DNS can resolve** (a DNS record or a Tailscale name), not `*.local` or an IP | The guest resolves names through public DNS, so mDNS names never resolve. An IP address sends no server name, which only `allowAllHosts` admits. |
+| Pass the service's token as an **approved secret**, resolved with `{ fromEnv }` | It reaches the session as a placeholder the backend's proxy swaps for the real value on the wire. The value never enters the VM. |
+| **Don't pin the certificate** of a host that receives an approved secret | The proxy terminates TLS for that host to swap the secret in, so the session sees the proxy's certificate and a pin never matches. |
+| **Never auto-retry** an action whose effect is uncertain | A tap or a sent message that timed out may have landed. Fail with the device's own delivery state and let the scenario decide. |
+
+Three pieces make the token work. Without the first two the session refuses
+to start or the service gets an unresolved value; without the third the
+factory never sees it.
+
+```ts
+// attest.server.ts (the adopter's project)
+const app = createAttestApp({
+  // ...project, compiler, personas...
+  session: {
+    env: { DEVICE_URL: "https://device-host.example.com/mcp" },
+    secretNames: ["DEVICE_TOKEN"], // 1. declare the approved name
+    allowHosts: ["device-host.example.com"],
+  },
+});
+app.useSessionProvider(
+  shuruProvider({
+    // 2. bind it to the one host that may receive it
+    secrets: { DEVICE_TOKEN: { env: "DEVICE_TOKEN", hosts: ["device-host.example.com"] } },
+  }),
+);
+```
+
+```ts
+// 3. the package's session factory: a custom executor resolves `{ fromEnv }`
+// itself, from the session's approved env, never the host's process.env.
+const token = resources.env[config.token.fromEnv];
+if (token === undefined) {
+  // name both causes: not declared in secretNames, or declared but unset on the host
+}
+```
+
+<details><summary>Images from a device, today</summary>
+
+- The public evidence path is `createScreenCapturer`, which draws email HTML
+  and terminal text. There is no public way yet to attach a device's own
+  image (ADR-008 D2, D5).
+- Return the image's metadata (type, size, SHA-256) in `raw` with a warning
+  diagnostic. Don't wrap a photo in an email: the report would file it as one.
+
+</details>
+
+<details><summary>Worked case: a real iPhone through iphone-control</summary>
+
+- iphone-control runs on the Mac with the phone attached and serves MCP at
+  `/mcp` over HTTPS, behind a bearer token, with a self-signed certificate.
+- The executor package is a small MCP-over-HTTP client in the session: zod is
+  its only runtime dependency, because every dependency is staged into every
+  session.
+- Its failures name both causes, for example "the Mac's viewer is not
+  running" and "its host is missing from `session.allowHosts`".
+
+</details>
+
+## Testing an executor package
+
+Prove the package from the inside out, cheapest first.
+
+| Layer | What it proves |
+|---|---|
+| **Unit, with a fake service** in-process (`node:http`/`node:https`) | Request shape, auth header, response framing, errors. Cover every response format the real service uses. |
+| **Red-first for each guarantee** | Break it, watch the test fail, restore it. A test nobody watched fail may not be able to. |
+| **Packed tarball in a fresh project**, then `attest exec` | The package stages and binds in a real session. Without the device, expect the package's own "unreachable" diagnostic: it proves your code ran in the VM. |
+| **Read-only smoke against the real device**, from the host | The real service and your client agree. Call only a status-style tool, and print pass or fail, never screen content. |
+
+Guarantees worth a red-first test each:
+
+- The token is sent on every request.
+- The token never appears in any outcome, diagnostic or run file.
+- A service error fails the step with a diagnostic.
+- An uncertain action is not retried.
+- An unreachable host names both causes.
+
+<details><summary>Small traps</summary>
+
+- **A payload key named `then`** can trigger a lint warning, but `await` treats
+  the object as a thenable only if that value is callable. A JSON data field
+  named `then` is safe.
+- **Text the service localizes** (status lines, error text) breaks parsers in
+  other locales. Prefer structured fields, and test every language you parse.
+- **A personal device leaks personal data** into evidence. Test on a dedicated
+  device, and keep real-device output out of anything you publish.
+
+</details>
 
 ## Where to take it from here
 

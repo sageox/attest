@@ -37,6 +37,24 @@ Feature: Session sanity
 - **Visual proof, not just green checkmarks:** Open the offline HTML report with `attest report` (or `attest exec --report`) to inspect the evidence for each step, such as a browser screenshot, an HTTP exchange, or a redacted command transcript.
 - **Built for AI coding agents:** Write the scenarios, let your coding agent wire the step definitions and drivers using the shipped Attest skill, and iterate until the report proves it works.
 
+## Executors
+
+An executor is what a step drives. These are the most used; each links to its guide.
+
+<!-- Up to 8 rows: built-ins first, then community packages by npm weekly downloads.
+     The full list, with how to add yours, lives in docs/guides/runner-catalog.md. -->
+
+| Executor | What it drives | Ships |
+|---|---|---|
+| [`web`](docs/guides/web-actions.md) | A real Chromium: click, fill, wait, inspect, opt-in AI steps | Built in |
+| [`cli`](docs/guides/live-cli-processes.md) | Commands and long-running processes, with redacted transcripts | Built in |
+| [`rest-api`](docs/guides/rest-targets.md) | HTTP APIs, with a recorded request ladder | Built in |
+| [`tui`](docs/guides/terminal-programs.md) | Interactive terminal programs in a real PTY, screenshotted | Built in |
+| [`screen`](docs/guides/rendered-screens.md) | Emails and terminal output drawn as screenshots | Built in |
+| [`judge`](docs/guides/semantic-judgment.md) | Text scored by a language model against a threshold you set | Built in |
+
+**[See more…](docs/guides/runner-catalog.md)**: the full catalog, community packages, and [every package on npm](https://www.npmjs.com/search?q=keywords%3Aattest-executor). Building one? Read [Writing a custom executor](docs/guides/writing-runners.md).
+
 ## Getting started
 
 - **In your own repo (fastest path):** Follow **[Your first Attest test in your repo](docs/guides/getting-started-for-your-team.md)** to install Attest, run `attest init`, let your coding agent test your latest UI change, open the HTML report, and optionally upload it to SageOx.
