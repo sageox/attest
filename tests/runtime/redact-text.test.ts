@@ -967,6 +967,16 @@ describe("masking depends on the text, never on how much the session has learned
     expect(out.endsWith(`${"z".repeat(8)}`)).toBe(false);
   });
 
+  it("leavesARunOfASecretsOwnCharacterReadableWhenItEndsDifferently", () => {
+    // Each place in the run agrees with the secret for hundreds of characters
+    // before the last one differs, so reading from the opening at every place
+    // would spend the budget and mask the clean text unread.
+    const secret = `${"0".repeat(287)}2`;
+    const text = `${"0".repeat(255)}1`;
+    for (const redact of [createSecretRedactor([secret]), createSecretValueRedactor([secret])])
+      expect(redact(text)).toBe(text);
+  });
+
   it("staysBoundedWhenAThousandSecretsShareAnOpeningTheTextRepeats", () => {
     // Every opening in the text is a cut prefix of all 1,000 secrets: one span
     // per place, not one per secret (5,000,000 spans would exhaust the heap).

@@ -1295,6 +1295,11 @@ function eachDecodedView(raw: string, visit: (view: View) => boolean): boolean {
 
 /** Below this many characters, a cut prefix of a secret is too short to call its. */
 const MIN_CUT_PREFIX = 8;
+// Groups this small compare each secret, last characters first: a run of one
+// character against a secret of the same run fails that check at once, where a
+// binary search reads the whole run at every place. Larger groups binary-search,
+// where comparing each secret would cost the group's size at every place.
+const SMALL_CUT_GROUP = 8;
 // Where evidence cuts text and says so: `…`, `…[truncated to N bytes]`, `… [truncated]`.
 // Only an ellipsis that marks a cut: before `[truncated…]` (bodies), `<truncated>`
 // (captured network URLs), a closing quote, or the end.
@@ -1420,6 +1425,21 @@ function cutSecretSpans(
   const continuesPast = (group: CutGroup, at: number, end: number): boolean => {
     const { sorted, sharedWithLow, sharedWithHigh } = group;
     const length = end - at;
+    if (sorted.length <= SMALL_CUT_GROUP) {
+      const last = raw.slice(end - MIN_CUT_PREFIX, end);
+      for (const literal of sorted) {
+        if (literal.length <= length) continue;
+        work += 1;
+        if (!literal.startsWith(last, length - MIN_CUT_PREFIX)) continue;
+        // The opening and the last characters agree; read what lies between.
+        const upTo = length - MIN_CUT_PREFIX;
+        let k = MIN_CUT_PREFIX;
+        while (k < upTo && literal.charCodeAt(k) === raw.charCodeAt(at + k)) k += 1;
+        work += k - MIN_CUT_PREFIX;
+        if (k >= upTo) return true;
+      }
+      return false;
+    }
     // How many characters the text shares with the secret last compared.
     let agrees = 0;
     // Whether sorted[i] sorts after the text: it differs upward, or runs on
