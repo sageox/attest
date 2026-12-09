@@ -1,7 +1,7 @@
 import type { Diagnostic, EvidenceRef } from "../contracts/diagnostic.js";
 import type { JsonObject, JsonValue } from "../contracts/json.js";
 import { verbIdSchema } from "../contracts/run-spec.js";
-import type { LlmUsage, SubActionRecord } from "../contracts/runtime-envelope.js";
+import type { LlmUsage, SubActionPage, SubActionRecord } from "../contracts/runtime-envelope.js";
 import type {
   AnyInteractionAction,
   ExecutorContext,
@@ -241,6 +241,26 @@ export interface DispatchDeps {
   evidence?: EvidenceSink;
   diagnostics?: DiagnosticSink;
   llm?: LlmUsageSink;
+  /** The native screen an executor's evidence writer wrote at a path, if any. */
+  writtenScreen?: (path: string) => SubActionPage | undefined;
+}
+
+/**
+ * A screen written through an executor's evidence writer places the row when
+ * the executor stated no page itself. Two different screens leave it
+ * unplaced: a row has one page, and the run map would file both captures
+ * under it.
+ */
+function writtenPage(
+  evidence: readonly EvidenceRef[],
+  lookup: DispatchDeps["writtenScreen"],
+): SubActionPage | undefined {
+  if (lookup === undefined) return undefined;
+  const pages = evidence.flatMap((ref) => lookup(ref.path) ?? []);
+  const first = pages[0];
+  return first !== undefined && pages.every((page) => page.route === first.route)
+    ? first
+    : undefined;
 }
 
 /** Builds the `dispatch` function that routes actions to executor instances. */
@@ -297,6 +317,7 @@ export function createDispatch(deps: DispatchDeps): VerbContext["dispatch"] {
     // `llm` is null unless the executor declared the action model-driven.
     if (handle !== undefined) {
       const detail = outcome.subAction;
+      const page = detail?.page ?? writtenPage(outcome.evidence ?? [], deps.writtenScreen);
       handle.settle({
         label: detail?.label ?? reservedLabel,
         status: outcome.status,
@@ -318,7 +339,7 @@ export function createDispatch(deps: DispatchDeps): VerbContext["dispatch"] {
                 })),
               },
         evidence: outcome.evidence ?? [],
-        ...(detail?.page === undefined ? {} : { page: detail.page }),
+        ...(page === undefined ? {} : { page }),
         ...(detail?.highlight === undefined ? {} : { highlight: detail.highlight }),
       });
     }
@@ -353,6 +374,7 @@ export function createVerbContext(
       ...(deps.diagnostics !== undefined ? { diagnostics: deps.diagnostics } : {}),
       ...(deps.llm !== undefined ? { llm: deps.llm } : {}),
       ...(deps.subActions !== undefined ? { subActions: deps.subActions } : {}),
+      ...(deps.writtenScreen !== undefined ? { writtenScreen: deps.writtenScreen } : {}),
     }),
     state: deps.state ?? createSessionState(),
     timeline,

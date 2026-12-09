@@ -19,6 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   CPU. `attest init` still registers the Shuru backend but puts the `kvm` group
   step first, and `attest exec` refuses before staging anything, with the same
   fix, instead of failing inside the VM boot.
+- An executor can attach its own evidence: `resources.evidence.write(name,
+  payload, format)` lands a PNG, JPEG, WebP, text, log, JSON or JSONL file in
+  the executor's own channel, masked with the session's secrets, and the
+  report draws a PNG in the action's sub-action row.
+  `resources.secrets.learn(values)` adds a value the executor minted to the
+  session's mask. A PNG written with `screen: { kind: "native", name }` is
+  placed in the published run map by that screen name. See
+  [Attaching your own evidence](docs/guides/writing-runners.md#attaching-your-own-evidence).
 
 ### Fixed
 

@@ -89,7 +89,10 @@ export interface BrowserEvidenceOptions {
  * matches by extension, so a temp file left by a crash is never listed or
  * pulled as a session artifact.
  */
-async function writeFileAtomically(target: string, bytes: Uint8Array | string): Promise<void> {
+export async function writeFileAtomically(
+  target: string,
+  bytes: Uint8Array | string,
+): Promise<void> {
   const tmp = join(dirname(target), `.${basename(target)}.${randomUUID()}.tmp`);
   try {
     await writeFile(tmp, bytes);
