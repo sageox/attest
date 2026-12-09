@@ -6,18 +6,19 @@ Where Attest runs, what is not finished yet, and what installing it brings with 
 
 Attest is **experimental and pre-1.0**: the CLI, config and report formats may change between minor versions.
 
-| | macOS, Apple Silicon | Linux ARM64 with `/dev/kvm` | macOS Intel, Linux x86-64, Linux without KVM, Windows |
+| | macOS, Apple Silicon | Linux ARM64 or x86-64, with `/dev/kvm` | macOS Intel, Linux without KVM, Windows |
 |---|---|---|---|
 | Install, author scenarios, `attest compile` / `verify`, read reports (`attest report`) | Yes | Yes | Yes |
 | Run scenarios (`attest exec`) with the bundled [Shuru](https://github.com/superhq-ai/shuru) microVM backend | Yes | Yes | No: [bring your own backend](#sessions-and-backends) |
 | Web scenarios (real Chromium; AI steps optional) | Experimental | Experimental | No |
 
-Every scenario runs inside its own microVM, and Shuru boots one only on those two hosts. Everything up to running works wherever Node.js runs.
+Every scenario runs inside its own microVM, and Shuru boots one only on those hosts. Its Linux support, on either CPU, is experimental upstream. On Linux, your user must also be able to open `/dev/kvm`, usually by joining the `kvm` group; `attest init` and `attest exec` name the fix when it cannot. Everything up to running works wherever Node.js runs.
 
 ## Known limits
 
 Known limits of this release:
 
+- **On Linux, keep Shuru's data directory on btrfs or XFS.** Shuru clones each session's disk with reflinks; on ext4 it copies the whole image instead, which [Shuru's README](https://github.com/superhq-ai/shuru#readme) puts at about ten seconds per boot rather than one.
 - **Windows is untested.** Nothing is run on Windows in CI or before a release, including opening a report. Expect rough edges and please report them.
 - **Node.js 22.0 to 22.14 is untested.** Those releases load your app module through an older Node API that no test covers. Use Node.js 22.15 or newer.
 - **About 16 or more sessions at once can fail a healthy step.** Past that, in-flight responses can exceed a fixed host budget and the step fails with "retry later" ([#4](https://github.com/sageox/attest/issues/4)). Keep `--sessions` at 12 or lower.
@@ -32,7 +33,7 @@ Web scenarios are experimental and run real Chromium inside each session microVM
 
 Each scenario runs in a session on the backend your project registers with `app.useSessionProvider(...)`, or the command fails. Attest has **no default backend**: a project that registers none gets a message naming the fix. It never falls back to running your tests in the host process, where there is no isolation and no network allowlist to enforce ([ADR-004, decision 11](../adr/004-backend-adapters-are-swappable-behind-one-contract.md#11-there-is-no-default-backend-a-session-runs-on-a-configured-one-or-the-command-fails)).
 
-The backend this package bundles is Shuru (`@sageox/attest/backends/shuru`), a microVM sandbox for Apple Silicon macOS and ARM64 Linux with `/dev/kvm`.
+The backend this package bundles is Shuru (`@sageox/attest/backends/shuru`), a microVM sandbox for Apple Silicon macOS and for ARM64 or x86-64 Linux with `/dev/kvm`.
 
 **On any other host you supply your own backend.** That means implementing the `SessionProvider` type exported from `@sageox/attest`. Be aware of what that costs today: the contract is unstable before 1.0, there is no guide for it yet, and [ADR-004](../adr/004-backend-adapters-are-swappable-behind-one-contract.md) is its only specification. The bundled Shuru backend under `src/backends/shuru/` is the working example.
 

@@ -23,6 +23,7 @@ import {
   GUEST_FAKE_AUDIO_CAPTURE_PATH,
   GUEST_FIXTURES_DIR,
 } from "../../../src/backends/shuru/config.js";
+import { requireKvmAccess } from "../../../src/backends/shuru/preflight.js";
 import {
   SESSION_PROTOCOL_VERSION,
   SESSION_TOKEN_HEADER,
@@ -105,6 +106,8 @@ interface FakeDaemon {
   checkpointExists?: boolean;
   /** The real probe over a scripted listing, in place of the fixed answer above. */
   checkpointProbe?: ShuruLauncher["checkpointExists"];
+  /** Absent models a launcher that boots nothing and so checks no host. */
+  requireHost?: ShuruLauncher["requireHost"];
   argv?: string[][];
 }
 
@@ -189,6 +192,7 @@ const descriptorSchema = z
 function fakeLauncher(daemon: FakeDaemon): ShuruLauncher {
   return {
     requireBinary: () => "/nonexistent/shuru",
+    ...(daemon.requireHost !== undefined ? { requireHost: daemon.requireHost } : {}),
     version: async () => "shuru 0.11.0-fake",
     ...(daemon.checkpointProbe !== undefined ? { checkpointExists: daemon.checkpointProbe } : {}),
     ...(daemon.checkpointExists !== undefined
@@ -657,6 +661,29 @@ describe("first-run failure paths are refused with their remedy, not a VM-side s
     );
     // The refusal says what Shuru listed, so a wrong one can be told from a right one.
     expect((failure as Error).message).toContain('named 1 checkpoint, none of them "attest-base"');
+    expect(launched).toHaveLength(0);
+    expect(sessionStagingDirs(stagingRoot)).toHaveLength(0);
+  });
+
+  it("refusesAHostThatCannotBootAMicroVmBeforeStagingOrAnySpawn", async () => {
+    const stagingRoot = tempDirWithAFile("shuru-gate-no-kvm-");
+    const launched: FakeChild[] = [];
+    const failure = await provider(
+      {
+        helloFor: (sid) => freshHello(sid),
+        launched,
+        checkpointExists: true,
+        requireHost: () => requireKvmAccess("linux", () => "denied"),
+      },
+      { stagingRoot },
+    )
+      .provision(spec("gate-no-kvm"))
+      .catch((err: Error) => err);
+    // Adapter failures reach the caller through the redaction wrapper, as messages.
+    expect((failure as Error).message).toContain(
+      "this user cannot open /dev/kvm for reading and writing",
+    );
+    expect((failure as Error).message).toContain('sudo usermod -aG kvm "$USER"');
     expect(launched).toHaveLength(0);
     expect(sessionStagingDirs(stagingRoot)).toHaveLength(0);
   });

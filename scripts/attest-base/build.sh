@@ -31,7 +31,7 @@ done
 
 command -v shuru >/dev/null 2>&1 || {
   # The hint is gated on OS, arch and (on Linux) /dev/kvm: Homebrew publishes no
-  # ARM64 Linux build and Shuru ships no x86 build, so the wrong install line
+  # Linux build and Shuru ships no Intel Mac build, so the wrong install line
   # installs a binary that cannot boot this image.
   host_os="$(uname -s)"
   host_desc="$host_os $(uname -m)"
@@ -40,7 +40,7 @@ command -v shuru >/dev/null 2>&1 || {
     "Darwin arm64")
       install_hint="brew tap superhq-ai/tap && brew install shuru"
       ;;
-    "Linux aarch64" | "Linux arm64")
+    "Linux aarch64" | "Linux arm64" | "Linux x86_64")
       # The microVM boots through KVM, so a container or nested guest with no
       # /dev/kvm cannot run this image either.
       if [ -e /dev/kvm ]; then
@@ -51,7 +51,7 @@ command -v shuru >/dev/null 2>&1 || {
       ;;
   esac
   if [ -z "$install_hint" ]; then
-    echo "shuru does not run on $host_desc: attest-base needs Apple Silicon macOS or ARM64 Linux with /dev/kvm." >&2
+    echo "shuru does not run on $host_desc: attest-base needs Apple Silicon macOS, or ARM64 or x86-64 Linux with /dev/kvm." >&2
     echo "Build the image on one of those hosts, or register a session backend of your own (the platform limit is the adapter's, not Attest's)." >&2
     exit 1
   fi

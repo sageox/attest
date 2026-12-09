@@ -33,9 +33,8 @@ jobs:
       matrix:
         # The engines floor (22) and the current release (26).
         node: [22, 26]
-    # ARM64 is required, not a cost preference: the Shuru runtime ships only for
-    # macOS (Apple Silicon) and Linux ARM64, so x86 would validate a platform
-    # the product does not run on.
+    # ARM64 is the CPU of Apple Silicon, the host maintainers qualify releases
+    # on. x86-64 Linux is covered by the real-VM job below.
     runs-on: ubuntu-24.04-arm
     steps:
       - name: Checkout
@@ -135,6 +134,82 @@ jobs:
         # One file at a time: the runner has 2 vCPUs, and several Chromium
         # instances side by side starve the suites' timing budgets.
         run: pnpm exec vitest run tests/browser --no-file-parallelism
+
+  vm-x86-64:
+    name: real-VM suites (Shuru, x86-64 Linux)
+    # The one job that boots real microVMs: GitHub's x86-64 Linux runners can
+    # expose /dev/kvm, its ARM64 runners cannot. ATTEST_REQUIRE_TIER1 turns a
+    # missing shuru, image or dist/ into a failure, so this job cannot go green
+    # by skipping.
+    runs-on: ubuntu-24.04
+    # Each boot copies the session disk on the runner's ext4 (no reflinks), so
+    # the suites run several times slower than on a developer's btrfs or APFS.
+    timeout-minutes: 45
+    env:
+      SHURU_VERSION: 0.13.0
+      # The release asset's own sha256 digest, as GitHub reports it.
+      SHURU_SHA256: 7971ad0536d316e03e39f24d6d2b1a506c5d5e4aef303606cdffb1969d1528ad
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Open /dev/kvm to the runner user
+        # The device exists on hosted x86-64 runners but is root-only until a
+        # udev rule widens it; the final test fails the job if it did not.
+        # `trigger` only queues the change, so `settle` waits for udev to apply
+        # it before the test looks.
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle --timeout=30
+          ls -l /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+
+      - name: Install Shuru
+        # A pinned, checksummed release rather than upstream's install script,
+        # which installs whatever is latest.
+        run: |
+          tarball="shuru-v${SHURU_VERSION}-linux-x86_64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/superhq-ai/shuru/releases/download/v${SHURU_VERSION}/$tarball"
+          echo "${SHURU_SHA256}  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          mkdir -p "$HOME/.local/bin"
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$HOME/.local/bin" shuru
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Download Shuru's OS image
+        run: shuru init
+
+      - name: Build attest-base
+        run: scripts/attest-base/build.sh
+
+      - name: Build
+        # The session mounts dist/ as its runtime.
+        run: pnpm build
+
+      - name: Real-VM suites
+        env:
+          ATTEST_REQUIRE_TIER1: 1
+        # `tier1` selects every *.tier1.test.ts plus the harness's own tests.
+        run: pnpm exec vitest run tier1
 
   adr-gate:
     name: ADR decision-record lint

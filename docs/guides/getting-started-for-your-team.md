@@ -2,7 +2,7 @@
 
 Get a real Chromium BDD test written, running, and producing visual evidence in an existing repository in a few minutes — then optionally publish the run to SageOx for your team to review.
 
-> **Before you start:** You need **Node.js 22.15+**, **Apple Silicon macOS** or **ARM64 Linux with `/dev/kvm`** ([other hosts](platforms.md)), and a coding agent (Claude Code, Codex, or similar). Deterministic browser checks need **no LLM API key**.
+> **Before you start:** You need **Node.js 22.15+**, **Apple Silicon macOS**, or **ARM64 or x86-64 Linux with `/dev/kvm`** ([other hosts](platforms.md)), and a coding agent (Claude Code, Codex, or similar). Deterministic browser checks need **no LLM API key**.
 
 ## 1. Install Attest
 
@@ -31,7 +31,7 @@ If this is your first time running Attest on this machine, install [Shuru](https
 ```bash
 # Apple Silicon macOS:
 brew tap superhq-ai/tap && brew install shuru
-# ARM64 Linux with /dev/kvm (instead of Homebrew):
+# ARM64 or x86-64 Linux with /dev/kvm (instead of Homebrew):
 # curl -fsSL https://raw.githubusercontent.com/superhq-ai/shuru/main/install.sh | sh
 
 node_modules/@sageox/attest/scripts/attest-base/build.sh

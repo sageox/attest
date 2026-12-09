@@ -85,7 +85,8 @@ worth knowing:
   *Base-image staleness* below before turning this off.
 
 **Platform limit, and where it applies.** Shuru supports Apple Silicon macOS
-14+ and (experimentally) ARM64 Linux with `/dev/kvm`; there is no x86 build.
+14+ and (experimentally) ARM64 or x86-64 Linux with `/dev/kvm`; there is no
+build for Intel Macs or Windows.
 That limit is scoped to *this backend*, not to the package: `@sageox/attest`
 itself installs, imports, and compiles on any platform — it's only *provisioning
 a session* that needs a supported machine, and the failure arrives lazily, at

@@ -9,6 +9,8 @@
 
 import { randomBytes } from "node:crypto";
 import {
+  constants,
+  accessSync,
   chmodSync,
   existsSync,
   mkdirSync,
@@ -27,6 +29,7 @@ import { fileURLToPath } from "node:url";
 import {
   SHURU_INSTALL_COMMAND,
   SHURU_INSTALL_FALLBACK_COMMAND,
+  SHURU_KVM_GROUP_COMMAND,
   SHURU_PLATFORM_LIMIT,
 } from "./backend-wording.js";
 import { type CommandOptions, EXIT } from "./commands.js";
@@ -37,8 +40,27 @@ export interface InitPlatform {
   os: string;
   /** `process.arch` (arm64, x64, …). */
   arch: string;
-  /** Whether `/dev/kvm` is present. Only consulted on Linux, where the microVM needs it. */
-  kvm?: boolean;
+  /**
+   * What this user meets opening `/dev/kvm`. Only consulted on Linux, where
+   * the microVM needs it. Absent counts as missing.
+   */
+  kvm?: KvmAccess;
+}
+
+type KvmAccess = "usable" | "denied" | "missing";
+
+/**
+ * The CLI's own copy of the adapter's probe (ADR-004 D1). `access(2)` answers
+ * for this process's credentials, so a group joined since this login does
+ * not count yet, as it will not for the boot.
+ */
+export function kvmAccessAt(device = "/dev/kvm"): KvmAccess {
+  try {
+    accessSync(device, constants.R_OK | constants.W_OK);
+    return "usable";
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "denied";
+  }
 }
 
 export interface InitOptions {
@@ -67,11 +89,18 @@ const PROJECT_DIR = "tests/bdd";
  * compiles and then fails on first run.
  */
 function shuruRunsHere(platform: InitPlatform): boolean {
-  if (platform.arch !== "arm64") return false;
-  if (platform.os === "darwin") return true;
-  // An ARM64 Linux host without `/dev/kvm` (a container, a nested guest)
-  // cannot boot a microVM either.
-  return platform.os === "linux" && platform.kvm === true;
+  if (platform.os === "darwin") return platform.arch === "arm64";
+  // A Linux host without `/dev/kvm` (a container, a nested guest) cannot boot
+  // a microVM on either CPU. A device this user cannot open still counts: the
+  // project file is shared, and access is a per-user fix the output names.
+  return (
+    shuruBuildsForLinuxCpu(platform) && (platform.kvm === "usable" || platform.kvm === "denied")
+  );
+}
+
+/** Shuru's Linux builds: `process.arch` names, which differ from `uname -m`. */
+function shuruBuildsForLinuxCpu(platform: InitPlatform): boolean {
+  return platform.os === "linux" && (platform.arch === "arm64" || platform.arch === "x64");
 }
 
 /**
@@ -107,7 +136,7 @@ export async function initCommand(
   const platform = init.platform ?? {
     os: process.platform,
     arch: process.arch,
-    kvm: existsSync("/dev/kvm"),
+    kvm: kvmAccessAt(),
   };
 
   if (existsSync(targetDir) && !statSync(targetDir).isDirectory()) {
@@ -393,24 +422,46 @@ function packageNameFor(dir: string): string {
  */
 function nextSteps(target: string | undefined, platform: InitPlatform, supported: boolean): string {
   const cd = target === undefined || target === "." ? "" : `cd ${shellQuote(target)} && `;
-  const backend = supported
+  // Before the image build, which boots a VM too.
+  const kvmAccess: string[][] =
+    supported && platform.kvm === "denied"
+      ? [
+          [
+            `${SHURU_KVM_GROUP_COMMAND}   # then log out and back in`,
+            "   your user cannot open /dev/kvm yet, so no session can boot; most",
+            "   distributions give it to a `kvm` group (`ls -l /dev/kvm` shows the owner)",
+          ],
+        ]
+      : [];
+  const backend: string[][] = supported
     ? [
-        `  2. ${shuruInstallCommand(platform)}`,
-        "     node_modules/@sageox/attest/scripts/attest-base/build.sh   # once per machine",
-        `  3. npx --no-install attest compile --app ${PROJECT_DIR} && npx --no-install attest exec --app ${PROJECT_DIR}`,
-        "     runs the model-free cli sample; the web sample is opt-in (needs your app and",
-        `     a model key; see ${PROJECT_DIR}/README.md, "Turn on the web sample")`,
+        ...kvmAccess,
+        [
+          shuruInstallCommand(platform),
+          "   node_modules/@sageox/attest/scripts/attest-base/build.sh   # once per machine",
+        ],
+        [
+          `npx --no-install attest compile --app ${PROJECT_DIR} && npx --no-install attest exec --app ${PROJECT_DIR}`,
+          "   runs the model-free cli sample; the web sample is opt-in (needs your app and",
+          `   a model key; see ${PROJECT_DIR}/README.md, "Turn on the web sample")`,
+        ],
       ]
     : [
-        `  2. this machine cannot host the bundled session backend — ${PROJECT_DIR}/${APP_ENTRY}`,
-        "     names the two ways forward (a supported machine, or your own SessionProvider)",
-        `  3. npx --no-install attest compile --app ${PROJECT_DIR}   (authoring and compiling work here)`,
+        [
+          `this machine cannot host the bundled session backend — ${PROJECT_DIR}/${APP_ENTRY}`,
+          "   names the two ways forward (a supported machine, or your own SessionProvider)",
+        ],
+        [
+          `npx --no-install attest compile --app ${PROJECT_DIR}   (authoring and compiling work here)`,
+        ],
       ];
+  const steps = [[`${cd}npm install`], ...backend].map(([first, ...rest], index) =>
+    [`  ${index + 1}. ${first}`, ...rest.map((line) => `  ${line}`)].join("\n"),
+  );
   return [
     "",
     `Next steps (full detail in the generated ${PROJECT_DIR}/README.md):`,
-    `  1. ${cd}npm install`,
-    ...backend,
+    ...steps,
     "",
   ].join("\n");
 }
@@ -595,9 +646,9 @@ app.useSessionProvider(
 `;
 
 function unsupportedProviderBlock(platform: InitPlatform): string {
-  // The comment must be true of the host it lands on: ARM64 Linux without
-  // /dev/kvm differs from x86.
-  const why = platform.os === "linux" && platform.arch === "arm64" ? " without /dev/kvm" : "";
+  // The comment must be true of the host it lands on: on a CPU Shuru builds for,
+  // /dev/kvm is the missing piece; on any other, it is not.
+  const why = shuruBuildsForLinuxCpu(platform) ? " without /dev/kvm" : "";
   return `// NO session backend is registered here, deliberately. This project was
 // scaffolded on ${platform.os}-${platform.arch}${why}, and the bundled Shuru backend runs each
 // session in a microVM that exists only for
@@ -920,9 +971,9 @@ function sessionImageTemplate(): string {
   return `#!/usr/bin/env bash
 # Layer THIS project's session image on top of \`attest-base\`.
 #
-# \`attest-base\` is Attest's own artifact — Debian 13 arm64 plus Node and the
-# Chromium real web scenarios drive, nothing else. Its recipe ships inside the
-# installed package
+# \`attest-base\` is Attest's own artifact — Debian 13 for this machine's CPU,
+# plus Node and the Chromium real web scenarios drive, nothing else. Its recipe
+# ships inside the installed package
 # (node_modules/@sageox/attest/scripts/attest-base/build.sh) and you run it once
 # per machine. Copy nothing out of it: LAYER on top, so a framework upgrade
 # re-bases your image instead of forking it (ADR-004 decision 10).
@@ -968,18 +1019,34 @@ bundled one — \`${PROJECT_DIR}/attest.server.ts\` says exactly why and what th
 two ways forward are.`;
 
   // Host-specific on purpose: there is no install recipe for a platform the
-  // microVM cannot run on, and no Homebrew build for ARM64 Linux.
+  // microVM cannot run on, and no Homebrew build for Linux.
   const brewHost = platform.os === "darwin";
   const backendIntro = brewHost
     ? "needs the `shuru` binary and one base image:"
-    : "needs the `shuru` binary and one base image. Homebrew publishes no ARM64\nLinux build, so the binary comes from upstream's install script:";
+    : "needs the `shuru` binary and one base image. Homebrew publishes no Linux\nbuild, so the binary comes from upstream's install script:";
   const backendAlternative = brewHost
     ? `\nNo Homebrew on this machine? Upstream's install script does the same job:\n\n\`\`\`bash\n${SHURU_INSTALL_FALLBACK_COMMAND}\n\`\`\`\n`
     : "";
+  const kvmNote =
+    platform.kvm === "denied"
+      ? `**Your user cannot open \`/dev/kvm\` yet**, so no session can boot, and the
+image build below boots one too. Most distributions give the device to a \`kvm\`
+group (\`ls -l /dev/kvm\` shows the owner here). Join it, then log out and back
+in, because a group applies only to new logins:
+
+\`\`\`bash
+${SHURU_KVM_GROUP_COMMAND}
+\`\`\`
+
+The backend is registered anyway: access is a per-user fix, and
+\`attest.server.ts\` is shared with everyone who clones this project.
+
+`
+      : "";
   const backendSection = supported
     ? `## 2. Get a session backend (once per machine)
 
-Scenarios run inside a [Shuru](https://github.com/superhq-ai) microVM, which
+${kvmNote}Scenarios run inside a [Shuru](https://github.com/superhq-ai) microVM, which
 ${backendIntro}
 
 \`\`\`bash

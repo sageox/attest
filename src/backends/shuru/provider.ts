@@ -53,7 +53,7 @@ import {
   refuseSecretBoundBaseUrlUnderRealMode,
   refuseUnsetSecretUnderRealMode,
 } from "./invocation.js";
-import { requireShuruBinary, requireSupportedShuruVersion } from "./preflight.js";
+import { requireKvmAccess, requireShuruBinary, requireSupportedShuruVersion } from "./preflight.js";
 import {
   GUEST_ARTIFACTS_DIR,
   GUEST_DAEMON_PORT,
@@ -459,6 +459,11 @@ const SHURU_CAPABILITIES: BackendCapabilities = Object.freeze({
  */
 export interface ShuruLauncher {
   requireBinary(): string;
+  /**
+   * Refuses a host that cannot boot a microVM. Optional so a test launcher,
+   * which boots nothing, need not model the host.
+   */
+  requireHost?(): void;
   launch(binary: string, args: readonly string[], options: { cwd: string }): ChildProcess;
   /**
    * `shuru --version`, or `undefined` when the binary will not answer. Async
@@ -572,6 +577,7 @@ export function checkpointProbe(
 
 const SHURU_CLI_LAUNCHER: ShuruLauncher = {
   requireBinary: () => requireShuruBinary(),
+  requireHost: () => requireKvmAccess(),
   launch: (binary, args, options) =>
     spawn(binary, [...args], {
       // Shuru refuses to mount anything outside its CWD, so the staging root
@@ -682,6 +688,7 @@ async function provisionSession(
   launcher: ShuruLauncher,
 ): Promise<ProvisionedSession> {
   const binary = launcher.requireBinary();
+  launcher.requireHost?.();
 
   refuseLoopbackBaseUrlUnderRealMode(spec);
   refuseUnsetSecretUnderRealMode(spec, config.secrets);

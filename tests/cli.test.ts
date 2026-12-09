@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -13,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import { main, run } from "../src/cli.js";
-import { initCommand } from "../src/cli/init.js";
+import { initCommand, kvmAccessAt } from "../src/cli/init.js";
 import { ATTEST_VERSION } from "../src/index.js";
 
 let writeFault: ((path: string) => boolean) | undefined;
@@ -237,6 +238,41 @@ describe("attest exec selection arguments", () => {
   });
 });
 
+/** Asserted as the exact line so it stays copy-pasteable. */
+const KVM_GROUP_COMMAND = 'sudo usermod -aG kvm "$USER"';
+
+describe("attest init: what this user meets opening /dev/kvm", () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "attest-kvm-probe-"));
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("answersMissingWhenTheDeviceDoesNotExist", () => {
+    expect(kvmAccessAt(join(dir, "kvm"))).toBe("missing");
+  });
+
+  it("answersUsableWhenThisUserCanReadAndWriteIt", () => {
+    writeFileSync(join(dir, "kvm"), "");
+    chmodSync(join(dir, "kvm"), 0o600);
+    expect(kvmAccessAt(join(dir, "kvm"))).toBe("usable");
+  });
+
+  // Root passes access(2) whatever the mode, so the denied case needs a non-root user.
+  it.skipIf(process.getuid?.() === 0)(
+    "answersDeniedWhenTheDeviceExistsButThisUserCannotOpenIt",
+    () => {
+      writeFileSync(join(dir, "kvm"), "");
+      chmodSync(join(dir, "kvm"), 0o400);
+      expect(kvmAccessAt(join(dir, "kvm"))).toBe("denied");
+    },
+  );
+});
+
 describe("attest init scaffold emission", () => {
   let projectDir: string;
   let out: string;
@@ -376,7 +412,7 @@ describe("attest init scaffold emission", () => {
 
   it("initOnArm64LinuxWithoutKvmTellsTheTruthToo: the microVM needs more than an ARM cpu", async () => {
     expect(
-      await initCommand(opts(), { platform: { os: "linux", arch: "arm64", kvm: false } }),
+      await initCommand(opts(), { platform: { os: "linux", arch: "arm64", kvm: "missing" } }),
     ).toBe(0);
     const app = readFileSync(join(projectDir, "tests", "bdd", "attest.server.ts"), "utf8");
     const code = app
@@ -388,9 +424,9 @@ describe("attest init scaffold emission", () => {
   });
 
   it("initOnArm64LinuxWithKvmRegistersTheBundledBackend: the supported half of that gate", async () => {
-    expect(await initCommand(opts(), { platform: { os: "linux", arch: "arm64", kvm: true } })).toBe(
-      0,
-    );
+    expect(
+      await initCommand(opts(), { platform: { os: "linux", arch: "arm64", kvm: "usable" } }),
+    ).toBe(0);
     expect(readFileSync(join(projectDir, "tests", "bdd", "attest.server.ts"), "utf8")).toContain(
       "app.useSessionProvider(",
     );
@@ -403,6 +439,89 @@ describe("attest init scaffold emission", () => {
     expect(readme).toContain(install);
     expect(readme).not.toContain("brew install shuru");
     expect(readme).toContain("node_modules/@sageox/attest/scripts/attest-base/build.sh");
+  });
+
+  it("initOnX64LinuxWithKvmRegistersTheBundledBackend: Shuru builds for both Linux CPUs", async () => {
+    expect(
+      await initCommand(opts(), { platform: { os: "linux", arch: "x64", kvm: "usable" } }),
+    ).toBe(0);
+    expect(readFileSync(join(projectDir, "tests", "bdd", "attest.server.ts"), "utf8")).toContain(
+      "app.useSessionProvider(",
+    );
+
+    const install = "curl -fsSL https://raw.githubusercontent.com/superhq-ai/shuru/main/install.sh";
+    expect(out).toContain(install);
+    expect(out).not.toContain("brew install shuru");
+    const readme = readFileSync(join(projectDir, "tests", "bdd", "README.md"), "utf8");
+    expect(readme).toContain(install);
+    expect(readme).not.toContain("brew install shuru");
+    expect(readme).toContain("node_modules/@sageox/attest/scripts/attest-base/build.sh");
+    // A user who can open /dev/kvm is not sent to fix access they already have.
+    expect(out).not.toContain(KVM_GROUP_COMMAND);
+    expect(readme).not.toContain(KVM_GROUP_COMMAND);
+  });
+
+  it.each(["arm64", "x64"])(
+    "initWhereThisUserCannotOpenKvmRegistersShuruAndPutsTheAccessFixFirst (%s)",
+    async (arch) => {
+      expect(await initCommand(opts(), { platform: { os: "linux", arch, kvm: "denied" } })).toBe(0);
+      // The project file is shared, so the backend is registered for this host anyway.
+      expect(readFileSync(join(projectDir, "tests", "bdd", "attest.server.ts"), "utf8")).toContain(
+        "app.useSessionProvider(",
+      );
+
+      expect(out).toContain("your user cannot open /dev/kvm yet");
+      expect(out).toContain(`2. ${KVM_GROUP_COMMAND}   # then log out and back in`);
+      // The image build boots a VM, so the fix must come before it.
+      expect(out.indexOf(KVM_GROUP_COMMAND)).toBeLessThan(out.indexOf("attest-base/build.sh"));
+      expect(out).toContain("3. curl -fsSL https://raw.githubusercontent.com/superhq-ai/shuru");
+
+      const readme = readFileSync(join(projectDir, "tests", "bdd", "README.md"), "utf8");
+      expect(readme).toContain("**Your user cannot open `/dev/kvm` yet**");
+      expect(readme).toContain(KVM_GROUP_COMMAND);
+      expect(readme.indexOf(KVM_GROUP_COMMAND)).toBeLessThan(
+        readme.indexOf("attest-base/build.sh"),
+      );
+    },
+  );
+
+  it("initOnX64LinuxWithoutKvmNamesKvmAsTheMissingPiece", async () => {
+    expect(
+      await initCommand(opts(), { platform: { os: "linux", arch: "x64", kvm: "missing" } }),
+    ).toBe(0);
+    const app = readFileSync(join(projectDir, "tests", "bdd", "attest.server.ts"), "utf8");
+    const code = app
+      .split("\n")
+      .filter((line) => !line.trimStart().startsWith("//"))
+      .join("\n");
+    expect(code).not.toContain("useSessionProvider");
+    expect(app).toContain("linux-x64 without /dev/kvm");
+  });
+
+  it("initOnAnIntelMacStaysUnsupported: Shuru's macOS build is Apple Silicon only", async () => {
+    expect(await initCommand(opts(), { platform: { os: "darwin", arch: "x64" } })).toBe(0);
+    const app = readFileSync(join(projectDir, "tests", "bdd", "attest.server.ts"), "utf8");
+    const code = app
+      .split("\n")
+      .filter((line) => !line.trimStart().startsWith("//"))
+      .join("\n");
+    expect(code).not.toContain("useSessionProvider");
+    expect(app).toContain("scaffolded on darwin-x64,");
+    expect(out).not.toContain("brew install shuru");
+  });
+
+  it("initOnLinuxWithKvmButACpuShuruDoesNotBuildForStaysUnsupported", async () => {
+    expect(
+      await initCommand(opts(), { platform: { os: "linux", arch: "riscv64", kvm: "usable" } }),
+    ).toBe(0);
+    const app = readFileSync(join(projectDir, "tests", "bdd", "attest.server.ts"), "utf8");
+    const code = app
+      .split("\n")
+      .filter((line) => !line.trimStart().startsWith("//"))
+      .join("\n");
+    expect(code).not.toContain("useSessionProvider");
+    // /dev/kvm is present, so naming it as the missing piece would send the user the wrong way.
+    expect(app).toContain("scaffolded on linux-riscv64,");
   });
 
   it("initRefusesToClobberAnExistingProject: exit 2, and the existing app file is untouched", async () => {

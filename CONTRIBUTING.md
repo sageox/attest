@@ -62,16 +62,20 @@ pnpm build       # emit ESM + .d.ts to dist/
 
 ### What CI checks, and what it can't
 
-Every pull request runs on GitHub-hosted Linux ARM64 runners, with Node 22 and 26:
+Every pull request runs on GitHub-hosted Linux ARM64 runners, with Node 22 and 26,
+plus one x86-64 job that boots real microVMs:
 
 | Checked on every pull request | Not checked in CI |
 |---|---|
-| Typecheck, lint, the default Vitest suite, build, `npm pack` contents | Real Shuru microVM runs: hosted runners have no `/dev/kvm`, so the suites that boot a real microVM (`*.tier1.test.ts`) skip |
-| Browser suites (`tests/browser`) against Playwright's Linux ARM64 Chromium; the report-page suite also against its Firefox and WebKit | macOS, and Debian's Chromium as the guest VM runs it |
+| Typecheck, lint, the default Vitest suite, build, `npm pack` contents | Real Shuru microVM runs on ARM64: hosted ARM64 runners have no `/dev/kvm`, so the suites that boot a real microVM (`*.tier1.test.ts`) skip there |
+| Browser suites (`tests/browser`) against Playwright's Linux ARM64 Chromium; the report-page suite also against its Firefox and WebKit | macOS, and Debian's Chromium in an ARM64 guest VM |
 | Decision-record lint | Model-backed web flows, which need a model key |
+| Real-VM suites (`*.tier1.test.ts`) on x86-64 Linux, with Shuru and a fresh `attest-base`; `ATTEST_REQUIRE_TIER1=1` fails the job instead of letting the suites skip | |
 
 Run `pnpm test` on Apple Silicon macOS with Shuru installed to cover the
-microVM suites; maintainers do this before each release. To run the browser suites
+microVM suites on ARM64; maintainers do this before each release. Set
+`ATTEST_REQUIRE_TIER1=1` when a run must boot VMs, so a missing Shuru, image or
+`dist/` fails it rather than skipping. To run the browser suites
 yourself, set `ATTEST_TEST_CHROMIUM=1` after `pnpm exec playwright install
 chromium`. On macOS, keep the display awake: with it asleep, Chromium never
 fires animation frames and click tests time out. `caffeinate -u` on its own
@@ -85,7 +89,7 @@ Firefox and WebKit, each behind its own switch: `ATTEST_TEST_FIREFOX=1` and
 
 The renderer-crash case of `waitForURL` skips itself where `Page.crash` does not
 crash the renderer, as on CI's hosted runner. The suites that boot a real Shuru
-VM are qualified locally on Apple Silicon macOS only.
+VM are qualified locally on Apple Silicon macOS, and in CI on x86-64 Linux.
 
 ### New executors are especially welcome
 
