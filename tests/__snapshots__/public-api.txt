@@ -1,4 +1,4 @@
-# @sageox/attest (301)
+# @sageox/attest (306)
 type  ActionConstructor
 type  ActionConstructors
 type  AliasCorpus
@@ -84,6 +84,9 @@ type  ExecutorBrowserUse
 type  ExecutorBundleSource
 type  ExecutorContext
 type  ExecutorDefinition
+type  ExecutorEvidenceFormat
+type  ExecutorEvidenceOptions
+type  ExecutorEvidenceWriter
 type  ExecutorId
 type  ExecutorManifestEntry
 type  ExecutorOutcome
@@ -132,6 +135,7 @@ value matchStepTotal
 value materializeSessionFiles
 type  MaybePromise
 value MissingSessionResourceError
+type  NativeScreen
 value newProgramResumeToken
 value nextAppSources
 value parseAttestConfig
@@ -214,6 +218,7 @@ type  SessionProvider
 type  SessionResourceMap
 type  SessionResourceName
 type  SessionResources
+type  SessionSecretMask
 type  SessionSpec
 type  SessionState
 type  StepPhase

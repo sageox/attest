@@ -72,6 +72,30 @@ export function makeExecutor(
   }));
 }
 
+/**
+ * An executor whose every action returns what `run` makes of the resources
+ * its factory was handed. `onCreate` sees those resources too, so a test can
+ * drive the daemon's own per-executor view without a dispatch.
+ */
+export function makeOutcomeExecutor(
+  id: string,
+  run: (
+    action: AnyInteractionAction,
+    resources: SessionResources,
+  ) => MaybePromise<ExecutorOutcome<unknown>>,
+  onCreate?: (resources: SessionResources) => void,
+): AnyExecutorFactory {
+  return asFactory((_config, resources) => {
+    onCreate?.(resources);
+    return {
+      id,
+      async execute<A extends AnyInteractionAction>(action: A): Promise<ExecutorOutcome<RawOf<A>>> {
+        return (await run(action, resources)) as ExecutorOutcome<RawOf<A>>;
+      },
+    };
+  });
+}
+
 /** `records[i]` is what its i-th dispatch spent; the last entry repeats once exhausted. */
 export function makeUsageExecutor(
   id: string,

@@ -79,6 +79,9 @@ export type SubActionResolvedAction = z.infer<typeof subActionResolvedActionSche
  * A screen the `screen` executor rendered carries `surface` (absent means a
  * web page): `email` is placed by `/mail/<slug>` and its masked subject, `tui`
  * by its command line (the route, not a path) and its first non-empty line.
+ * `native` is a native app or desktop screen an executor wrote through its
+ * evidence writer, placed by `/<stable screen name>` (ADR-008 D5). The set is
+ * core-owned: each kind needs a grouping rule every run-map reader knows.
  *
  * A web page opened from a `file://` URL carries `scheme: "file"`, no `host`,
  * and its URL path untemplated as the route (absent `scheme` means http(s)). Its
@@ -86,7 +89,7 @@ export type SubActionResolvedAction = z.infer<typeof subActionResolvedActionSche
  * declared session fixture.
  */
 export const subActionPageSchema = z.strictObject({
-  surface: z.enum(["email", "tui"]).optional(),
+  surface: z.enum(["email", "tui", "native"]).optional(),
   scheme: z.literal("file").optional(),
   route: z.string().min(1),
   title: z.string(),

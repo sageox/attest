@@ -3,6 +3,13 @@
  * browser and subprocess runner only through `resources.require(name)`.
  */
 
+import { sessionSecrets } from "../runtime/session-secrets.js";
+import {
+  type ExecutorEvidenceWriter,
+  type SessionSecretMask,
+  createUnlandedEvidenceWriter,
+} from "./evidence.js";
+
 // Brand-only: methods here would commit daemon internals to the public
 // contract (ADR-002).
 export interface BrowserResource {
@@ -36,6 +43,14 @@ export interface SessionResources {
    * treat every env value as secret.
    */
   secretValues?: readonly string[];
+  /**
+   * This executor's own evidence channel (ADR-008 D2). Required, not optional:
+   * a session where nothing can land still has a writer, one that resolves
+   * `undefined`, so executor code has one path and never branches on absence.
+   */
+  readonly evidence: ExecutorEvidenceWriter;
+  /** The session's secret mask, which an executor can add to (ADR-008 D2). */
+  readonly secrets: SessionSecretMask;
 }
 
 /** Thrown when a factory requires a resource the session did not create. */
@@ -59,7 +74,7 @@ export function createFixedSessionResources(
   /** Omitted: the env is unclassified, and consumers treat every value as secret. */
   secretValues?: readonly string[],
 ): SessionResources {
-  return {
+  const fixed: SessionResources = {
     require<N extends SessionResourceName>(name: N): SessionResourceMap[N] {
       const resource = resources[name];
       if (resource === undefined) throw new MissingSessionResourceError(name);
@@ -67,5 +82,12 @@ export function createFixedSessionResources(
     },
     env,
     ...(secretValues !== undefined ? { secretValues } : {}),
+    // No evidence directory here: the daemon gives each executor its own
+    // writer, and a fake still refuses what the daemon would.
+    evidence: createUnlandedEvidenceWriter(),
+    // Looked up at call time, so a registry the daemon binds to this object
+    // after construction is the one learned values join.
+    secrets: { learn: (values) => sessionSecrets(fixed).add(values) },
   };
+  return fixed;
 }
