@@ -1,11 +1,11 @@
 {
   "config_version": "2",
-  "repo_id": "repo_01a24293-263d-740c-a41a-498129f3e1b8",
+  "repo_id": "repo_01a259b5-73ae-7b8d-9150-33c3f1e8ff1d",
   "repo_remote_hashes": [
     "sha256:25721957f2f28940ba4e6c794c8e129d1ea5b9a56e74caba39f905f11b52b5f1"
   ],
-  "team_id": "team_jihjpfkt8b",
-  "team_name": "SageOx Open Source",
+  "team_id": "team_eh5ldkmu86",
+  "team_name": "SageOx Attest",
   "endpoint": "https://sageox.ai",
   "update_frequency_hours": 24
 }
