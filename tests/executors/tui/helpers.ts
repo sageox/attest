@@ -1,16 +1,10 @@
 import { fileURLToPath } from "node:url";
 import { beforeEach, vi } from "vitest";
+import { createFixedSessionResources } from "../../../src/executor/resources.js";
 import { createTuiExecutor } from "../../../src/executors/tui/executor.js";
 import { loadNodePtyBackend } from "../../../src/executors/tui/pty/node-pty.js";
 import type { TuiAction, TuiConfig } from "../../../src/executors/tui/schema.js";
-import {
-  type ExecutorContext,
-  type InteractionExecutor,
-  MissingSessionResourceError,
-  type SessionResourceMap,
-  type SessionResourceName,
-  type SessionResources,
-} from "../../../src/index.js";
+import type { ExecutorContext, InteractionExecutor } from "../../../src/index.js";
 
 // Every test drives a real PTY. Idle, a whole file takes a second or two; on
 // a machine at load 50-250 a single spawn can take several, so these files
@@ -81,13 +75,10 @@ export function fakeResources(
       },
     },
   };
-  const resources: SessionResources = {
-    require<N extends SessionResourceName>(name: N): SessionResourceMap[N] {
-      if (name === "browser" && options.browser) return browser as unknown as SessionResourceMap[N];
-      throw new MissingSessionResourceError(name);
-    },
-    env: options.env ?? {},
-  };
+  const resources = createFixedSessionResources(
+    options.browser ? { browser } : {},
+    options.env ?? {},
+  );
   return { resources, rendered, written };
 }
 

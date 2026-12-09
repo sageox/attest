@@ -23,8 +23,11 @@ The human guide is
       pass/fail is the RunSpec's `assert`.
 - [ ] `dispose()` releases what the factory opened, never a borrowed session
       resource.
-- [ ] Evidence the executor writes is masked: use `createScreenCapturer` for
-      pictures; raw text you return is not masked.
+- [ ] Evidence the executor writes is masked: attach files it holds
+      (screenshots, logs, JSON) with `resources.evidence.write`, and draw
+      screens with `createScreenCapturer`; raw text you return is not masked.
+- [ ] A screenshot of a native app passes `screen: { kind: "native", name }`
+      with a stable screen name, so the run map groups it.
 - [ ] A failure with two possible causes names the harness-side cause first.
 
 ## Checklist: an executor package

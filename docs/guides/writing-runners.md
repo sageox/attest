@@ -399,6 +399,30 @@ Before an error message ships, ask of it:
 - If it can tell, does it say so instead of hedging?
 - Did an underlying error get swallowed into a generic phrase ("no result", "failed") on the way here? Carry it verbatim.
 
+## Attaching your own evidence
+
+An executor that already holds a picture or a log, such as a screenshot of a
+native app or a device's state as JSON, attaches it with `resources.evidence`.
+The file shows in the report's sub-action timeline beside the action that
+returned it.
+
+```ts
+const shot = await resources.evidence.write("001-omarchy-menu", png, "png", {
+  label: "after Super+Alt+Space",
+  screen: { kind: "native", name: "omarchy-menu" },
+});
+return { status: "completed", raw: { opened: true }, evidence: shot ? [shot] : [] };
+```
+
+| Rule | Detail |
+|---|---|
+| Name | A lowercase slug (`001-omarchy-menu`), once per session. The file lands at `x/<executor-id>/<name>.<format>`; no path is handed out. |
+| Format | `png`, `jpg`, `webp` (bytes, never masked, so keep secrets off the screen); `txt`, `log` (masked as text); `json`, `jsonl` (masked per value and key, and a field such as `"password": "…"` is masked as it would be in text; still parseable, and a number that is not a secret keeps the digits it was written with). |
+| Masking | The session's whole set: every approved and plain env value, every value learned so far, and credential shapes. |
+| `resources.secrets.learn(values)` | Adds a value your executor minted, such as a session token, to that set. Call it before anything can print the value. |
+| `screen` | On a `png` only. `{ kind: "native", name }` places the screenshot in the published run map under `/<name>`; use a stable screen name, never user data. An action that also returns a screenshot of another screen, or of none, is left unplaced. |
+| Result | The ref to return in `evidence`, or `undefined` when nothing landed (diagnostics off, an empty payload). A write the contract refuses throws. |
+
 ## Drawing a screen and reading program status
 
 An executor that drives a terminal should leave a picture and report what the
@@ -563,7 +587,7 @@ export function createSerialExecutor(
 |---|---|
 | Declare `browser: "render"` only if you draw | Every session of the adopter's project then launches Chromium, a few seconds each. |
 | Implement `dispose()` | The daemon calls it in reverse registration order, on success and failure. |
-| Mask what you write yourself | Evidence written through `createScreenCapturer` is masked; raw text you return is not. |
+| Mask what you write yourself | Evidence written through `resources.evidence` or `createScreenCapturer` is masked; raw text you return is not. |
 
 <details><summary>What a render-only browser is</summary>
 
