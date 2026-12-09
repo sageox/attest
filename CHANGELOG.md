@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Masking no longer hides clean values in a session that learned thousands
+  of similar ones**: a sensitive response listing thousands of links on one
+  origin made later clean URLs on that origin read `<redacted-secret>`. A cut
+  secret is now looked up among those that share its opening instead of
+  compared with each one ([#7](https://github.com/sageox/attest/issues/7)).
+
 ## [0.2.0] - 2026-12-07
 
 ### Added

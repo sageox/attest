@@ -262,11 +262,6 @@ validation error echoed under a credential or confirmation name
 (`"password_confirmation":["doesn't match Password"]`) is recorded as
 `<redacted>` too.
 
-A session that learns thousands of values with the same opening (one sensitive
-response listing about 4,300 links on one origin, for example) can also mask
-clean values in later results
-([#7](https://github.com/sageox/attest/issues/7)).
-
 ## Markers
 
 | Marker | Means |
