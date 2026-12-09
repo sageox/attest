@@ -1,6 +1,6 @@
 ---
 name: attest
-description: Use when working in a project that has an attest.server.ts app — writing or fixing Gherkin features, business actions, verifications, personas, or driver verbs; running attest compile/verify/exec; configuring a session backend; or reading a run's pass/fail evidence. Covers app discovery, the driver/executor contract (cli, web, rest-api), the compile → verify → exec → report loop, exit codes, and where evidence lands for the Attest BDD acceptance framework (@sageox/attest).
+description: Use when working in a project that has an attest.server.ts app — writing or fixing Gherkin features, business actions, verifications, personas, or driver verbs; running attest compile/verify/exec; configuring a session backend; reading a run's pass/fail evidence; or running Attest in CI — setting up scheduled or nightly Attest runs in GitHub Actions that publish to SageOx. Covers app discovery, the driver/executor contract (cli, web, rest-api), the compile → verify → exec → report loop, exit codes, where evidence lands, and which CI runners can boot a session, for the Attest BDD acceptance framework (@sageox/attest).
 ---
 
 # Attest
@@ -10,7 +10,7 @@ versioned, structured test plans ("RunSpecs") that run against a real system
 under test through a pluggable session backend, and every run hands back a
 caller-asserted pass/fail verdict plus the evidence to back it up.
 
-Five reference files go deeper on one phase of the workflow each — open the
+Six reference files go deeper on one phase of the workflow each — open the
 one that matches what you're doing:
 
 - **[references/compile.md](references/compile.md)** — authoring or fixing the
@@ -30,6 +30,9 @@ one that matches what you're doing:
 - **[references/review.md](references/review.md)** — reading a `run-report.json`,
   `attest report`, and triaging a failure as an assertion, infrastructure, or
   staleness problem.
+- **[references/ci.md](references/ci.md)** — running the suite on a schedule
+  in GitHub Actions and publishing each run to SageOx: which runners can boot a
+  session, the three-job workflow, and the self-hosted runner's safety rules.
 
 ## Is this project on Attest?
 
@@ -232,3 +235,4 @@ secret values are kept out of it.
 | Writing a custom executor, publishing one as an npm package, or installing a community executor package | [references/executors.md](references/executors.md) |
 | Running `attest exec`; adding/configuring a session backend; debugging a boot, handshake, staleness, or "no session backend configured" failure | [references/exec.md](references/exec.md) |
 | Reading a `run-report.json` or `attest report`; deciding whether a red run is an assertion failure, an infrastructure fault, or a staleness refusal | [references/review.md](references/review.md) |
+| Running Attest in CI; publishing runs to SageOx nightly; choosing a GitHub Actions runner that can boot a session | [references/ci.md](references/ci.md) |

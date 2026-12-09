@@ -352,6 +352,7 @@ const EXPECTED_PATHS = [
   "dist/backends/shuru/guest/screencast-route.js",
   "dist/backends/shuru/guest/screencast-route.d.ts",
   "skills/attest/SKILL.md",
+  "skills/attest/references/ci.md",
   "skills/attest/references/compile.md",
   "skills/attest/references/drivers.md",
   "skills/attest/references/exec.md",
