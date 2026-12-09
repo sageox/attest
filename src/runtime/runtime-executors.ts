@@ -10,6 +10,7 @@
  */
 
 import { createCliExecutor } from "../executors/cli.js";
+import { createHyprlandExecutor } from "../executors/hyprland/factory.js";
 import { createJudgeExecutor } from "../executors/judge.js";
 import { createRestApiExecutor } from "../executors/rest.js";
 import { createScreenExecutor } from "../executors/screen.js";
@@ -29,6 +30,9 @@ const FRAMEWORK_FACTORIES = new Map<string, AnyExecutorFactory>([
   ["createRestApiExecutor", createRestApiExecutor as unknown as AnyExecutorFactory],
   ["createScreenExecutor", createScreenExecutor as unknown as AnyExecutorFactory],
   ["createTuiExecutor", createTuiExecutor as unknown as AnyExecutorFactory],
+  // Not exported from the package root; its definition ships at
+  // `@sageox/attest/executors/hyprland` (ADR-008, revision of 2026-12-09).
+  ["createHyprlandExecutor", createHyprlandExecutor as unknown as AnyExecutorFactory],
 ]);
 
 /** Sub-path specifiers (`@sageox/attest/...`) count as the session runtime too. */

@@ -2,6 +2,8 @@
 
 An executor is the plug-in a driver verb dispatches to. Write one when no
 built-in (`web`, `cli`, `tui`, `rest-api`, `screen`, `judge`) can touch the system.
+A Hyprland desktop has one too: `hyprland`, experimental, imported from
+`@sageox/attest/executors/hyprland`.
 The human guide is
 [Writing custom executors](../../../docs/guides/writing-runners.md).
 

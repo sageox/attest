@@ -5,6 +5,17 @@
 **Decision Makers:** Attest maintainers (for review)
 **Related:** [ADR-002](002-session-resources-port-fixed-daemon-behavior-def.md), [ADR-003](003-runner-semantics-are-contract-not-configuration.md), [ADR-004](004-backend-adapters-are-swappable-behind-one-contract.md) (with its [2026-12-03 amendment](004-backend-adapters-are-swappable-behind-one-contract.md#amendment-2026-12-03-executor-packages)), [ADR-005](005-real-browser-sessions-widen-the-network-only-by-.md), [ADR-007](007-the-runner-is-the-single-writer-of-an-event-journal.md), [threat model](../security/threat-model.md)
 
+## Revision (2026-12-09): a first-party platform executor may ship in core while experimental
+
+**Exception to the 2026-12-04 rule:** a first-party platform executor may ship inside `@sageox/attest`, behind its own entry point, while it is experimental. Decided on 2026-12-09, when `hyprland` moved into core.
+
+- **First case:** `hyprland`, at `@sageox/attest/executors/hyprland`. It drives a Hyprland desktop from inside its own session.
+- **Shape:** the package root does not export it, the way a backend adapter ships behind `@sageox/attest/backends/shuru` (ADR-004 decision 1). Unlike a backend, core does refer to it: the session daemon binds its factory from the built-in table (ADR-004 decision 10), so nothing is staged per session.
+- **Why not a package yet:** D9's per-package release path does not exist, and D1, D3 and D4 are still Proposed. A package today would repeat the problems the 2026-12-04 revision removed.
+- **Limits:** the factory's runtime imports are `node:` builtins only, so the root entry gains no dependency. Nothing that belongs to one distribution or desktop sits in its defaults; a project adds those through its own executor config.
+- **Exit condition:** once D9's per-package release path exists, the executor moves to an executor package and this entry point is removed. Until then its actions and config may change between releases.
+- **Still Proposed:** every decision below, unchanged.
+
 ## Revision (2026-12-07): D2 and D5 accepted
 
 **Accepted, scoped:** the masked evidence writer, the `x/<executor-id>/` channel, `resources.secrets.learn`, and `native` in the envelope. Every other decision stays Proposed.

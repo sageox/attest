@@ -32,6 +32,9 @@ const PackageJsonSchema = z.strictObject({
     // A new backend subpath is published API surface (ADR-004 D1), so each one
     // is enumerated.
     "./backends/shuru": z.strictObject({ types: z.string(), import: z.string() }),
+    // So is an executor subpath: the one experimental first-party platform
+    // executor core carries (ADR-008, revision of 2026-12-09).
+    "./executors/hyprland": z.strictObject({ types: z.string(), import: z.string() }),
   }),
   files: z.array(z.string()),
   publishConfig: z.strictObject({ access: z.string() }),
@@ -130,6 +133,11 @@ describe("publish guard: package.json invariants", () => {
     // ADR-004 D1: importing the package root must not pull in a backend.
     expect(pkg.exports["./backends/shuru"].import).toBe("./dist/backends/shuru/index.js");
     expect(pkg.exports["./backends/shuru"].types).toBe("./dist/backends/shuru/index.d.ts");
+  });
+
+  it("exposes the hyprland executor only through its own subpath export", () => {
+    expect(pkg.exports["./executors/hyprland"].import).toBe("./dist/executors/hyprland/index.js");
+    expect(pkg.exports["./executors/hyprland"].types).toBe("./dist/executors/hyprland/index.d.ts");
   });
 
   it("keeps the Claude Code plugin manifest in step with the package version", () => {

@@ -30,6 +30,10 @@
     "./backends/shuru": {
       "types": "./dist/backends/shuru/index.d.ts",
       "import": "./dist/backends/shuru/index.js"
+    },
+    "./executors/hyprland": {
+      "types": "./dist/executors/hyprland/index.d.ts",
+      "import": "./dist/executors/hyprland/index.js"
     }
   },
   "files": [
