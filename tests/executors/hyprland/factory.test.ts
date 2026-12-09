@@ -605,6 +605,45 @@ describe("environment", () => {
     expect(fake.calls).toEqual([]);
   });
 
+  // A backend that owns the desktop names it in the session's bindings; the
+  // process running Attest may sit in another desktop, or in none.
+  const SESSION_DESKTOP = {
+    WAYLAND_DISPLAY: "wayland-7",
+    XDG_RUNTIME_DIR: "/run/user/2000",
+    HYPRLAND_INSTANCE_SIGNATURE: "def456_1700000001_2",
+    YDOTOOL_SOCKET: "/run/user/2000/ydotool",
+  };
+
+  it("theSessionsDesktopVariablesReachTheToolsWhenTheProcessHasNone", async () => {
+    const { fake, exec } = setup({ env: { PATH: "/usr/bin" }, sessionEnv: SESSION_DESKTOP });
+    const outcome = await exec(act.state());
+    expect(outcome.status).toBe("completed");
+    expect(fake.calls.length).toBeGreaterThan(0);
+    for (const call of fake.calls)
+      expect(call.env).toEqual({ ...SESSION_DESKTOP, PATH: "/usr/bin", LC_CTYPE: "C.UTF-8" });
+  });
+
+  it("aSessionsDesktopVariableWinsOverTheProcesssAndTheRestFallBack", async () => {
+    const { fake, exec } = setup({
+      sessionEnv: { WAYLAND_DISPLAY: "wayland-7", YDOTOOL_SOCKET: "" },
+    });
+    expect((await exec(act.state())).status).toBe("completed");
+    expect(fake.calls.length).toBeGreaterThan(0);
+    for (const call of fake.calls) {
+      expect(call.env.WAYLAND_DISPLAY).toBe("wayland-7");
+      expect(call.env.XDG_RUNTIME_DIR).toBe(ENV.XDG_RUNTIME_DIR);
+      // An empty binding names nothing, so the process's value stands.
+      expect(call.env.YDOTOOL_SOCKET).toBe(ENV.YDOTOOL_SOCKET);
+    }
+  });
+
+  it("aSessionBindingOutsideThePassthroughStaysOutOfTheTools", async () => {
+    const { fake, exec } = setup({ sessionEnv: { DEPLOY_TOKEN: "s3cr3t" } });
+    await exec(act.state());
+    expect(fake.calls.length).toBeGreaterThan(0);
+    for (const call of fake.calls) expect(call.env).not.toHaveProperty("DEPLOY_TOKEN");
+  });
+
   // ENV sets OMARCHY_PATH, which the default passthrough no longer names.
   it("toolsReceiveOnlyTheCompositorVariablesAndPath", async () => {
     const { fake, exec } = setup({ env: { ...ENV, DEPLOY_TOKEN: "s3cr3t" } });

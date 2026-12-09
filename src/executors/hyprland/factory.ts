@@ -775,12 +775,17 @@ export function createHyprlandExecutorWith(
   // `?.`: a partial test double may carry no env at all.
   const wrapper = resources.env?.[TOOL_WRAPPER_ENV] || null;
 
+  // A session binding wins over the process environment, as in `cli` and
+  // `tui`: the backend names the desktop this session drives, and sessions
+  // sharing a process may each drive a different one.
+  const lookup = (name: string): string | undefined => resources.env?.[name] || deps.env[name];
+
   const childEnv = (): Record<string, string> => {
     // Behind a wrapper the tools get their compositor variables wherever the
     // wrapper runs them, so none is required of this process.
     const missing =
       wrapper === null
-        ? config.envPassthrough.filter((name) => !OPTIONAL_ENV.has(name) && !deps.env[name])
+        ? config.envPassthrough.filter((name) => !OPTIONAL_ENV.has(name) && !lookup(name))
         : [];
     if (missing.length > 0)
       throw new Refusal(
@@ -789,7 +794,7 @@ export function createHyprlandExecutorWith(
       );
     const env: Record<string, string> = {};
     for (const name of [...BASE_ENV, ...config.envPassthrough]) {
-      const value = deps.env[name];
+      const value = lookup(name);
       if (value) env[name] = value;
     }
     // Under the POSIX default locale, wtype cannot decode non-ASCII text.
