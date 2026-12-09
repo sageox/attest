@@ -6,9 +6,9 @@
 > of which resolve for someone who installed the package. Consumers run the same
 > recipe as `node_modules/@sageox/attest/scripts/attest-base/build.sh`.
 
-`attest-base` is a Shuru checkpoint containing **Debian 13 (trixie) on arm64,
-Node 22, and a launchable headless Chromium**. It is the image an Attest session
-boots from when the backend is Shuru.
+`attest-base` is a Shuru checkpoint containing **Debian 13 (trixie) for the
+host's CPU (arm64 or amd64), Node 22, and a launchable headless Chromium**. It
+is the image an Attest session boots from when the backend is Shuru.
 
 It is **ours**, not yours. [ADR-004 D10](../../docs/adr/004-backend-adapters-are-swappable-behind-one-contract.md)
 puts the session runtime on the adapter: the daemon needs a Node to run in, so
@@ -69,8 +69,8 @@ scripts/attest-base/build.sh          # no-op if the checkpoint already exists
 scripts/attest-base/build.sh --force  # replace an existing checkpoint
 ```
 
-Requires `shuru` on PATH (Apple Silicon macOS, or ARM64 Linux with `/dev/kvm`)
-and outbound network to `nodejs.org` (Node) plus `deb.debian.org` and
+Requires `shuru` on PATH (Apple Silicon macOS, or ARM64 or x86-64 Linux with
+`/dev/kvm`) and outbound network to `nodejs.org` (Node) plus `deb.debian.org` and
 `security.debian.org` (Chromium) — the only hosts the build allowlists. Run it
 from anywhere — it moves to the repo root itself, because shuru rejects a
 `--mount` source outside the CWD it was invoked from.

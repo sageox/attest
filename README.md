@@ -63,7 +63,7 @@ An executor is what a step drives. These are the most used; each links to its gu
 - **In your own repo (fastest path):** Follow **[Your first Attest test in your repo](docs/guides/getting-started-for-your-team.md)** to install Attest, run `attest init`, let your coding agent test your latest UI change, open the HTML report, and optionally upload it to SageOx.
 - **Hands-on tutorial from scratch:** Follow the **[Getting started guide](docs/guides/getting-started.md)** to scaffold a project, run five browser scenarios in real Chromium (no model key required), inspect the screenshots, and watch Attest catch a bug (~10 minutes).
 
-Requires **Node.js 22.15 or newer** and **Apple Silicon macOS** or **ARM64 Linux with `/dev/kvm`** ([other hosts](docs/guides/platforms.md)).
+Requires **Node.js 22.15 or newer** and **Apple Silicon macOS**, or **ARM64 or x86-64 Linux with `/dev/kvm`** ([other hosts](docs/guides/platforms.md)).
 
 ## How a sentence becomes a test
 

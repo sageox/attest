@@ -11,7 +11,7 @@ Write five plain-English scenarios for a small JavaScript scorekeeper, ask your 
 ## Before you start
 
 - **Time:** ~10 minutes (plus ~2 minutes the first time you build the sandbox image)
-- **Requirements:** Node.js 22.15+, Apple Silicon macOS or ARM64 Linux with `/dev/kvm` ([other platforms](platforms.md)), and a coding agent (Claude Code, Codex, or similar)
+- **Requirements:** Node.js 22.15+, Apple Silicon macOS, or ARM64 or x86-64 Linux with `/dev/kvm` ([other platforms](platforms.md)), and a coding agent (Claude Code, Codex, or similar)
 - **Not required:** No LLM API key, no web server, and no hosted account (publishing to SageOx is optional at the end)
 
 ## 1. Create the project and the scorekeeper app
@@ -31,7 +31,7 @@ If this is your first time running Attest on this machine, install Shuru (the mi
 ```bash
 # Apple Silicon macOS:
 brew tap superhq-ai/tap && brew install shuru
-# ARM64 Linux with /dev/kvm (instead of Homebrew):
+# ARM64 or x86-64 Linux with /dev/kvm (instead of Homebrew):
 # curl -fsSL https://raw.githubusercontent.com/superhq-ai/shuru/main/install.sh | sh
 
 node_modules/@sageox/attest/scripts/attest-base/build.sh

@@ -50,16 +50,21 @@ describe("shuru preflight: missing binary fails fast", () => {
     expect(diagnostic.message).toContain(INSTALL_FALLBACK_COMMAND);
   });
 
-  it("namesThePlatformLimitSoAnX86UserDoesNotInstallHomebrewForNothing", () => {
+  it("namesThePlatformLimitSoAnUnsupportedHostDoesNotInstallForNothing", () => {
     const diagnostic = diagnosticSchema.parse(captureFailure().diagnostics[0]);
 
     expect(diagnostic.detail?.supportedPlatforms).toEqual([
       "macOS 14 (Sonoma) or later on Apple Silicon",
       "ARM64 Linux with /dev/kvm (experimental upstream, install script only)",
+      "x86-64 Linux with /dev/kvm (experimental upstream, install script only)",
     ]);
     expect(diagnostic.message).toContain("Apple Silicon");
     expect(diagnostic.message).toContain("ARM64 Linux");
-    expect(diagnostic.message).toContain("no x86 build");
+    expect(diagnostic.message).toContain("x86-64 Linux");
+    // An Intel Mac and Windows are the hosts left out; the message must not tell
+    // an x86-64 Linux user, who can now run Shuru, that no x86 build exists.
+    expect(diagnostic.message).toContain("no build for Intel Macs or Windows");
+    expect(diagnostic.message).not.toContain("no x86 build");
   });
 
   it("statesThatAttestDoesNotInstall", () => {

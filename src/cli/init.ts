@@ -67,11 +67,15 @@ const PROJECT_DIR = "tests/bdd";
  * compiles and then fails on first run.
  */
 function shuruRunsHere(platform: InitPlatform): boolean {
-  if (platform.arch !== "arm64") return false;
-  if (platform.os === "darwin") return true;
-  // An ARM64 Linux host without `/dev/kvm` (a container, a nested guest)
-  // cannot boot a microVM either.
-  return platform.os === "linux" && platform.kvm === true;
+  if (platform.os === "darwin") return platform.arch === "arm64";
+  // A Linux host without `/dev/kvm` (a container, a nested guest) cannot boot
+  // a microVM on either CPU.
+  return shuruBuildsForLinuxCpu(platform) && platform.kvm === true;
+}
+
+/** Shuru's Linux builds: `process.arch` names, which differ from `uname -m`. */
+function shuruBuildsForLinuxCpu(platform: InitPlatform): boolean {
+  return platform.os === "linux" && (platform.arch === "arm64" || platform.arch === "x64");
 }
 
 /**
@@ -595,9 +599,9 @@ app.useSessionProvider(
 `;
 
 function unsupportedProviderBlock(platform: InitPlatform): string {
-  // The comment must be true of the host it lands on: ARM64 Linux without
-  // /dev/kvm differs from x86.
-  const why = platform.os === "linux" && platform.arch === "arm64" ? " without /dev/kvm" : "";
+  // The comment must be true of the host it lands on: on a CPU Shuru builds for,
+  // /dev/kvm is the missing piece; on any other, it is not.
+  const why = shuruBuildsForLinuxCpu(platform) ? " without /dev/kvm" : "";
   return `// NO session backend is registered here, deliberately. This project was
 // scaffolded on ${platform.os}-${platform.arch}${why}, and the bundled Shuru backend runs each
 // session in a microVM that exists only for
@@ -920,9 +924,9 @@ function sessionImageTemplate(): string {
   return `#!/usr/bin/env bash
 # Layer THIS project's session image on top of \`attest-base\`.
 #
-# \`attest-base\` is Attest's own artifact — Debian 13 arm64 plus Node and the
-# Chromium real web scenarios drive, nothing else. Its recipe ships inside the
-# installed package
+# \`attest-base\` is Attest's own artifact — Debian 13 for this machine's CPU,
+# plus Node and the Chromium real web scenarios drive, nothing else. Its recipe
+# ships inside the installed package
 # (node_modules/@sageox/attest/scripts/attest-base/build.sh) and you run it once
 # per machine. Copy nothing out of it: LAYER on top, so a framework upgrade
 # re-bases your image instead of forking it (ADR-004 decision 10).
@@ -968,11 +972,11 @@ bundled one — \`${PROJECT_DIR}/attest.server.ts\` says exactly why and what th
 two ways forward are.`;
 
   // Host-specific on purpose: there is no install recipe for a platform the
-  // microVM cannot run on, and no Homebrew build for ARM64 Linux.
+  // microVM cannot run on, and no Homebrew build for Linux.
   const brewHost = platform.os === "darwin";
   const backendIntro = brewHost
     ? "needs the `shuru` binary and one base image:"
-    : "needs the `shuru` binary and one base image. Homebrew publishes no ARM64\nLinux build, so the binary comes from upstream's install script:";
+    : "needs the `shuru` binary and one base image. Homebrew publishes no Linux\nbuild, so the binary comes from upstream's install script:";
   const backendAlternative = brewHost
     ? `\nNo Homebrew on this machine? Upstream's install script does the same job:\n\n\`\`\`bash\n${SHURU_INSTALL_FALLBACK_COMMAND}\n\`\`\`\n`
     : "";

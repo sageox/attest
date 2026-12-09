@@ -19,6 +19,7 @@ import { diagnosticSchema } from "../../src/contracts/diagnostic.js";
 const HOSTS: { inAdapter: RegExp; inCli: string[] }[] = [
   { inAdapter: /apple silicon/, inCli: ["apple silicon"] },
   { inAdapter: /arm64 linux/, inCli: ["arm64 linux", "/dev/kvm"] },
+  { inAdapter: /x86-64 linux/, inCli: ["x86-64 linux", "/dev/kvm"] },
 ];
 
 function missingBinaryDiagnostic() {
@@ -50,7 +51,7 @@ describe("the CLI's copy of the backend wording matches the adapter's diagnostic
     const platforms = adapterPlatforms();
     // Substring, not equality: the adapter's list is prose, the CLI's is one clause. What must
     // not drift is which hosts each names.
-    for (const host of ["Apple Silicon", "ARM64 Linux", "/dev/kvm"]) {
+    for (const host of ["Apple Silicon", "ARM64 Linux", "x86-64 Linux", "/dev/kvm"]) {
       expect(SHURU_PLATFORM_LIMIT).toContain(host);
       expect(platforms.join(" ")).toContain(host);
     }

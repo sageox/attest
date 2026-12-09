@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Scenarios run on x86-64 Linux with `/dev/kvm`**, through the bundled Shuru
+  backend (Shuru 0.12 or later; its Linux support is experimental upstream).
+  `attest init` registers `shuruProvider({})` there, and the `attest-base`
+  recipe installs the Node build for the guest's CPU. The recipe change is a
+  new base revision, so every host rebuilds `attest-base` once
+  (`build.sh --force`). See [Platforms](docs/guides/platforms.md).
+
 ### Fixed
 
 - **Masking no longer hides clean values in a session that learned thousands

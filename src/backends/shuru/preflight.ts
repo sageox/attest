@@ -22,6 +22,7 @@ export const INSTALL_FALLBACK_COMMAND =
 const SUPPORTED_PLATFORMS = [
   "macOS 14 (Sonoma) or later on Apple Silicon",
   "ARM64 Linux with /dev/kvm (experimental upstream, install script only)",
+  "x86-64 Linux with /dev/kvm (experimental upstream, install script only)",
 ] as const;
 
 /** Injected so tests need not mutate the process-wide PATH. */
@@ -56,8 +57,8 @@ function missingBinaryError(): AttestError {
     "",
     `  ${INSTALL_FALLBACK_COMMAND}`,
     "",
-    `Shuru runs on ${SUPPORTED_PLATFORMS.join(", and on ")}.`,
-    "There is no x86 build — on an x86 host, use a different backend.",
+    `Shuru runs on ${SUPPORTED_PLATFORMS.slice(0, -1).join(", on ")}, and on ${SUPPORTED_PLATFORMS.at(-1)}.`,
+    "There is no build for Intel Macs or Windows — on those hosts, use a different backend.",
   ].join("\n");
 
   return AttestError.of(

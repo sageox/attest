@@ -29,7 +29,7 @@ export const ATTEST_BASE_RECIPE_FILES = ["node-version.env", "provision.sh"] as 
  * what `computeAttestBaseRevision()` returns; base-staleness.test.ts fails when
  * the two drift.
  */
-export const ATTEST_BASE_REVISION = "bf19b33dffcf67c8";
+export const ATTEST_BASE_REVISION = "985189021f0c0c7f";
 
 /**
  * `"<name> <sha256(file)>"` per file in declared order, hashed again and

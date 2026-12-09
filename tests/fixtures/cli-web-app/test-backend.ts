@@ -1,7 +1,7 @@
 /**
  * This fixture's own host-process backend, written against the public package
  * exports only. There is no default backend (ADR-004 decision 11), and the
- * Shuru adapter runs only on Apple Silicon macOS and ARM64 Linux.
+ * Shuru adapter runs only on Apple Silicon macOS and on ARM64 or x86-64 Linux.
  *
  * Copied, not shared: this file is byte-identical in tests/fixtures/cli-gang-app,
  * cli-web-app and e2e-app. Each fixture is staged by copying it out of the repo,

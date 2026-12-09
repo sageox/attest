@@ -254,18 +254,37 @@ export interface Tier1Substrate {
   lockedReason(): string | null;
 }
 
+/**
+ * `ATTEST_REQUIRE_TIER1=1` is for a run whose whole point is booting real VMs
+ * (the x86-64 CI job): there a missing shuru, image or `dist/` is a broken
+ * setup, and skipping would turn the job green without booting anything.
+ * Suite-specific reasons (no LAN address, no network) still skip.
+ */
+export function skipOrRequire(
+  label: string,
+  reason: string | null,
+  env: NodeJS.ProcessEnv = process.env,
+): string | null {
+  if (reason !== null && env.ATTEST_REQUIRE_TIER1 === "1") {
+    throw new Error(
+      `${label}: ATTEST_REQUIRE_TIER1=1, but the tier-1 substrate is unavailable: ${reason}`,
+    );
+  }
+  return reason;
+}
+
 export function useTier1Substrate(
   label: string,
   requirements: Tier1Requirements = {},
 ): Tier1Substrate {
-  const staticReason = staticTier1UnavailableReason(requirements);
+  const staticReason = skipOrRequire(label, staticTier1UnavailableReason(requirements));
   let lockedReason: string | null = staticReason;
   let release: (() => void) | undefined;
 
   beforeAll(async () => {
     if (staticReason !== null) return;
     release = await acquireSubstrateLock(label);
-    lockedReason = checkpointUnavailableReason();
+    lockedReason = skipOrRequire(label, checkpointUnavailableReason());
     if (lockedReason !== null) {
       console.warn(`SKIP (${label}): ${lockedReason}`);
     }

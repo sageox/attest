@@ -109,7 +109,7 @@ Read these before pointing Attest at anything sensitive. They are grouped by the
 - **A popup can move the scenario's own page.** `act` stays on the scenario's tab, but a popup the page opens can navigate that tab, through `window.opener`, to another address. Steps that type credentials should first check where the page is.
 - **Programs inside the session VM can read the session's own daemon credentials.** The token that authenticates the host to the session daemon is readable inside the VM. A hostile CLI under test, which already runs in the VM, could use it to drive that one session. Pages in the browser cannot read it.
 - **The guest browser runs without Chromium's own sandbox.** The microVM is the sandbox. A browser exploit gives an attacker the guest, and the boundary in section 2 is what then protects your machine.
-- **Installing Shuru on ARM64 Linux uses upstream's `curl | sh` installer**, the only route upstream publishes for that platform.
+- **Installing Shuru on Linux uses upstream's `curl | sh` installer**, the only route upstream publishes for that platform.
 - **Web screenshots are never masked.** Anything a web page displays is captured as pixels, a credential included. Never have the product under test display a real credential in a test. See [the redaction contract](../guides/redaction.md) for exactly what is and is not masked.
 
 ### Should tier: attack-surface details and one-time codes

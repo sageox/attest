@@ -70,7 +70,7 @@ Each file is written as a temporary file beside its target, then renamed, so a f
 
 ### On a host the bundled backend cannot run
 
-On anything but Apple Silicon macOS or ARM64 Linux with `/dev/kvm`, `init` does **not** write `shuruProvider({})`, which would type-check, install cleanly, and fail on the first `attest exec`. It writes a comment instead, naming the platform it was scaffolded on and the two ways forward: move to a supported machine, or [supply your own backend](platforms.md#sessions-and-backends). `attest compile` works everywhere either way.
+On anything but Apple Silicon macOS, or ARM64 or x86-64 Linux with `/dev/kvm`, `init` does **not** write `shuruProvider({})`, which would type-check, install cleanly, and fail on the first `attest exec`. It writes a comment instead, naming the platform it was scaffolded on and the two ways forward: move to a supported machine, or [supply your own backend](platforms.md#sessions-and-backends). `attest compile` works everywhere either way.
 
 ## `attest compile` and `attest verify`
 

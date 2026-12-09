@@ -11,7 +11,8 @@
 # machinery. It comes from Debian's `chromium` package because that package
 # pulls its own dependency closure (no hand-maintained twenty-package list)
 # and is a variant proven over months of daily runs on the same trixie
-# aarch64 rootfs shuru ships.
+# aarch64 rootfs shuru ships. On an x86-64 host the guest is the x86_64 trixie
+# rootfs, and the same package resolves for amd64.
 #
 # Node comes from the official tarball rather than NodeSource/apt because apt
 # resolves a moving target at build time — the same recipe would produce a
@@ -25,7 +26,14 @@ RECIPE_DIR="${1:-/attest-recipe}"
 . "$RECIPE_DIR/node-version.env"
 
 VERSION="$ATTEST_BASE_NODE_VERSION"
-ARCH="$ATTEST_BASE_NODE_ARCH"
+case "$(uname -m)" in
+  aarch64) ARCH=linux-arm64; NODE_SHA256="$ATTEST_BASE_NODE_SHA256_ARM64" ;;
+  x86_64) ARCH=linux-x64; NODE_SHA256="$ATTEST_BASE_NODE_SHA256_X64" ;;
+  *)
+    echo "attest-base: no Node tarball is pinned for guest architecture $(uname -m)" >&2
+    exit 1
+    ;;
+esac
 TARBALL="node-v${VERSION}-${ARCH}.tar.xz"
 URL="https://nodejs.org/dist/v${VERSION}/${TARBALL}"
 
@@ -34,7 +42,7 @@ cd /tmp
 curl -fsSL -o "$TARBALL" "$URL"
 
 echo "attest-base: verifying sha256"
-echo "${ATTEST_BASE_NODE_SHA256}  ${TARBALL}" | sha256sum -c -
+echo "${NODE_SHA256}  ${TARBALL}" | sha256sum -c -
 
 # Unpacked under /usr/local so `node`/`npm` land on the default PATH without a
 # profile edit — a checkpoint boots a bare command, not a login shell, so

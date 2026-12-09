@@ -405,6 +405,62 @@ describe("attest init scaffold emission", () => {
     expect(readme).toContain("node_modules/@sageox/attest/scripts/attest-base/build.sh");
   });
 
+  it("initOnX64LinuxWithKvmRegistersTheBundledBackend: Shuru builds for both Linux CPUs", async () => {
+    expect(await initCommand(opts(), { platform: { os: "linux", arch: "x64", kvm: true } })).toBe(
+      0,
+    );
+    expect(readFileSync(join(projectDir, "tests", "bdd", "attest.server.ts"), "utf8")).toContain(
+      "app.useSessionProvider(",
+    );
+
+    const install = "curl -fsSL https://raw.githubusercontent.com/superhq-ai/shuru/main/install.sh";
+    expect(out).toContain(install);
+    expect(out).not.toContain("brew install shuru");
+    const readme = readFileSync(join(projectDir, "tests", "bdd", "README.md"), "utf8");
+    expect(readme).toContain(install);
+    expect(readme).not.toContain("brew install shuru");
+    expect(readme).toContain("node_modules/@sageox/attest/scripts/attest-base/build.sh");
+  });
+
+  it("initOnX64LinuxWithoutKvmNamesKvmAsTheMissingPiece", async () => {
+    expect(await initCommand(opts(), { platform: { os: "linux", arch: "x64", kvm: false } })).toBe(
+      0,
+    );
+    const app = readFileSync(join(projectDir, "tests", "bdd", "attest.server.ts"), "utf8");
+    const code = app
+      .split("\n")
+      .filter((line) => !line.trimStart().startsWith("//"))
+      .join("\n");
+    expect(code).not.toContain("useSessionProvider");
+    expect(app).toContain("linux-x64 without /dev/kvm");
+  });
+
+  it("initOnAnIntelMacStaysUnsupported: Shuru's macOS build is Apple Silicon only", async () => {
+    expect(await initCommand(opts(), { platform: { os: "darwin", arch: "x64" } })).toBe(0);
+    const app = readFileSync(join(projectDir, "tests", "bdd", "attest.server.ts"), "utf8");
+    const code = app
+      .split("\n")
+      .filter((line) => !line.trimStart().startsWith("//"))
+      .join("\n");
+    expect(code).not.toContain("useSessionProvider");
+    expect(app).toContain("scaffolded on darwin-x64,");
+    expect(out).not.toContain("brew install shuru");
+  });
+
+  it("initOnLinuxWithKvmButACpuShuruDoesNotBuildForStaysUnsupported", async () => {
+    expect(
+      await initCommand(opts(), { platform: { os: "linux", arch: "riscv64", kvm: true } }),
+    ).toBe(0);
+    const app = readFileSync(join(projectDir, "tests", "bdd", "attest.server.ts"), "utf8");
+    const code = app
+      .split("\n")
+      .filter((line) => !line.trimStart().startsWith("//"))
+      .join("\n");
+    expect(code).not.toContain("useSessionProvider");
+    // /dev/kvm is present, so naming it as the missing piece would send the user the wrong way.
+    expect(app).toContain("scaffolded on linux-riscv64,");
+  });
+
   it("initRefusesToClobberAnExistingProject: exit 2, and the existing app file is untouched", async () => {
     const appPath = join(projectDir, "tests", "bdd", "attest.server.ts");
     mkdirSync(join(projectDir, "tests", "bdd"), { recursive: true });
