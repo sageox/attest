@@ -906,6 +906,28 @@ describe("Lua dispatch", () => {
 });
 
 describe("tool failures", () => {
+  it("aFailedCommandIsShownAsWrittenSoAQuotedSecretStaysMaskable", async () => {
+    // Evidence masks a secret by its own spelling; Lua's \034 for a quote is
+    // not one, so a diagnostic that echoed the escaped command would publish it.
+    const command = String.raw`login --password "Vio\let8Sky"`;
+    const refused = new FakeCompositor();
+    refused.refuseDispatch("error: no");
+    const failed = new FakeCompositor();
+    failed.fail("hyprctl", { code: 1, stderr: "boom" });
+    for (const [fake, code] of [
+      [refused, "hyprland.dispatch-refused"],
+      [failed, "hyprland.tool-failed"],
+    ] as const) {
+      const { exec } = setup({ fake });
+      const outcome = await exec(act.exec(command));
+      expect(outcome.status).toBe("failed");
+      const problem = onlyDiagnostic(outcome);
+      expect(problem.code).toBe(code);
+      expect(problem.message).toContain(command);
+      expect(problem.message).not.toMatch(/\\0(34|92)/);
+    }
+  });
+
   it("ydotoolWithoutItsDaemonFailsNamingTheDaemon", async () => {
     const { fake, exec } = setup();
     fake.fail("ydotool", {

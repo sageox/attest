@@ -239,6 +239,19 @@ export function luaString(text: string): string {
   return `"${escaped}"`;
 }
 
+/**
+ * The exact inverse of `luaString`'s escapes, for a command shown in a
+ * diagnostic. Evidence is masked by a secret's own spelling, and no mask knows
+ * Lua's decimal escapes: a secret holding a quote or backslash would be
+ * published in a message that echoed the escaped command.
+ */
+function shown(command: string, args: readonly string[]): string {
+  const line = `${command} ${args.join(" ")}`;
+  return command === "hyprctl" && args[0] === "dispatch"
+    ? line.replace(/\\(\d{3})/g, (_, code: string) => String.fromCharCode(Number(code)))
+    : line;
+}
+
 /** Press in the order written, release in reverse, as fingers do. */
 function keyEvents(codes: readonly number[]): string[] {
   return [...codes.map((code) => `${code}:1`), ...[...codes].reverse().map((code) => `${code}:0`)];
@@ -842,7 +855,7 @@ export function createHyprlandExecutorWith(
       if (cap.signal.aborted && !call.signal.aborted)
         throw new Refusal(
           "hyprland.tool-hung",
-          `\`${command} ${args.join(" ")}\` had not returned after ${capMs}ms, so it was killed. ${TOOL_HINTS[command]?.failure ?? ""}`,
+          `\`${shown(command, args)}\` had not returned after ${capMs}ms, so it was killed. ${TOOL_HINTS[command]?.failure ?? ""}`,
           "timeout",
         );
       throw error;
@@ -857,7 +870,7 @@ export function createHyprlandExecutorWith(
     if (result.code !== 0)
       throw new Refusal(
         "hyprland.tool-failed",
-        `\`${command} ${args.join(" ")}\` exited ${result.code ?? "on a signal"}: ${clip(result.stderr) || "(no output)"}. ${TOOL_HINTS[command]?.failure ?? ""}`,
+        `\`${shown(command, args)}\` exited ${result.code ?? "on a signal"}: ${clip(result.stderr) || "(no output)"}. ${TOOL_HINTS[command]?.failure ?? ""}`,
       );
     return result;
   };
@@ -885,7 +898,7 @@ export function createHyprlandExecutorWith(
     if (said !== "ok")
       throw new Refusal(
         "hyprland.dispatch-refused",
-        `\`hyprctl dispatch ${clip(lua)}\` answered ${JSON.stringify(clip(said))} instead of "ok"`,
+        `\`${clip(shown("hyprctl", ["dispatch", lua]))}\` answered ${JSON.stringify(clip(said))} instead of "ok"`,
       );
   };
 
