@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   recipe installs the Node build for the guest's CPU. The recipe change is a
   new base revision, so every host rebuilds `attest-base` once
   (`build.sh --force`). See [Platforms](docs/guides/platforms.md).
+- **A Linux user who cannot open `/dev/kvm` is told how to fix it**, on either
+  CPU. `attest init` still registers the Shuru backend but puts the `kvm` group
+  step first, and `attest exec` refuses before staging anything, with the same
+  fix, instead of failing inside the VM boot.
 
 ### Fixed
 

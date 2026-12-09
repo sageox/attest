@@ -4,8 +4,12 @@ import { delimiter, isAbsolute, join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AttestError } from "../../../src/app/errors.js";
 import {
+  KVM_DEVICE,
+  type KvmAccess,
   SHURU_BINARY,
   findExecutableOnPath,
+  probeKvmAccess,
+  requireKvmAccess,
   requireShuruBinary,
 } from "../../../src/backends/shuru/preflight.js";
 import { diagnosticSchema } from "../../../src/contracts/diagnostic.js";
@@ -19,6 +23,7 @@ import { diagnosticSchema } from "../../../src/contracts/diagnostic.js";
 const INSTALL_COMMAND = "brew tap superhq-ai/tap && brew install shuru";
 const INSTALL_FALLBACK_COMMAND =
   "curl -fsSL https://raw.githubusercontent.com/superhq-ai/shuru/main/install.sh | sh";
+const KVM_GROUP_COMMAND = 'sudo usermod -aG kvm "$USER"';
 
 function captureFailure(): AttestError {
   try {
@@ -136,5 +141,69 @@ describe("the shuru binary is resolved to an absolute path", () => {
     const resolved = requireShuruBinary(() => "bin/shuru");
     expect(isAbsolute(resolved)).toBe(true);
     expect(resolved).toBe(resolve("bin/shuru"));
+  });
+});
+
+describe("shuru preflight: the KVM device a Linux boot needs", () => {
+  let dir: string;
+
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), "attest-kvm-"));
+  });
+
+  afterAll(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("probeAnswersMissingUsableOrDeniedForThisUser", () => {
+    expect(probeKvmAccess(join(dir, "absent"))).toBe("missing");
+    writeFileSync(join(dir, "open"), "");
+    chmodSync(join(dir, "open"), 0o600);
+    expect(probeKvmAccess(join(dir, "open"))).toBe("usable");
+    // Root passes access(2) whatever the mode, so only a non-root run can see a denial.
+    if (process.getuid?.() !== 0) {
+      writeFileSync(join(dir, "closed"), "");
+      chmodSync(join(dir, "closed"), 0o400);
+      expect(probeKvmAccess(join(dir, "closed"))).toBe("denied");
+    }
+  });
+
+  function refusal(access: KvmAccess) {
+    try {
+      requireKvmAccess("linux", () => access);
+    } catch (err) {
+      if (err instanceof AttestError) return diagnosticSchema.parse(err.diagnostics[0]);
+      throw err;
+    }
+    return undefined;
+  }
+
+  it("letsAUsableDeviceThrough", () => {
+    expect(refusal("usable")).toBeUndefined();
+  });
+
+  it("refusesADeniedDeviceWithTheGroupFixBeforeAnyBoot", () => {
+    const diagnostic = refusal("denied");
+    expect(diagnostic?.code).toBe("attest.backend.shuru.kvm-denied");
+    expect(diagnostic?.detail?.offender).toBe(KVM_DEVICE);
+    expect(diagnostic?.detail?.fix).toBe(KVM_GROUP_COMMAND);
+    expect(diagnostic?.message).toContain(`  ${KVM_GROUP_COMMAND}`);
+    expect(diagnostic?.message).toContain("log out and back in");
+  });
+
+  it("refusesAMissingDeviceWithoutSendingTheUserToAGroupThatCannotHelp", () => {
+    const diagnostic = refusal("missing");
+    expect(diagnostic?.code).toBe("attest.backend.shuru.kvm-missing");
+    expect(diagnostic?.detail?.offender).toBe(KVM_DEVICE);
+    expect(diagnostic?.message).not.toContain("usermod");
+  });
+
+  it("neverProbesOnMacOS_whereTheVmBootsWithoutKvm", () => {
+    let probed = false;
+    requireKvmAccess("darwin", () => {
+      probed = true;
+      return "missing";
+    });
+    expect(probed).toBe(false);
   });
 });

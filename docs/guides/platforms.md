@@ -12,7 +12,7 @@ Attest is **experimental and pre-1.0**: the CLI, config and report formats may c
 | Run scenarios (`attest exec`) with the bundled [Shuru](https://github.com/superhq-ai/shuru) microVM backend | Yes | Yes | No: [bring your own backend](#sessions-and-backends) |
 | Web scenarios (real Chromium; AI steps optional) | Experimental | Experimental | No |
 
-Every scenario runs inside its own microVM, and Shuru boots one only on those hosts. Its Linux support, on either CPU, is experimental upstream. Everything up to running works wherever Node.js runs.
+Every scenario runs inside its own microVM, and Shuru boots one only on those hosts. Its Linux support, on either CPU, is experimental upstream. On Linux, your user must also be able to open `/dev/kvm`, usually by joining the `kvm` group; `attest init` and `attest exec` name the fix when it cannot. Everything up to running works wherever Node.js runs.
 
 ## Known limits
 

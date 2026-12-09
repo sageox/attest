@@ -2,10 +2,11 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { AttestError } from "../../src/app/errors.js";
-import { requireShuruBinary } from "../../src/backends/shuru/preflight.js";
+import { requireKvmAccess, requireShuruBinary } from "../../src/backends/shuru/preflight.js";
 import {
   SHURU_INSTALL_COMMAND,
   SHURU_INSTALL_FALLBACK_COMMAND,
+  SHURU_KVM_GROUP_COMMAND,
   SHURU_PLATFORM_LIMIT,
 } from "../../src/cli/backend-wording.js";
 import { diagnosticSchema } from "../../src/contracts/diagnostic.js";
@@ -45,6 +46,17 @@ describe("the CLI's copy of the backend wording matches the adapter's diagnostic
     const diagnostic = missingBinaryDiagnostic();
     expect(diagnostic.detail?.install).toBe(SHURU_INSTALL_COMMAND);
     expect(diagnostic.detail?.installFallback).toBe(SHURU_INSTALL_FALLBACK_COMMAND);
+  });
+
+  it("printsTheSameKvmGroupFixTheDeniedBootHandsBack", () => {
+    let fix: unknown;
+    try {
+      requireKvmAccess("linux", () => "denied");
+    } catch (err) {
+      if (!(err instanceof AttestError)) throw err;
+      fix = diagnosticSchema.parse(err.diagnostics[0]).detail?.fix;
+    }
+    expect(fix).toBe(SHURU_KVM_GROUP_COMMAND);
   });
 
   it("namesTheSamePlatformsTheAdapterSaysItSupports", () => {

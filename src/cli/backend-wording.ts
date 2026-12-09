@@ -13,3 +13,6 @@ export const SHURU_INSTALL_COMMAND = "brew tap superhq-ai/tap && brew install sh
 /** The only route on Linux, where Homebrew publishes no build. */
 export const SHURU_INSTALL_FALLBACK_COMMAND =
   "curl -fsSL https://raw.githubusercontent.com/superhq-ai/shuru/main/install.sh | sh";
+
+/** The usual fix when this user cannot open `/dev/kvm`: most distributions give it to `kvm`. */
+export const SHURU_KVM_GROUP_COMMAND = 'sudo usermod -aG kvm "$USER"';
