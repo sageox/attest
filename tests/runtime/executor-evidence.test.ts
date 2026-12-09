@@ -285,6 +285,23 @@ describe("an executor's own evidence channel", () => {
     }
   });
 
+  it("aScreenshotWithNoScreenBesideANativeOneLeavesTheRowUnplaced", async () => {
+    const booted = await boot(tempDir("attest-x-artifacts-"), async (resources) => [
+      await resources.evidence.write("001-before", PNG, "png"),
+      await resources.evidence.write("002-after", PNG, "png", {
+        screen: { kind: "native", name: "menu" },
+      }),
+    ]);
+    try {
+      const envelope = await booted.daemon.invoke(MENU);
+      expect(envelope.subActions[0]?.evidence).toHaveLength(2);
+      // Placed, the run map would file the untagged capture under "menu" too.
+      expect(envelope.subActions[0]?.page).toBeUndefined();
+    } finally {
+      await booted.daemon.dispose();
+    }
+  });
+
   it("theListingServesOnlyFilesAWriterCouldHaveWrittenInsideAnExecutorChannel", async () => {
     const artifacts = tempDir("attest-x-artifacts-");
     const outside = tempDir("attest-x-outside-");

@@ -247,18 +247,19 @@ export interface DispatchDeps {
 
 /**
  * A screen written through an executor's evidence writer places the row when
- * the executor stated no page itself. Two different screens leave it
- * unplaced: a row has one page, and the run map would file both captures
- * under it.
+ * the executor stated no page itself. Every screenshot of the row must be one
+ * screen: a row has one page, and the run map files each of its screenshots
+ * under it, so a second screen or a screenshot written with none leaves the
+ * row unplaced. Evidence that is not a screenshot has no say.
  */
 function writtenPage(
   evidence: readonly EvidenceRef[],
   lookup: DispatchDeps["writtenScreen"],
 ): SubActionPage | undefined {
   if (lookup === undefined) return undefined;
-  const pages = evidence.flatMap((ref) => lookup(ref.path) ?? []);
+  const pages = evidence.filter((ref) => ref.kind === "screenshot").map((ref) => lookup(ref.path));
   const first = pages[0];
-  return first !== undefined && pages.every((page) => page.route === first.route)
+  return first !== undefined && pages.every((page) => page?.route === first.route)
     ? first
     : undefined;
 }
