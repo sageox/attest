@@ -351,6 +351,68 @@ describe("type and click", () => {
     expect(problem.message).toContain('"htop"');
     expect(toolCalls(fake, "ydotool")).toEqual([]);
   });
+
+  it("clickingAFloatingWindowUnderAnotherRaisesItSoTheClickReachesIt", async () => {
+    const fake = new FakeCompositor();
+    const rear = fake.addClient("pavucontrol", "Volume", [400, 300], [600, 400], true);
+    const front = fake.addClient("blueberry", "Bluetooth", [500, 350], [600, 400], true);
+    const { exec } = setup({ fake });
+    const outcome = await exec(act.click({ window: { class: "pavucontrol" } }));
+    expect(outcome.status).toBe("completed");
+    expect([outcome.raw.x, outcome.raw.y]).toEqual([700, 500]);
+    expect(fake.clicked).toEqual([rear]);
+    expect(outcome.raw.state.activeWindow?.class).toBe("pavucontrol");
+    // The other window is still there, now behind.
+    expect(fake.clients.map((c) => c.address).slice(-2)).toEqual([front, rear]);
+  });
+
+  it("clickingATiledWindowIsFocusedButNotRestacked", async () => {
+    const fake = new FakeCompositor();
+    fake.addClient("chromium", "New Tab", [960, 50], [950, 1020]);
+    const { exec } = setup({ fake });
+    expect(fake.activeClass()).toBe("chromium");
+    expect((await exec(act.click({ window: { class: "Alacritty" } }))).status).toBe("completed");
+    const dispatched = toolCalls(fake, "hyprctl")
+      .filter(([verb]) => verb === "dispatch")
+      .map(([, lua]) => lua);
+    expect(dispatched).toEqual([
+      `hl.dsp.focus({ window = "address:${fake.clients[0]?.address}" })`,
+      "hl.dsp.cursor.move({ x = 480, y = 560 })",
+    ]);
+  });
+
+  it("clickingATiledWindowWhoseCenterAFloatingWindowCoversIsRefusedUntouched", async () => {
+    const fake = new FakeCompositor();
+    fake.addClient("blueberry", "Bluetooth", [300, 400], [400, 300], true);
+    const { exec } = setup({ fake });
+    const outcome = await exec(act.click({ window: { class: "Alacritty" } }));
+    expect(outcome.status).toBe("failed");
+    const problem = onlyDiagnostic(outcome);
+    expect(problem.code).toBe("hyprland.window-covered");
+    expect(problem.message).toContain('blueberry "Bluetooth" covers its center (480,560)');
+    expect(fake.clicked).toEqual([]);
+    expect(toolCalls(fake, "hyprctl").filter(([verb]) => verb === "dispatch")).toEqual([]);
+    expect(fake.activeClass()).toBe("blueberry");
+  });
+
+  it("aWindowThatClosedBeforeItCouldBeFocusedFailsTheClickWithoutClicking", async () => {
+    const fake = new FakeCompositor();
+    const { exec } = setup({
+      fake,
+      run: (desktop) => (command, args, options) => {
+        const answer = desktop.run(command, args, options);
+        // The window closes between being listed and being focused.
+        if (args.join(" ") === "-j clients") desktop.clients = [];
+        return answer;
+      },
+    });
+    const outcome = await exec(act.click({ window: { class: "Alacritty" } }));
+    expect(outcome.status).toBe("failed");
+    const problem = onlyDiagnostic(outcome);
+    expect(problem.code).toBe("hyprland.dispatch-refused");
+    expect(problem.message).toContain("window not found");
+    expect(fake.clicked).toEqual([]);
+  });
 });
 
 describe("waitFor", () => {

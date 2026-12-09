@@ -84,6 +84,8 @@ app.registerExecutor(hyprlandExecutor, {
 | `screenshot` | `label?`, `screen?` | `{ captured }` |
 | `exec` | `command` (setup only) | `{ state }` |
 
+`click` with a `window` focuses that window first, which shows its workspace, and raises it above other floating windows, so the click lands on it. A tiled window whose center lies under a floating window cannot be uncovered that way: the step fails with `hyprland.window-covered` and nothing is clicked. A layer over the window (an open menu) is not detected, and takes the click. `click` with `x, y` clicks whatever is at that point.
+
 `bind: { description }` presses the chord of the global keybinding with exactly that description, so a step survives the desktop moving the chord. When none matches, the step fails listing the nearest descriptions.
 
 ## Evidence

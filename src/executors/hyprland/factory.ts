@@ -682,9 +682,13 @@ function describeSelector(selector: HyprlandWindowSelector): string {
   return `a window with ${parts.join(" and ")}`;
 }
 
+function describeWindow(window: HyprlandWindow): string {
+  return `${window.class} ${JSON.stringify(clip(window.title, 40))}`;
+}
+
 function describeWindows(windows: readonly HyprlandWindow[]): string {
   if (windows.length === 0) return "no windows";
-  const shown = windows.slice(0, 8).map((w) => `${w.class} ${JSON.stringify(clip(w.title, 40))}`);
+  const shown = windows.slice(0, 8).map(describeWindow);
   const more = windows.length > shown.length ? ` and ${windows.length - shown.length} more` : "";
   return `windows ${shown.join(", ")}${more}`;
 }
@@ -1044,6 +1048,31 @@ export function createHyprlandExecutorWith(
       const [window] = found as [HyprlandWindow];
       x = window.at[0] + Math.floor(window.size[0] / 2);
       y = window.at[1] + Math.floor(window.size[1] / 2);
+      // Hyprland draws every floating window above the tiled ones, so raising
+      // a tiled window cannot uncover it: refuse before anything is changed.
+      const cover = window.floating
+        ? undefined
+        : windows.find(
+            (w) =>
+              w.floating &&
+              w.workspace === window.workspace &&
+              x >= w.at[0] &&
+              x < w.at[0] + w.size[0] &&
+              y >= w.at[1] &&
+              y < w.at[1] + w.size[1],
+          );
+      if (cover !== undefined)
+        throw new Refusal(
+          "hyprland.window-covered",
+          `the click would not reach ${describeWindow(window)}: the floating window ${describeWindow(cover)} covers its center (${x},${y}). Close or move the floating window first, or click a point of the window that is exposed with x and y`,
+        );
+      // The click goes to whatever is under the pointer, so the window is
+      // brought forward first. Focusing shows its workspace but does not
+      // change the stacking order, which only matters among floating windows.
+      const selector = luaString(`address:${window.address}`);
+      await dispatch(call, `hl.dsp.focus({ window = ${selector} })`);
+      if (window.floating)
+        await dispatch(call, `hl.dsp.window.alter_zorder({ mode = "top", window = ${selector} })`);
     } else {
       x = payload.x;
       y = payload.y;

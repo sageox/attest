@@ -260,9 +260,12 @@ export class FakeCompositor {
   /** Every command `hl.dsp.exec_cmd` ran, decoded from its Lua literal. */
   readonly executed: string[] = [];
   binds: FakeKeybind[];
+  /** In stacking order among their kind, bottom first; floating ones draw above tiled. */
   clients: FakeClient[] = [];
   layers: FakeLayer[] = [];
   cursor: [number, number] = [0, 0];
+  /** The address of the window each click landed on; null for the bare desktop. */
+  readonly clicked: (string | null)[] = [];
   /** What was typed into the open popup. */
   popupQuery = "";
   /** Virtual ms until which every frame differs (an opening animation). */
@@ -302,6 +305,7 @@ export class FakeCompositor {
     title: string,
     at: [number, number] = [10, 50],
     size: [number, number] = [940, 1020],
+    floating = false,
   ) {
     const address = `0x${(this.nextId++).toString(16).padStart(12, "0")}`;
     this.clients.push({
@@ -311,7 +315,7 @@ export class FakeCompositor {
       at,
       size,
       workspace: { id: 1, name: "1" },
-      floating: false,
+      floating,
       class: cls,
       title,
       initialClass: cls,
@@ -412,9 +416,16 @@ export class FakeCompositor {
     }
     if (command === "ydotool" && args[0] === "click" && args[1] === "0xC0") {
       const [x, y] = this.cursor;
-      const hit = this.clients.find(
-        (c) => x >= c.at[0] && x < c.at[0] + c.size[0] && y >= c.at[1] && y < c.at[1] + c.size[1],
-      );
+      // The click lands on the topmost window under the pointer.
+      const hit = [
+        ...this.clients.filter((c) => !c.floating),
+        ...this.clients.filter((c) => c.floating),
+      ]
+        .reverse()
+        .find(
+          (c) => x >= c.at[0] && x < c.at[0] + c.size[0] && y >= c.at[1] && y < c.at[1] + c.size[1],
+        );
+      this.clicked.push(hit?.address ?? null);
       if (hit) this.active = hit.address;
       // ydotool 1.0 echoes the event it sent.
       return out("c0 110\n");
@@ -501,6 +512,17 @@ export class FakeCompositor {
     const move = /^hl\.dsp\.cursor\.move\(\{ x = (-?\d+), y = (-?\d+) \}\)$/.exec(lua);
     if (move) {
       this.cursor = [Number(move[1]), Number(move[2])];
+      return "ok";
+    }
+    const focus = /^hl\.dsp\.focus\(\{ window = (.*) \}\)$/s.exec(lua);
+    const raise = /^hl\.dsp\.window\.alter_zorder\(\{ mode = "top", window = (.*) \}\)$/s.exec(lua);
+    const selector = decodeLuaString((focus ?? raise)?.[1] ?? "");
+    if (selector !== null) {
+      const client = this.clients.find((c) => `address:${c.address}` === selector);
+      // Exit 0 with the error on stdout, as for any dispatcher that fails.
+      if (client === undefined) return "error: window not found";
+      if (focus) this.active = client.address;
+      else this.clients = [...this.clients.filter((c) => c !== client), client];
       return "ok";
     }
     // The shape of the real error for a legacy `exec true`; the detail varies.
