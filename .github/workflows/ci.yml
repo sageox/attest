@@ -172,11 +172,15 @@ jobs:
       - name: Open /dev/kvm to the runner user
         # The device exists on hosted x86-64 runners but is root-only until a
         # udev rule widens it; the final test fails the job if it did not.
+        # `trigger` only queues the change, so `settle` waits for udev to apply
+        # it before the test looks.
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
             | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle --timeout=30
+          ls -l /dev/kvm
           test -r /dev/kvm && test -w /dev/kvm
 
       - name: Install Shuru
