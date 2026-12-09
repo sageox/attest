@@ -198,7 +198,7 @@ describe("session runtime", () => {
 
 describe("registration", () => {
   it("thePackageRootExportsNeitherTheExecutorNorItsFactory", () => {
-    // Experimental: reachable only through `@sageox/attest/executors/hyprland`.
+    // Reachable only through `@sageox/attest/executors/hyprland`.
     expect(Object.keys(packageRoot).filter((name) => /hyprland/i.test(name))).toEqual([]);
   });
 

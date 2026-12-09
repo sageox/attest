@@ -27,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   session's mask. A PNG written with `screen: { kind: "native", name }` is
   placed in the published run map by that screen name. See
   [Attaching your own evidence](docs/guides/writing-runners.md#attaching-your-own-evidence).
-- An experimental built-in `hyprland` executor drives a Hyprland desktop
+- A built-in `hyprland` executor drives a Hyprland desktop
   (0.57 or newer): key chords, typed text, clicks, compositor state and
   screenshots. Import it from its own entry point,
   `@sageox/attest/executors/hyprland`; the package root does not export it.

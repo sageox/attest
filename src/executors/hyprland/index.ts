@@ -1,11 +1,11 @@
 /**
- * Built-in `hyprland` executor (experimental): drives a Hyprland desktop from
+ * Built-in `hyprland` executor: drives a Hyprland desktop from
  * inside its own session with real key chords, typed text, clicks and
  * screenshots, and reads the compositor's state.
  *
  * Published at `@sageox/attest/executors/hyprland`, not from the package root:
- * a first-party platform executor ships behind its own entry point while it is
- * experimental (ADR-008, revision of 2026-12-09). Register `hyprlandExecutor`
+ * a first-party platform executor ships behind its own entry point (ADR-008,
+ * revision of 2026-12-09). Register `hyprlandExecutor`
  * on the host; the session daemon is the runtime and supplies
  * `createHyprlandExecutor` itself.
  */

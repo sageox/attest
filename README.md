@@ -234,7 +234,7 @@ Attest ships the export format and SDK call, not a hosted upload service. See **
 - [Web actions reference](docs/guides/web-actions.md) — clicking, filling, waiting, inspecting, highlighting, and opt-in AI steps
 - [Writing a custom executor](docs/guides/writing-runners.md) — author your own executor with `defineExecutor`
 - [Terminal programs](docs/guides/terminal-programs.md) — the built-in `tui` executor: drive interactive terminal programs in a real PTY
-- [Hyprland desktops](docs/guides/hyprland-desktops.md) — the `hyprland` executor, built in (experimental): drive a Hyprland desktop from inside its session
+- [Hyprland desktops](docs/guides/hyprland-desktops.md) — the `hyprland` executor, built in: drive a Hyprland desktop from inside its session
 
 ### Safety & architecture
 

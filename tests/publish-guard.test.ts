@@ -32,7 +32,7 @@ const PackageJsonSchema = z.strictObject({
     // A new backend subpath is published API surface (ADR-004 D1), so each one
     // is enumerated.
     "./backends/shuru": z.strictObject({ types: z.string(), import: z.string() }),
-    // So is an executor subpath: the one experimental first-party platform
+    // So is an executor subpath: the one first-party platform
     // executor core carries (ADR-008, revision of 2026-12-09).
     "./executors/hyprland": z.strictObject({ types: z.string(), import: z.string() }),
   }),

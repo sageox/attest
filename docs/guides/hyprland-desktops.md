@@ -2,7 +2,7 @@
 
 Test a [Hyprland](https://hypr.land) desktop the way a person uses it: real key chords, typed text and clicks in, the compositor's state and screenshots out.
 
-`hyprland` is a built-in [executor](glossary.md#executor), **experimental**, shipped inside `@sageox/attest` behind its own entry point. Its actions and config may change between releases.
+`hyprland` is a built-in [executor](glossary.md#executor), shipped inside `@sageox/attest` behind its own entry point.
 
 ```ts
 import { hyprlandExecutor } from "@sageox/attest/executors/hyprland";
