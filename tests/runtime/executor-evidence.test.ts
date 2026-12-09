@@ -285,6 +285,23 @@ describe("an executor's own evidence channel", () => {
     }
   });
 
+  it("aScreenshotWithNoScreenBesideANativeOneLeavesTheRowUnplaced", async () => {
+    const booted = await boot(tempDir("attest-x-artifacts-"), async (resources) => [
+      await resources.evidence.write("001-before", PNG, "png"),
+      await resources.evidence.write("002-after", PNG, "png", {
+        screen: { kind: "native", name: "menu" },
+      }),
+    ]);
+    try {
+      const envelope = await booted.daemon.invoke(MENU);
+      expect(envelope.subActions[0]?.evidence).toHaveLength(2);
+      // Placed, the run map would file the untagged capture under "menu" too.
+      expect(envelope.subActions[0]?.page).toBeUndefined();
+    } finally {
+      await booted.daemon.dispose();
+    }
+  });
+
   it("theListingServesOnlyFilesAWriterCouldHaveWrittenInsideAnExecutorChannel", async () => {
     const artifacts = tempDir("attest-x-artifacts-");
     const outside = tempDir("attest-x-outside-");
@@ -424,6 +441,101 @@ describe("an executor's own evidence channel", () => {
       expect(
         Buffer.from(await booted.daemon.readArtifact("x/omarchy/001-cut.json")).toString(),
       ).toBe(`{"token": "${SECRET_MARKER}"`);
+    } finally {
+      await booted.daemon.dispose();
+    }
+  });
+
+  it("aJsonFieldIsMaskedWhereTheTextWriterWouldMaskTheSamePair", async () => {
+    const booted = await boot(tempDir("attest-x-artifacts-"));
+    try {
+      const writer = view(booted, "omarchy").evidence;
+      const read = async (id: string) =>
+        Buffer.from(await booted.daemon.readArtifact(id)).toString("utf8");
+      // No value here is a known secret: only the field name says credential.
+      const fields = {
+        password: "Violet8Sky",
+        login: { db_password: "Rk82hsLq0p", user: "violet" },
+        api_key: ["Rk82hsLq0p", "second"],
+        cookie: "sid=Rk82hsLq0p",
+        authorization: "Basic dmlvbGV0OlJrODJoc0xxMHA=",
+        // Left readable by the text rules, so left readable here.
+        token: "expired",
+        retryToken: 3,
+        nextPageToken: "Rk82hsLq0p",
+        note: 'said "hi" to violet',
+      };
+      const text = JSON.stringify(fields);
+      await writer.write("001-fields", text, "json");
+      await writer.write("001-fields", `${text}\n`, "jsonl");
+      await writer.write("001-fields", text, "txt");
+
+      const shape = z.strictObject({
+        password: z.string(),
+        login: z.strictObject({ db_password: z.string(), user: z.string() }),
+        api_key: z.string(),
+        cookie: z.string(),
+        authorization: z.string(),
+        token: z.string(),
+        retryToken: z.number(),
+        nextPageToken: z.string(),
+        note: z.string(),
+      });
+      const expected = {
+        password: "<redacted>",
+        login: { db_password: "<redacted>", user: "violet" },
+        api_key: "<redacted>",
+        cookie: "<redacted>",
+        authorization: "<redacted-auth>",
+        token: "expired",
+        retryToken: 3,
+        nextPageToken: "Rk82hsLq0p",
+        note: 'said "hi" to violet',
+      };
+      expect(shape.parse(JSON.parse(await read("x/omarchy/001-fields.json")))).toEqual(expected);
+      const [line, end] = (await read("x/omarchy/001-fields.jsonl")).split("\n");
+      expect(shape.parse(JSON.parse(line ?? ""))).toEqual(expected);
+      expect(end).toBe("");
+      // A rule that runs to the end of its line takes the pair's closing quote
+      // with it; the decoded value is then masked on its own.
+      await writer.write(
+        "001-output",
+        JSON.stringify({ stdout: "sent cookie: sid=Rk82hsLq0p" }),
+        "json",
+      );
+      expect(
+        z
+          .strictObject({ stdout: z.string() })
+          .parse(JSON.parse(await read("x/omarchy/001-output.json"))),
+      ).toEqual({ stdout: "sent cookie: <redacted>" });
+      // The text writer's own answer for the same bytes: the bar the JSON
+      // writer is held to.
+      expect(shape.parse(JSON.parse(await read("x/omarchy/001-fields.txt")))).toEqual(expected);
+    } finally {
+      await booted.daemon.dispose();
+    }
+  });
+
+  it("aJsonNumberKeepsItsSourceTextUnlessItIsAKnownSecret", async () => {
+    const booted = await boot(tempDir("attest-x-artifacts-"));
+    try {
+      const writer = view(booted, "omarchy").evidence;
+      const read = async (id: string) =>
+        Buffer.from(await booted.daemon.readArtifact(id)).toString("utf8");
+      // Past 2^53 a double cannot hold the value, so the text is the only
+      // place it survives.
+      // A secret too long for a double: its rounded print matches nothing.
+      const LONG = "9007199254740995";
+      view(booted, "omarchy").secrets.learn([LONG]);
+      const record = `{"device":9007199254740993,"ratio":1.50,"big":1E400,"pin":${PIN},"serial":${LONG},"ids":[-9007199254740993]}`;
+      await writer.write("001-numbers", record, "json");
+      await writer.write("001-numbers", `${record}\n`, "jsonl");
+      expect(await read("x/omarchy/001-numbers.json")).toBe(
+        `{\n  "device": 9007199254740993,\n  "ratio": 1.50,\n  "big": 1E400,\n  "pin": "${SECRET_MARKER}",\n  "serial": "${SECRET_MARKER}",\n  "ids": [\n    -9007199254740993\n  ]\n}\n`,
+      );
+      expect(await read("x/omarchy/001-numbers.jsonl")).toBe(
+        `{"device":9007199254740993,"ratio":1.50,"big":1E400,"pin":"${SECRET_MARKER}","serial":"${SECRET_MARKER}","ids":[-9007199254740993]}\n`,
+      );
     } finally {
       await booted.daemon.dispose();
     }

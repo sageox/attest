@@ -417,10 +417,10 @@ return { status: "completed", raw: { opened: true }, evidence: shot ? [shot] : [
 | Rule | Detail |
 |---|---|
 | Name | A lowercase slug (`001-omarchy-menu`), once per session. The file lands at `x/<executor-id>/<name>.<format>`; no path is handed out. |
-| Format | `png`, `jpg`, `webp` (bytes, never masked, so keep secrets off the screen); `txt`, `log` (masked as text); `json`, `jsonl` (masked per value and key, still parseable). |
+| Format | `png`, `jpg`, `webp` (bytes, never masked, so keep secrets off the screen); `txt`, `log` (masked as text); `json`, `jsonl` (masked per value and key, and a field such as `"password": "…"` is masked as it would be in text; still parseable, and a number that is not a secret keeps the digits it was written with). |
 | Masking | The session's whole set: every approved and plain env value, every value learned so far, and credential shapes. |
 | `resources.secrets.learn(values)` | Adds a value your executor minted, such as a session token, to that set. Call it before anything can print the value. |
-| `screen` | On a `png` only. `{ kind: "native", name }` places the screenshot in the published run map under `/<name>`; use a stable screen name, never user data. |
+| `screen` | On a `png` only. `{ kind: "native", name }` places the screenshot in the published run map under `/<name>`; use a stable screen name, never user data. An action that also returns a screenshot of another screen, or of none, is left unplaced. |
 | Result | The ref to return in `evidence`, or `undefined` when nothing landed (diagnostics off, an empty payload). A write the contract refuses throws. |
 
 ## Drawing a screen and reading program status

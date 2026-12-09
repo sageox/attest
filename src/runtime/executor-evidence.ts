@@ -38,26 +38,84 @@ export interface ExecutorEvidenceWriterOptions {
   screens: Map<string, SubActionPage>;
 }
 
+// Lossless numbers (TC39 JSON.parse source text access, in every Node this
+// package supports). The ES2022 lib does not type them.
+interface RawJson {
+  readonly rawJSON: string;
+}
+const lossless = JSON as unknown as {
+  parse(
+    text: string,
+    reviver: (key: string, value: unknown, context: { source?: string }) => unknown,
+  ): unknown;
+  rawJSON(text: string): RawJson;
+  isRawJSON(value: unknown): value is RawJson;
+};
+
+/**
+ * A number stays the text it was written as: a double cannot hold a 64-bit id
+ * or `1.50`, and printing one back would publish a different value.
+ */
+function parseKeepingNumberText(raw: string): unknown {
+  return lossless.parse(raw, (_key, value, context) =>
+    typeof value === "number" && context.source !== undefined
+      ? lossless.rawJSON(context.source)
+      : value,
+  );
+}
+
+interface JsonMask {
+  redact: (text: string) => string;
+  isSecretNumber: (value: number) => boolean;
+}
+
 // Keys are masked too, unlike the network log's records: an executor's JSON
 // is evidence, not data a machine reads back by field name, and a secret used
 // as a key would otherwise be published verbatim.
-function maskJson(
-  value: unknown,
-  redact: (text: string) => string,
-  isSecretNumber: (value: number) => boolean,
-): unknown {
-  if (typeof value === "string") return redact(value);
-  if (typeof value === "number") return isSecretNumber(value) ? SECRET_MARKER : value;
-  if (Array.isArray(value)) return value.map((v) => maskJson(v, redact, isSecretNumber));
+function maskJson(value: unknown, mask: JsonMask): unknown {
+  if (typeof value === "string") return mask.redact(value);
+  if (lossless.isRawJSON(value)) {
+    // Whole-number matches only (see numberMatcherWith). A number a double
+    // cannot print back is asked by its source text: as a secret it would
+    // never equal its own rounded print.
+    const raw = value.rawJSON;
+    const secret =
+      mask.isSecretNumber(Number(raw)) ||
+      (String(Number(raw)) !== raw && mask.redact(raw) === SECRET_MARKER);
+    return secret ? SECRET_MARKER : value;
+  }
+  if (Array.isArray(value)) return value.map((v) => maskJson(v, mask));
   if (value !== null && typeof value === "object") {
     // Null-prototype, so a `__proto__` key stays a key instead of hitting the
     // prototype setter and vanishing.
     const out: Record<string, unknown> = Object.create(null);
-    for (const [k, v] of Object.entries(value))
-      out[redact(k)] = maskJson(v, redact, isSecretNumber);
+    for (const [k, v] of Object.entries(value)) out[mask.redact(k)] = maskField(k, v, mask);
     return out;
   }
   return value;
+}
+
+/**
+ * The credential rules read a name and its value together (`"password":
+ * "…"`), which a leaf alone never shows them. So a string field, or a list of
+ * strings, is also put to the text mask as the pair it was written as, and
+ * takes the value that comes back: the same answer a `txt` file gets.
+ */
+function maskField(key: string, value: unknown, mask: JsonMask): unknown {
+  const judged =
+    typeof value === "string" ||
+    (Array.isArray(value) && value.every((item) => typeof item === "string"));
+  if (!judged) return maskJson(value, mask);
+  const pair = `${JSON.stringify(key)}:${JSON.stringify(value)}`;
+  let asPair: unknown = value;
+  try {
+    const fields = Object.values(JSON.parse(`{${mask.redact(pair)}}`) as object);
+    if (fields.length === 1) asPair = fields[0];
+  } catch {
+    // A free-text rule ran past the closing quote (`cookie: …` inside the
+    // value). The leaf mask below applies the same rule to the decoded value.
+  }
+  return maskJson(asPair, mask);
 }
 
 /**
@@ -72,8 +130,7 @@ function maskedText(
 ): string {
   const asJson = (raw: string, indent?: number): string | undefined => {
     try {
-      const masked = maskJson(JSON.parse(raw), opts.redact, opts.isSecretNumber);
-      return JSON.stringify(masked, null, indent);
+      return JSON.stringify(maskJson(parseKeepingNumberText(raw), opts), null, indent);
     } catch {
       return undefined;
     }
