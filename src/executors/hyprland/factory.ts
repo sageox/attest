@@ -1079,7 +1079,17 @@ export function createHyprlandExecutorWith(
           `the screen cannot be shown to hold still for ${ms}ms within this wait's ${timeoutMs}ms; set timeoutMs above ${ms}`,
         );
       const label = `waitFor the screen to hold still for ${ms}ms`;
-      const output = await outputName(call);
+      let output: string;
+      try {
+        output = await outputName(call, undefined, capFor());
+      } catch (error) {
+        if (!hungAtDeadline(error)) throw error;
+        throw new Refusal(
+          "hyprland.wait-timeout",
+          `the screen did not hold still for ${ms}ms within ${timeoutMs}ms: \`hyprctl -j monitors\` had not named the screen to watch when the deadline passed`,
+          "timeout",
+        );
+      }
       let last = "";
       let since = 0;
       let frames = 0;

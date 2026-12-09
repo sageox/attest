@@ -423,6 +423,21 @@ describe("waitFor", () => {
     // Failure evidence then retries the hung tool, under its own short cap.
     expect(Date.now() - started).toBeLessThan(500 + 2_000 + 2 * CONFIG.pollIntervalMs);
   });
+
+  it("aHungMonitorLookupCannotHoldAStableWaitPastItsDeadline", async () => {
+    const { fake, exec } = setup();
+    fake.hang("hyprctl -j monitors");
+    const started = Date.now();
+    const outcome = await exec(act.waitFor({ stable: { ms: 100 }, timeoutMs: 500 }));
+    expect(outcome.status).toBe("timeout");
+    const problem = onlyDiagnostic(outcome);
+    expect(problem.code).toBe("hyprland.wait-timeout");
+    expect(problem.message).toContain("hyprctl -j monitors");
+    const [lookup] = fake.calls.filter((call) => call.args.join(" ") === "-j monitors");
+    expect(lookup?.aborted).toBe(true);
+    expect((lookup?.abortedAt ?? Number.POSITIVE_INFINITY) - started).toBe(500);
+    expect(toolCalls(fake, "grim")).toEqual([]);
+  });
 });
 
 describe("abort and dispose", () => {
