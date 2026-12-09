@@ -8,11 +8,13 @@ import {
   EXIT,
   compileCommand,
   execCommand,
+  exportCommand,
   pruneCommand,
   reportCommand,
   verifyCommand,
 } from "./cli/commands.js";
 import { initCommand } from "./cli/init.js";
+import { parseRerunOutcomes } from "./cli/rerun.js";
 import { parseSessionCap } from "./cli/sessions.js";
 import { terminalSafe } from "./cli/terminal-text.js";
 
@@ -36,7 +38,9 @@ Usage:
   attest <command> [options]
   attest init [dir]
   attest exec [<feature>|<glob>|<dir>]... [--tag <tag>]... [--scenario <name>]...
+              [--suite <name>] [--rerun <run>] [--export <dir>] [--json]
   attest report [run]
+  attest export <run> --out <dir>
 
 Commands:
   init      Scaffold a runnable project (app file, acceptance corpus, agent
@@ -51,13 +55,18 @@ Commands:
             always checks the whole corpus, scoped or not. Selectors only
             narrow (they AND; none resurrects a compile-time excluded
             scenario), and a green filtered run is not the set's verdict —
-            finish with one unfiltered run.
+            finish with one unfiltered run. Prints \`run <id>: started\`
+            before the first scenario, one progress line per scenario on
+            stderr as it finishes, and a summary of every non-passing
+            scenario at the end.
   report    Build the static HTML report for [run] — a run directory or a run
             id, default the newest run on disk — and open it. Naming a run
             DIRECTORY needs no project: an unpacked CI artifact renders from
             anywhere, with no attest.server.ts in sight. A run that crashed
             before writing run-report.json renders from its event journal as a
             partial report.
+  export    Write <run> (a run directory or a run id) as a publication
+            package under --out <dir>, which must be empty or absent.
   prune     Reclaim sessions left behind by interrupted runs.
             NEVER run automatically: it cannot tell a leftover from a
             CONCURRENT run's live session, so invoke it only when you know
@@ -80,6 +89,22 @@ Options:
                       one failing scenario. EVERY name must match a runnable scenario in
                       scope, else exit 2 with the names in scope listed and
                       nothing run.
+  --suite <name>      exec: apply the named selection from the config's
+                      \`suites\` (scope, tags, scenarios). ANDs with the CLI
+                      selectors. An unknown name ⇒ exit 2 listing the suites.
+  --rerun <run>       exec: run only the scenarios that did not pass in <run>
+                      (a run id or a run directory). ANDs with the other
+                      selectors. Nothing to rerun ⇒ exit 0 and no run. A
+                      scenario gone from the corpus ⇒ exit 2, naming it.
+  --outcome <list>    exec --rerun: which outcomes to rerun, a comma list of
+                      failed, unknown, skipped (default failed,unknown).
+  --export <dir>      exec: export the run to <dir> when it ends, whatever its
+                      verdict. A failed export warns; the exit code is the run's.
+  --json              exec: print one JSON summary on stdout when the run ends;
+                      every other line goes to stderr.
+  --quiet             exec: no per-scenario progress lines.
+  --out <dir>         export: where the package goes (empty or absent).
+  --allow-incomplete  export: export a run that never wrote run-report.json.
   --dry-run           exec: simulate web scenarios instead of driving the real
                       browser (deterministic outcomes, no model, no network).
   --sessions <n>      exec: run up to this many sessions at once (default 4).
@@ -114,12 +139,13 @@ Exit codes:
   4  scenario failure (exec ran but the run verdict was not \`passed\`)
 `;
 
-const KNOWN_COMMANDS = new Set(["init", "compile", "verify", "exec", "report", "prune"]);
+const KNOWN_COMMANDS = new Set(["init", "compile", "verify", "exec", "report", "export", "prune"]);
 
 /** How many positional operands each command takes beyond the command word. */
 const POSITIONAL_OPERANDS: Record<string, number> = {
   init: 1,
   report: 1,
+  export: 1,
   exec: Number.POSITIVE_INFINITY,
 };
 
@@ -146,8 +172,15 @@ const COMMAND_OPTIONS: Record<string, ReadonlySet<string>> = {
     "sessions",
     "open",
     "report",
+    "suite",
+    "rerun",
+    "outcome",
+    "export",
+    "json",
+    "quiet",
   ]),
   report: new Set(["app", "runs-root", "open", "no-html"]),
+  export: new Set(["app", "runs-root", "out", "allow-incomplete"]),
   prune: new Set(["app"]),
 };
 
@@ -215,6 +248,14 @@ export async function main(argv: string[]): Promise<number> {
     open?: boolean;
     report?: boolean;
     "no-html"?: boolean;
+    suite?: string;
+    rerun?: string;
+    outcome?: string;
+    export?: string;
+    json?: boolean;
+    quiet?: boolean;
+    out?: string;
+    "allow-incomplete"?: boolean;
     version?: boolean;
     help?: boolean;
   };
@@ -241,6 +282,14 @@ export async function main(argv: string[]): Promise<number> {
         open: { type: "boolean" },
         report: { type: "boolean" },
         "no-html": { type: "boolean" },
+        suite: { type: "string" },
+        rerun: { type: "string" },
+        outcome: { type: "string" },
+        export: { type: "string" },
+        json: { type: "boolean" },
+        quiet: { type: "boolean" },
+        out: { type: "string" },
+        "allow-incomplete": { type: "boolean" },
         version: { type: "boolean", short: "v" },
         help: { type: "boolean", short: "h" },
       },
@@ -301,11 +350,15 @@ export async function main(argv: string[]): Promise<number> {
   const tags = values.tag ?? [];
   const scenarios = values.scenario ?? [];
 
-  // A blank selector (a quoting slip, an unset variable) would otherwise be
-  // reported as "no such scenario in scope".
+  // A blank value (a quoting slip, an unset variable) would otherwise be
+  // reported as "no such scenario in scope", or resolve to the cwd.
   for (const [flag, list] of [
     ["--tag", tags],
     ["--scenario", scenarios],
+    ["--suite", values.suite === undefined ? [] : [values.suite]],
+    ["--rerun", values.rerun === undefined ? [] : [values.rerun]],
+    ["--export", values.export === undefined ? [] : [values.export]],
+    ["--out", values.out === undefined ? [] : [values.out]],
   ] as const) {
     if (list.some((value) => value.trim().length === 0)) {
       writeErr(`attest: ${flag} expects a non-empty value\n`);
@@ -331,6 +384,22 @@ export async function main(argv: string[]): Promise<number> {
   }
   if (values["serve-port"] !== undefined && values["no-serve"] === true) {
     writeErr("attest: --serve-port names a port for a dashboard --no-serve refuses to start\n");
+    return EXIT.USAGE;
+  }
+  if (values.outcome !== undefined && values.rerun === undefined) {
+    writeErr("attest: --outcome says which outcomes --rerun selects, and --rerun is not set\n");
+    return EXIT.USAGE;
+  }
+  const rerunOutcomes =
+    values.outcome !== undefined ? parseRerunOutcomes(values.outcome) : undefined;
+  if (typeof rerunOutcomes === "string") {
+    writeErr(`attest: ${rerunOutcomes}\n`);
+    return EXIT.USAGE;
+  }
+  if (command === "export" && (positionals[1] === undefined || values.out === undefined)) {
+    writeErr(
+      `attest: export needs ${positionals[1] === undefined ? "the run to export" : "--out <dir>"}: attest export <run> --out <dir>\nRun 'attest --help' for usage.\n`,
+    );
     return EXIT.USAGE;
   }
   // Digits only: coercing `--serve-port 80x0` to 80 would bind a port nobody
@@ -369,7 +438,17 @@ export async function main(argv: string[]): Promise<number> {
     ...(values.open === true ? { open: true } : {}),
     ...(values.report === true ? { report: true } : {}),
     ...(values["no-html"] === true ? { html: false } : {}),
-    ...(command === "report" && positionals[1] !== undefined ? { run: positionals[1] } : {}),
+    ...((command === "report" || command === "export") && positionals[1] !== undefined
+      ? { run: positionals[1] }
+      : {}),
+    ...(values.suite !== undefined ? { suite: values.suite } : {}),
+    ...(values.rerun !== undefined ? { rerun: values.rerun } : {}),
+    ...(rerunOutcomes !== undefined ? { rerunOutcomes } : {}),
+    ...(values.export !== undefined ? { exportDir: values.export } : {}),
+    ...(values.json === true ? { json: true } : {}),
+    ...(values.quiet === true ? { quiet: true } : {}),
+    ...(values.out !== undefined ? { out: values.out } : {}),
+    ...(values["allow-incomplete"] === true ? { allowIncomplete: true } : {}),
     // Passed through verbatim; exec resolves the scopes against cwd.
     ...(command === "exec" && positionals.length > 1 ? { scopes: positionals.slice(1) } : {}),
     ...(tags.length > 0 ? { tags } : {}),
@@ -390,6 +469,8 @@ export async function main(argv: string[]): Promise<number> {
       return execCommand(opts);
     case "report":
       return reportCommand(opts);
+    case "export":
+      return exportCommand(opts);
     case "prune":
       return pruneCommand(opts);
     default:

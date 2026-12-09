@@ -683,7 +683,12 @@ async function runScenarioInstance(ctx: ScenarioContext): Promise<void> {
           GANG_BOOTSTRAP_FAILED_CODE,
           `gang for "${scenarioName}" could not be admitted (${bootstrapFailure.code}): ${bootstrapFailure.reason}`,
         ),
-        ...provisionDiagnosticsOf(orch, sidByPersona.values()),
+        // Failed members too: a session that failed both boots still carries
+        // its attest.session.boot-retried diagnostic, and it belongs here.
+        ...provisionDiagnosticsOf(orch, [
+          ...sidByPersona.values(),
+          ...outcomes.flatMap((o) => (o.ok ? [] : [o.sessionId])),
+        ]),
         ...pullDiagnostics,
         ...leaks,
       ],

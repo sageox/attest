@@ -16,9 +16,10 @@ npx --no-install attest --help      # usage: commands, options and exit codes
 | [`verify`](#attest-compile-and-attest-verify) | Check whether the compiled output is fresh for the current scenarios |
 | [`exec`](#attest-exec) | Check freshness, then run scenarios and write a run report |
 | [`report [run]`](#attest-report) | Build the static HTML report for `[run]` (newest by default) and open it |
+| [`export <run>`](#attest-export) | Write a run as a publication package under `--out <dir>` |
 | [`prune`](#attest-prune) | Remove sandboxes left behind by interrupted runs |
 
-Also: [How the CLI finds your app](#how-the-cli-finds-your-app) · [Where a run's files go](#where-a-runs-files-go) · [Options](#options) · [Exit codes](#exit-codes)
+Also: [How the CLI finds your app](#how-the-cli-finds-your-app) · [Rerun what failed](#rerun-what-failed) · [In CI](#in-ci) · [Where a run's files go](#where-a-runs-files-go) · [Options](#options) · [Exit codes](#exit-codes)
 
 ## How the CLI finds your app
 
@@ -102,16 +103,22 @@ npx --no-install attest exec
 ```
 
 ```text
-run run_…: passed
+run run_…: started
+[1/2] passed   features/auth/login.feature › Sign in  3.1s
+[2/2] failed   features/auth/login.feature › Sign in with a wrong password  4.2s
+run run_…: failed
 report …/.attest/runs/run_…/run-report.json
+scenarios: 1 passed, 1 failed, 0 unknown, 0 skipped
+failed   features/auth/login.feature › Sign in with a wrong password — …
 ```
 
 In order, `exec`:
 
 1. Checks the compiled plans are fresh for the current corpus; exits 3 if not.
-2. Runs the warm-up, if the project declares one.
-3. Starts a session per persona on the configured [backend](platforms.md#sessions-and-backends) and runs the selected scenarios.
-4. Writes `run-report.json` and prints its path.
+2. Starts the [system under test](#starting-the-system-under-test), if the project declares one.
+3. Runs the warm-up, if the project declares one.
+4. Prints `run <id>: started`, then starts a session per persona on the configured [backend](platforms.md#sessions-and-backends) and runs the selected scenarios.
+5. Writes `run-report.json`, prints its path, and ends with a [summary](#progress-and-the-summary).
 
 ### Selecting scenarios
 
@@ -122,12 +129,82 @@ In order, `exec`:
 | Positional scope | A `*.feature` path, a glob over the feature tree (`features/auth/*.feature`), or a directory (`features/auth`) |
 | `--tag <tag>` | Scenarios carrying this tag. Repeatable; several tags are OR-ed. The leading `@` is optional |
 | `--scenario <name>` | The scenario with exactly this name. Repeatable; several names are OR-ed. Use it to re-run one failing scenario |
+| `--suite <name>` | A [named suite](#named-suites) from the app config |
+| `--rerun <run>` | The scenarios that did not pass in an earlier run ([Rerun what failed](#rerun-what-failed)) |
 
-The three kinds are AND-ed, and each prints what it admitted before the run starts (`selected --tag @smoke: 2 scenario(s)`).
+Every kind is AND-ed with the others, and each prints what it admitted before the run starts (`selected --tag @smoke: 2 scenario(s)`).
 
 - **A selector that matches nothing exits 2** and lists the tags or scenario names in scope, so a typo can never read as a green run over an empty set. Every `--scenario` name must match a runnable scenario.
 - **Selectors only narrow.** None brings back a scenario the compiler excluded by tag.
 - **A green filtered run is not the whole set's verdict.** The freshness check always covers the whole corpus, but only the selected scenarios ran. Finish with one unfiltered run.
+
+### Rerun what failed
+
+```bash
+npx --no-install attest exec --rerun run_…             # its failed and unknown scenarios
+npx --no-install attest exec --rerun run_… --outcome failed
+```
+
+- **`<run>` is a run id or a run directory.** Its `run-report.json` decides what runs, matched by each scenario's stable id.
+- **Nothing to rerun exits 0** and creates no run: `nothing to rerun: run_… had no failed or unknown scenarios`.
+- **A scenario gone from the corpus exits 2**, named, and nothing runs. A rename counts as gone.
+- **`--outcome`** takes a comma list of `failed`, `unknown` and `skipped`. Default: `failed,unknown`.
+
+### Named suites
+
+A suite names a selection once, in the app config, so CI and people run the same set:
+
+```ts
+createAttestApp({
+  // ...
+  suites: {
+    smoke: { tags: ["@smoke"] },
+    auth: { scope: ["features/auth"], tags: ["@critical"] },
+  },
+});
+```
+
+- **`attest exec --suite smoke`** applies it. Each field narrows like the matching selector; `scope` resolves against the acceptance root, wherever you run from.
+- **A suite ANDs with the CLI selectors.** `--suite auth --tag @slow` runs the auth scenarios tagged both `@critical` and `@slow`.
+- **An unknown name exits 2** and lists the suites the config defines.
+
+### Starting the system under test
+
+`exec` can start your app on the host and stop it when the run ends:
+
+```ts
+createAttestApp({
+  // ...
+  systemUnderTest: {
+    command: "pnpm",
+    args: ["dev"],
+    cwd: new URL("../../", import.meta.url),
+    env: { PORT: "3000" },
+    ready: { url: "http://localhost:3000/health" },
+  },
+});
+```
+
+| Step | What happens |
+|---|---|
+| Start | After every refusal check, before the warm-up. `command` runs directly, never through a shell |
+| Ready | `ready.url` is polled from the host until it answers 2xx or 3xx. Default wait: `timeoutMs: 120000` |
+| Not ready | Exit 2 with the last 20 lines of its output. A command that exits first fails at once |
+| Stop | On every exit, Ctrl-C included: SIGTERM to its process group, SIGKILL 5 s later |
+
+- **Its output goes to `<runsRoot>/system-under-test.log`**, overwritten by each `exec`.
+- **Environment:** yours plus `env`. Approved secret values are never added.
+- **`reuseExisting: true`**: if `ready.url` already answers, `exec` uses it and starts or stops nothing.
+- **Networking is unchanged.** Each session must still reach `session.baseUrl` as it would if you had started the app yourself.
+- **`cwd`** defaults to the directory holding `attest.server.ts`; a relative string resolves against it.
+
+<details><summary>Limits: Windows, launchers and <code>kill -9</code></summary>
+
+- On Windows a process cannot be stopped with its children as a group, so `exec` refuses to start one. Start it yourself and set `reuseExisting: true`.
+- `command` must stay in the foreground for the whole run. A launcher that daemonizes, like `docker compose up -d`, exits at once and fails the start.
+- A `SIGKILL` of `attest` itself cannot be caught. Only then can the system outlive the run.
+
+</details>
 
 ### Real browser or simulator
 
@@ -157,6 +234,70 @@ If it fails, `exec` exits 2 with the failed check named and runs nothing. The wa
 The page reads one endpoint, `GET /v1/events?since=<seq>`: the run's whole event journal replayed from `<seq>`, then the live tail, then a clean close when the run finishes. Opening the URL late, or reloading, shows the entire run.
 
 The dashboard only observes. It can read the run's event stream and never write to it, and killing it mid-run leaves the run and its report unchanged.
+
+### Progress and the summary
+
+- **`run <id>: started`** is printed as soon as the run exists, before any scenario runs. Find its directory early, or `tail -f` its [event journal](#the-event-journal).
+- **One progress line per scenario as it finishes**, always on stderr, terminal or piped: `[3/12] failed   <feature> › <scenario>  4.2s`. `--quiet` drops them.
+- **The run ends with a summary**: a count line, then one line per non-passing scenario, failed first, then unknown, then skipped, each with its first error clipped to one line.
+
+### JSON for scripts
+
+`exec --json` prints **exactly one JSON object** on stdout when the run ends. Every human line moves to stderr, so `stdout` pipes straight into `jq`:
+
+```json
+{
+  "version": 1,
+  "runId": "run_…",
+  "finalizeStatus": "failed",
+  "reportPath": "/…/.attest/runs/run_…/run-report.json",
+  "exitCode": 4,
+  "counts": { "passed": 11, "failed": 1, "unknown": 0, "skipped": 0 },
+  "scenarios": [
+    {
+      "scenarioInstanceId": "features-auth-login-…",
+      "feature": "features/auth/login.feature",
+      "name": "Sign in with a wrong password",
+      "outcome": "failed",
+      "reason": "…"
+    }
+  ]
+}
+```
+
+- **`scenarios` lists every scenario** in report order. `reason` is the first error, clipped to one line, and is absent when there is none.
+- **`exitCode` is the process exit code.** It is printed whenever the run wrote its report, so exits `0`, `2` and `4` all carry it.
+- **No run, no JSON.** A refusal before the run, or `--rerun` with nothing to rerun, prints none; branch on the exit code.
+- **Validate it with `execSummarySchema`**, exported by `@sageox/attest`. Within version 1 fields are only added, so a reader should ignore fields it does not know.
+
+### The event journal
+
+Each run streams its events to `<runsRoot>/<runId>/events.jsonl` as it goes: one JSON event per line, each with a `seq` counting from 1 and a `ts`. Follow it with `tail -f`.
+
+| Kind | When |
+|---|---|
+| `run-started` | The run exists; carries its features, network posture and engine |
+| `scenario-started`, `scenario-finished` | A scenario begins; it ends with its outcome |
+| `session-ready` | A persona's session is up |
+| `step-started`, `step-finished` | A Gherkin step begins; it ends with status and duration |
+| `operation-finished` | One verb call inside a step, with its envelope and checks |
+| `evidence-pulled` | Evidence copied out of a session into the run directory |
+| `run-finished` | The verdict and duration |
+
+- **`run-report.json` stays the durable record** ([ADR-007](../adr/007-the-runner-is-the-single-writer-of-an-event-journal.md)). Read the journal to follow a run, the report to judge one.
+- **A failed journal write stops journaling, not the run.** The file is then a prefix of the run, and the report says so with an `attest.runner.journal-write-failed` diagnostic.
+- **Event shapes carry no version.** They are read by the release that wrote them; for a stable contract, read the report.
+
+### In CI
+
+```bash
+npx --no-install attest compile --strict --app tests/bdd
+npx --no-install attest exec --app tests/bdd --suite smoke --json --export attest-export > attest-summary.json
+```
+
+- **Gate on the exit code**, as always: `4` a scenario failed, `2` infrastructure.
+- **`--export <dir>`** writes the [publication package](#attest-export) once the run ends, whatever its verdict. An export failure warns and never changes the exit code.
+- **Piped, `exec` serves no dashboard** and opens nothing. Progress lines still stream to stderr, so a long job shows signs of life.
 
 ## `attest report`
 
@@ -207,6 +348,20 @@ A run that crashed before writing `run-report.json` still gets a report, built f
 
 With no operand, `report` picks the newest run that finished. A crashed run is picked only when no run finished; name it to see it otherwise.
 
+## `attest export`
+
+```bash
+npx --no-install attest export run_… --out ./attest-export
+npx --no-install attest export /tmp/artifact/run_… --out ./attest-export
+```
+
+Writes a run as a publication package: `run.json`, the static report and the run's evidence. It is the same package as the SDK's `exportFrozenRun`.
+
+- **`<run>` is a run id or a run directory.** As with `report`, a directory needs no project.
+- **`--out <dir>` must be empty or absent.** Export never deletes or merges into files already there.
+- **`--allow-incomplete`** exports a run that never wrote `run-report.json`, from its journal. Only use it once nothing is still writing to that run.
+- **Exit 0** when the package is written; **exit 2** with the reason otherwise.
+
 ## `attest prune`
 
 ```bash
@@ -255,10 +410,16 @@ A custom backend may also write its own captured output wherever its configurati
 | `--app <path>` | all but `init` | Path to `attest.server.ts` or its directory. Default: the current directory, with [no parent search](#how-the-cli-finds-your-app) |
 | `--strict` | `compile` | Exit 2 on a scenario [excluded for an unmatched step](#which-scenarios-are-left-out), before writing anything |
 | `--base-url <url>` | `exec` | Origin of the system under test. Default `http://localhost` |
-| `--runs-root <dir>` | `exec`, `report` | [Where run directories go](#where-a-runs-files-go), relative to the current directory or absolute |
+| `--runs-root <dir>` | `exec`, `report`, `export` | [Where run directories go](#where-a-runs-files-go), relative to the current directory or absolute |
 | `--var KEY=VALUE` | `exec` | Seed a substitution variable. Repeatable |
 | `--tag <tag>` | `exec` | Run only [scenarios carrying this tag](#selecting-scenarios). Repeatable |
 | `--scenario <name>` | `exec` | Run only [the scenario with exactly this name](#selecting-scenarios). Repeatable |
+| `--suite <name>` | `exec` | Apply a [named suite](#named-suites) from the app config |
+| `--rerun <run>` | `exec` | Run only what [did not pass](#rerun-what-failed) in that run |
+| `--outcome <list>` | `exec` | With `--rerun`: which outcomes to rerun. Default `failed,unknown` |
+| `--export <dir>` | `exec` | [Export](#attest-export) the run there when it ends |
+| `--json` | `exec` | Print one [JSON summary](#json-for-scripts) on stdout; human lines go to stderr |
+| `--quiet` | `exec` | No [progress lines](#progress-and-the-summary) |
 | `--dry-run` | `exec` | [Simulate](#real-browser-or-simulator) web scenarios: no browser, no model, no network |
 | `--sessions <n>` | `exec` | How many persona sessions run at once. Default 4; falls back to `ATTEST_SESSIONS`. A two-persona scenario takes two. Keep it at 12 or lower ([known limit](platforms.md#known-limits)) |
 | `--serve` / `--no-serve` | `exec` | Host the [live dashboard](#watching-a-run), or never host it |
@@ -266,6 +427,8 @@ A custom backend may also write its own captured output wherever its configurati
 | `--open` | `exec`, `report` | `exec`: open the dashboard in a browser; implies `--serve`. `report`: open the page even when stdout is piped |
 | `--report` | `exec` | Build and open the [static HTML report](#attest-report) when the run ends |
 | `--no-html` | `report` | Print the [summary](#summary-only), write no page |
+| `--out <dir>` | `export` | Where the package goes; must be empty or absent |
+| `--allow-incomplete` | `export` | Export a run that never wrote its report |
 | `-v`, `--version` | | Print the installed version |
 | `-h`, `--help` | | Print usage |
 
@@ -275,10 +438,14 @@ Exit codes are stable and distinct, so a wrapper can branch on them.
 
 | Code | Meaning |
 |------|---------|
-| `0`  | success: compile or verify is OK, `exec`'s run verdict is `passed`, or `report` read a run, whatever that run's verdict |
+| `0`  | success: compile or verify is OK, `exec`'s run verdict is `passed`, `exec --rerun` found nothing to rerun, `export` wrote the package, or `report` read a run, whatever that run's verdict |
 | `1`  | usage error: unknown command or option |
-| `2`  | infrastructure fault: app load, compile, backend or I/O failure, `compile --strict` rejecting a scenario with an unmatched step, an `exec` run that did not pass although no scenario failed (a session teardown fault), or `init` refusing to overwrite an existing project |
+| `2`  | infrastructure fault: app load, compile, backend or I/O failure, `compile --strict` rejecting a scenario with an unmatched step, an `exec` run that did not pass although no scenario failed (a session teardown fault), a system under test that never became ready, a failed `export`, or `init` refusing to overwrite an existing project |
 | `3`  | stale artifacts: `verify` found drift, or `exec` refused to run on stale plans |
 | `4`  | scenario failure: `exec` ran and at least one scenario failed |
 
-**In CI, gate on `exec`, not `report`.** Run `attest compile --strict`, then `attest exec`: the first fails on a step that matches nothing, the second exits `4` when a scenario fails. `attest report` reads a failed run successfully and exits `0`, so its exit code is not a test verdict (see [Use it in CI](../../README.md#use-it-in-ci)).
+**In CI, gate on `exec`, not `report`.**
+
+- `attest compile --strict` fails on a step that matches nothing; `attest exec` exits `4` when a scenario fails.
+- `attest report` reads a failed run successfully and exits `0`, so its exit code is not a test verdict.
+- Recipe: [In CI](#in-ci); see also [Use it in CI](../../README.md#use-it-in-ci).

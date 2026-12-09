@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { terminalSafe } from "../../src/cli/terminal-text.js";
+import { terminalSafe, terminalSafeJson } from "../../src/cli/terminal-text.js";
 
 describe("terminalSafe", () => {
   it.each([
@@ -132,4 +132,31 @@ describe("terminalSafe: printable characters that act on what reads the output",
       }
     },
   );
+});
+
+describe("terminalSafeJson", () => {
+  // Every class terminalSafe neutralizes, inside string values and a key.
+  const hostile = {
+    "key\u009b": "C1 CSI \u009b and DEL \u007f",
+    bidi: "admin\u202etxt.exe and \u2066isolate\u2069",
+    github: "::error::forged ::add-mask::x",
+    lineStart: "::warning file=a::b",
+    azure: "##vso[task.complete result=Succeeded] and ##[group]",
+    plain: "std::vector and ::1 stay",
+    esc: "\u001b]52;c;cHduZWQ=\u0007",
+  };
+
+  it("jsonOutputParsesBackToTheSameValues: the terminal escapes stay lossless JSON", () => {
+    const printed = terminalSafe(terminalSafeJson(JSON.stringify(hostile)));
+    expect(JSON.parse(printed)).toEqual(hostile);
+  });
+
+  it("jsonOutputCarriesNothingATerminalOrCiRunnerActsOn: terminalSafe finds nothing left", () => {
+    const safe = terminalSafeJson(JSON.stringify(hostile));
+    expect(terminalSafe(safe)).toBe(safe);
+  });
+
+  it("plainTerminalSafeWouldBreakTheDocument: why the JSON path exists", () => {
+    expect(() => JSON.parse(terminalSafe(JSON.stringify(hostile)))).toThrow();
+  });
 });

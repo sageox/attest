@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve, win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import type { SuiteConfig } from "../app/config.js";
 import {
   type CorpusArtifact,
   type CorpusRead,
@@ -22,6 +23,7 @@ import {
   resolveFeatureScopes,
   verifySelection,
 } from "../compiler/index.js";
+import type { RunEvent } from "../contracts/events.js";
 import type { DashboardServer, StaticReportPage } from "../dashboard/index.js";
 import {
   RunRecordError,
@@ -53,6 +55,7 @@ import { expandArtifact } from "../index.js";
 import {
   capturePublicationCorpusKey,
   captureRunAdmission,
+  exportFrozenRun,
   writeRunAdmissionFile,
 } from "../publication/index.js";
 import { snapshotProjectFixtures } from "../runtime/index.js";
@@ -73,8 +76,24 @@ import {
 } from "../runtime/index.js";
 import { SHURU_PLATFORM_LIMIT } from "./backend-wording.js";
 import { bundleProject, relativeAcceptanceRoot } from "./bundle-project.js";
+import { buildExecSummary, createProgressObserver, summaryLines } from "./exec-summary.js";
 import { type LoadedApp, loadApp, resolveAppPath } from "./load-app.js";
+import {
+  DEFAULT_RERUN_OUTCOMES,
+  type RerunOutcome,
+  type RerunSource,
+  compiledInstanceKeys,
+  instanceKey,
+  outcomeWords,
+  readRerunSource,
+} from "./rerun.js";
 import { registryDrawsScreens, sessionBrowserRequest } from "./session-browser.js";
+import { type SignalScope, createSignalScope } from "./signal-scope.js";
+import { type RunningSystemUnderTest, startSystemUnderTest } from "./system-under-test.js";
+import { terminalSafeJson } from "./terminal-text.js";
+
+/** Beside the run directories, overwritten by each exec that starts a system. */
+export const SYSTEM_UNDER_TEST_LOG_FILENAME = "system-under-test.log";
 
 /**
  * Stable, documented process exit codes, so a script can tell a scenario
@@ -146,6 +165,29 @@ export interface CommandOptions {
   servePort?: number;
   /** exec: how many persona sessions may run at once. Unset keeps the pool's default. */
   sessions?: number;
+  /**
+   * exec `--rerun <run>`: a run id under the runs root, or a run directory.
+   * Narrows the run to that run's scenarios whose outcome is in
+   * {@link rerunOutcomes}; ANDs with every other selector.
+   */
+  rerun?: string;
+  /** exec `--outcome`: which of the rerun run's outcomes to select. Default failed and unknown. */
+  rerunOutcomes?: RerunOutcome[];
+  /** exec `--suite <name>`: a named selection from the config's `suites`, ANDed with the CLI selectors. */
+  suite?: string;
+  /** exec `--export <dir>`: export the run there once it ends, whatever its verdict. */
+  exportDir?: string;
+  /** export `--out <dir>`: where the export is written. Must be empty or absent. */
+  out?: string;
+  /** export `--allow-incomplete`: export a run that never wrote its report. */
+  allowIncomplete?: boolean;
+  /**
+   * exec `--json`: print exactly one JSON document (`execSummarySchema`)
+   * on stdout when the run ends, with every human line on stderr.
+   */
+  json?: boolean;
+  /** exec `--quiet`: no per-scenario progress lines. */
+  quiet?: boolean;
   /** Whether stdout is a terminal. Injected so the serving decision is testable. */
   interactive?: boolean;
   /** How `--open` reaches a browser; the CLI supplies the platform opener. */
@@ -229,7 +271,12 @@ function selectedInstances(plans: readonly ExpandedRunPlan[]): number {
   return new Set(plans.map((p) => p.scenarioInstanceId)).size;
 }
 
-export async function execCommand(opts: CommandOptions): Promise<number> {
+export async function execCommand(cliOpts: CommandOptions): Promise<number> {
+  // Under --json, stdout carries exactly one JSON document, so every human
+  // line moves to stderr, including those the helpers below print.
+  const jsonOut = cliOpts.json === true ? cliOpts.stdout : undefined;
+  const opts: CommandOptions =
+    jsonOut !== undefined ? { ...cliOpts, stdout: cliOpts.stderr } : cliOpts;
   let loaded: LoadedApp;
   try {
     loaded = await loadApp(resolveAppPath(opts.cwd, opts.app));
@@ -239,6 +286,7 @@ export async function execCommand(opts: CommandOptions): Promise<number> {
   }
   const { registry, appDir } = loaded;
   const config = registry.config;
+  const runsRoot = resolveRunsRoot(opts, config, appDir);
 
   // Attest ships no default backend (ADR-004). Checked ahead of the freshness
   // gate and the bundle because "configure a backend" is upstream of every
@@ -258,8 +306,22 @@ export async function execCommand(opts: CommandOptions): Promise<number> {
     }
   }
 
-  // Resolved before the corpus is read: a scope that names nothing is a bad
-  // argument whatever the corpus's state.
+  // Resolved before the corpus is read: a suite, a scope or a rerun run that
+  // names nothing is a bad argument whatever the corpus's state.
+  let suite: SuiteConfig | undefined;
+  if (opts.suite !== undefined) {
+    const suites = config.suites ?? {};
+    suite = Object.hasOwn(suites, opts.suite) ? suites[opts.suite] : undefined;
+    if (suite === undefined) {
+      const defined = Object.keys(suites).sort();
+      opts.stderr(
+        `attest exec: no suite "${opts.suite}" — nothing to run.\n` +
+          `  suites defined: ${defined.length > 0 ? defined.join(", ") : "(none; declare them under `suites` in the createAttestApp config)"}\n`,
+      );
+      return EXIT.INFRA;
+    }
+  }
+
   let features: string[] | undefined;
   if (opts.scopes !== undefined && opts.scopes.length > 0) {
     try {
@@ -267,6 +329,56 @@ export async function execCommand(opts: CommandOptions): Promise<number> {
     } catch (err) {
       opts.stderr(`attest exec: ${(err as Error).message}\n`);
       return EXIT.INFRA;
+    }
+  }
+  if (suite?.scope !== undefined) {
+    // Against the acceptance root, not the cwd: a suite must select the same
+    // features wherever exec is run from.
+    let suiteFeatures: string[];
+    try {
+      suiteFeatures = resolveFeatureScopes(
+        config,
+        suite.scope,
+        fileURLToPath(config.project.acceptanceRoot),
+      );
+    } catch (err) {
+      opts.stderr(`attest exec: suite "${opts.suite}": ${(err as Error).message}\n`);
+      return EXIT.INFRA;
+    }
+    // ANDed with the positional scope. An empty list would read as "the whole
+    // corpus" downstream, so an empty intersection is refused here.
+    features =
+      features === undefined ? suiteFeatures : features.filter((f) => suiteFeatures.includes(f));
+    if (features.length === 0) {
+      opts.stderr(
+        `attest exec: the scope of suite "${opts.suite}" and the positional scope share no feature — nothing to run.\n`,
+      );
+      return EXIT.INFRA;
+    }
+  }
+
+  let rerun: RerunSource | undefined;
+  const rerunOutcomes = opts.rerunOutcomes ?? [...DEFAULT_RERUN_OUTCOMES];
+  if (opts.rerun !== undefined) {
+    const runDir = runOperandDirectory(opts.rerun, opts.cwd, runsRoot);
+    if (runDir === undefined) {
+      opts.stderr(
+        `attest exec: --rerun: no run "${opts.rerun}" — neither ${resolve(opts.cwd, opts.rerun)} nor ${join(runsRoot, opts.rerun)} is a run directory\n`,
+      );
+      return EXIT.INFRA;
+    }
+    try {
+      rerun = readRerunSource(runDir, rerunOutcomes);
+    } catch (err) {
+      opts.stderr(`attest exec: --rerun: ${(err as Error).message}\n`);
+      return EXIT.INFRA;
+    }
+    // Nothing failed last time is a success, not a refusal: no run is created.
+    if (rerun.targets.length === 0) {
+      opts.stdout(
+        `nothing to rerun: ${rerun.runId} had no ${outcomeWords(rerunOutcomes)} scenarios\n`,
+      );
+      return EXIT.OK;
     }
   }
 
@@ -372,6 +484,61 @@ export async function execCommand(opts: CommandOptions): Promise<number> {
       ...(scenarios.length > 0 ? { scenarios } : {}),
       vars: opts.vars,
     });
+
+    // The suite's own tags and names narrow as one more layer, so they AND
+    // with the CLI's: OR-merging them into the lists above would widen the run.
+    if (suite !== undefined) {
+      if (suite.tags !== undefined || suite.scenarios !== undefined) {
+        const admitted = new Set(
+          expandArtifacts(corpus, {
+            ...(suite.tags !== undefined ? { tags: suite.tags.map(normalizeTag) } : {}),
+            ...(suite.scenarios !== undefined ? { scenarios: suite.scenarios } : {}),
+            vars: opts.vars,
+          }).map(instanceKey),
+        );
+        plans = plans.filter((plan) => admitted.has(instanceKey(plan)));
+      }
+      const matched = selectedInstances(plans);
+      if (matched === 0) {
+        opts.stderr(
+          `attest exec: --suite ${opts.suite} matched no runnable scenario in scope — nothing to run.\n` +
+            `  suite ${opts.suite}: ${describeSuite(suite)}\n`,
+        );
+        return EXIT.INFRA;
+      }
+      opts.stdout(`selected --suite ${opts.suite}: ${matched} scenario(s)\n`);
+    }
+
+    // Last, so the count printed is the count dispatched.
+    if (rerun !== undefined) {
+      // Matched by stable identity against the whole compiled corpus, not the
+      // narrowed selection: a scenario another selector leaves out is narrowed,
+      // while one that is gone from the corpus would silently never rerun.
+      const current = compiledInstanceKeys(read.all);
+      const gone = rerun.targets.filter((target) => !current.has(instanceKey(target)));
+      if (gone.length > 0) {
+        opts.stderr(
+          `attest exec: --rerun ${rerun.runId}: ${gone.length} selected scenario(s) no longer exist in the compiled corpus — nothing to run.\n${gone
+            .map((target) => `  ${target.outcome} ${target.feature} › ${target.name}\n`)
+            .join(
+              "",
+            )}  remedy: each was renamed, moved, deleted or excluded since that run; select what to run with --scenario or --tag instead\n`,
+        );
+        return EXIT.INFRA;
+      }
+      const wanted = new Set(rerun.targets.map(instanceKey));
+      plans = plans.filter((plan) => wanted.has(instanceKey(plan)));
+      const matched = selectedInstances(plans);
+      if (matched === 0) {
+        opts.stderr(
+          `attest exec: --rerun ${rerun.runId}: none of its ${rerun.targets.length} ${outcomeWords(rerunOutcomes)} scenario(s) is in the selection the other selectors make — nothing to run.\n`,
+        );
+        return EXIT.INFRA;
+      }
+      opts.stdout(
+        `selected --rerun ${rerun.runId} (${rerunOutcomes.join(",")}): ${matched} scenario(s)\n`,
+      );
+    }
   } catch (err) {
     // Past the gate, the only throw left is a projection that fails the RunPlan
     // contract — an authoring/compiler defect, never staleness.
@@ -477,8 +644,6 @@ export async function execCommand(opts: CommandOptions): Promise<number> {
     return EXIT.INFRA;
   }
 
-  const runsRoot = resolveRunsRoot(opts, config, appDir);
-
   // Built after every cheap refusal gate so a refused run never pays for the
   // walk. Written the moment the runner mints the run id (onRunCreated below),
   // so a crashed run still has it.
@@ -574,158 +739,212 @@ export async function execCommand(opts: CommandOptions): Promise<number> {
     ...(executorPackages.length > 0 ? { executorPackages } : {}),
   };
 
-  // Pre-dispatch warm-up: on a cold system under test the first route can serve
-  // complete markup while its client bundle is still compiling, and the first
-  // scenario to click becomes a timing probe. A failure blocks the round rather
-  // than charging a feature scenario with it. It runs after every refusal gate
-  // and before the dashboard, and inherits the visible run's browser mode.
-  if (warmup !== undefined) {
-    if (warmupSkipped) {
-      opts.stdout(
-        `warm-up "${warmup.scenario}": skipped — it warms the web path, and no selected scenario takes it\n`,
-      );
-    } else {
-      const reason = await runWarmup(warmupPlans, provider, sessionOptions);
-      if (reason !== undefined) {
-        opts.stderr(`attest exec: blocked: warm-up "${warmup.scenario}" failed — ${reason}\n`);
-        return EXIT.INFRA;
-      }
-      opts.stdout(`warm-up "${warmup.scenario}": passed\n`);
-    }
-  }
-
-  // Only the visible run takes the configured cap; the warm-up runs one
-  // scenario on its own orchestrator and never needs more than the default.
-  const pool = new SessionPool();
-  if (opts.sessions !== undefined) pool.init({ cap: opts.sessions });
-  const orchestrator = new Orchestrator({ provider, pool });
-  // Report the cap the orchestrator will actually admit against, read back
-  // from its pool, so the line can never claim a cap that was not applied.
-  if (opts.sessions !== undefined) {
-    opts.stdout(`sessions ${orchestrator.sessionPool().stats().cap}\n`);
-  }
-
-  // Wired up after every refusal gate, so a refused run never prints a URL
-  // that dies a line later.
-  //
-  // `channel` is the read handle the server gets; `publish` is the write handle
-  // the runner gets (see dashboard/channel.ts).
-  const { channel, publish } = createRunEventChannel();
-  let dashboard: DashboardServer | undefined;
-  if (shouldServeDashboard(opts)) {
-    // Resolved here so a missing SPA build can be reported on the terminal.
-    const spa = resolveSpaAssets();
-    try {
-      dashboard = await startDashboardServer({
-        channel,
-        // A pure read (see Orchestrator.snapshot).
-        snapshot: () => orchestrator.snapshot(),
-        // Answers `null` for a session with no frames to give (no real browser,
-        // no streaming transport, already over).
-        screencast: (sessionId, signal) => orchestrator.openSessionScreencast(sessionId, signal),
-        runsRoot,
-        // Without this listener a server error after the listener is up would be
-        // thrown by the EventEmitter and abort `attest exec` mid-run, before the
-        // report is written.
-        onError: (err) =>
-          opts.stderr(`attest exec: live dashboard error (${err.message}) — running on\n`),
-        // Omitted ⇒ an ephemeral port, so two concurrent runs never collide.
-        ...(opts.servePort !== undefined ? { port: opts.servePort } : {}),
-        ...(spa.dir !== undefined ? { assetsDir: spa.dir } : {}),
-      });
-      opts.stdout(`dashboard ${dashboard.url}\n`);
-      if (dashboard.assetsDir === null) {
-        // Not fatal: the run is still watchable through the fallback view.
-        opts.stderr(
-          `attest exec: the dashboard bundle was not found (looked in ${spa.searched.join(", ")}) — serving the fallback view\n`,
-        );
-      }
-      if (opts.open === true) openInBrowser(dashboard.url, "exec", "dashboard", opts);
-    } catch (err) {
-      // The view is an observer and the run's evidence does not depend on it. The
-      // everyday cause is a pinned `--serve-port` still held by a previous run.
-      opts.stderr(
-        `attest exec: live dashboard unavailable (${(err as Error).message}) — running without it\n`,
-      );
-    }
-  }
-
-  let result: Awaited<ReturnType<typeof runPlans>>;
-  // This timestamp and Git probe happen before dispatch, so exporting later
-  // cannot silently substitute the publisher's then-current checkout state.
-  const admissionStartedAt = new Date().toISOString();
+  // One owner for SIGINT/SIGTERM from here on: the warm-up's or the run's
+  // session teardown and the system under test all finish before exit.
+  const signals = createSignalScope();
+  const system = await startConfiguredSystemUnderTest(config, appDir, runsRoot, signals, opts);
+  if (system === undefined) return EXIT.INFRA;
   try {
-    result = await runPlans(plans, {
-      orchestrator,
-      ...sessionOptions,
-      runsRoot,
-      corpus: corpusIdentity,
-      // Stamped with the same manifest hash the report states. A write failure
-      // propagates to the catch below as a harness fault.
-      onRunCreated: ({ runId }) => {
-        // Probe before writing either sidecar: a runs root inside the checkout
-        // could otherwise make the runner's own files appear as user dirt.
-        const admission = captureRunAdmission({
-          runId,
-          cwd: opts.cwd,
-          startedAt: admissionStartedAt,
-          corpusKey: capturePublicationCorpusKey({
-            appDir: fileURLToPath(appDir),
-            corpusRoot: corpusIdentity.root,
-            featuresDir: tree.compiler.featuresDir,
-          }),
-          firstParentReferences: config.publication?.firstParentReferences,
-        });
-        writeCorpusSnapshotFile(
-          runsRoot,
-          assembleCorpusSnapshot(tree, {
-            runId,
-            corpusHash: corpusIdentity.manifestHash,
-            selection: { features: features ?? [], tags, scenarios },
-          }),
+    // Pre-dispatch warm-up: on a cold system under test the first route can serve
+    // complete markup while its client bundle is still compiling, and the first
+    // scenario to click becomes a timing probe. A failure blocks the round rather
+    // than charging a feature scenario with it. It runs after every refusal gate
+    // and before the dashboard, and inherits the visible run's browser mode.
+    if (warmup !== undefined) {
+      if (warmupSkipped) {
+        opts.stdout(
+          `warm-up "${warmup.scenario}": skipped — it warms the web path, and no selected scenario takes it\n`,
         );
-        writeRunAdmissionFile(runsRoot, admission);
-      },
-      installSignalHandlers: true,
-      // Attached only when someone is serving. The runner ignores the observer's
-      // return value and throws.
-      ...(dashboard !== undefined ? { onEvent: publish } : {}),
-    });
-  } catch (err) {
-    // runPlans never throws for a walkable plan set; a throw here is a genuine
-    // harness fault (provider/orchestrator wiring), not a scenario failure.
-    opts.stderr(`attest exec: run failed to complete: ${(err as Error).message}\n`);
-    return EXIT.INFRA;
+      } else {
+        const reason = await runWarmup(warmupPlans, provider, sessionOptions, signals);
+        if (reason !== undefined) {
+          opts.stderr(`attest exec: blocked: warm-up "${warmup.scenario}" failed — ${reason}\n`);
+          return EXIT.INFRA;
+        }
+        opts.stdout(`warm-up "${warmup.scenario}": passed\n`);
+      }
+    }
+
+    // Only the visible run takes the configured cap; the warm-up runs one
+    // scenario on its own orchestrator and never needs more than the default.
+    const pool = new SessionPool();
+    if (opts.sessions !== undefined) pool.init({ cap: opts.sessions });
+    const orchestrator = new Orchestrator({ provider, pool });
+    // Report the cap the orchestrator will actually admit against, read back
+    // from its pool, so the line can never claim a cap that was not applied.
+    if (opts.sessions !== undefined) {
+      opts.stdout(`sessions ${orchestrator.sessionPool().stats().cap}\n`);
+    }
+
+    // Wired up after every refusal gate, so a refused run never prints a URL
+    // that dies a line later.
+    //
+    // `channel` is the read handle the server gets; `publish` is the write handle
+    // the runner gets (see dashboard/channel.ts).
+    const { channel, publish } = createRunEventChannel();
+    let dashboard: DashboardServer | undefined;
+    if (shouldServeDashboard(opts)) {
+      // Resolved here so a missing SPA build can be reported on the terminal.
+      const spa = resolveSpaAssets();
+      try {
+        dashboard = await startDashboardServer({
+          channel,
+          // A pure read (see Orchestrator.snapshot).
+          snapshot: () => orchestrator.snapshot(),
+          // Answers `null` for a session with no frames to give (no real browser,
+          // no streaming transport, already over).
+          screencast: (sessionId, signal) => orchestrator.openSessionScreencast(sessionId, signal),
+          runsRoot,
+          // Without this listener a server error after the listener is up would be
+          // thrown by the EventEmitter and abort `attest exec` mid-run, before the
+          // report is written.
+          onError: (err) =>
+            opts.stderr(`attest exec: live dashboard error (${err.message}) — running on\n`),
+          // Omitted ⇒ an ephemeral port, so two concurrent runs never collide.
+          ...(opts.servePort !== undefined ? { port: opts.servePort } : {}),
+          ...(spa.dir !== undefined ? { assetsDir: spa.dir } : {}),
+        });
+        opts.stdout(`dashboard ${dashboard.url}\n`);
+        if (dashboard.assetsDir === null) {
+          // Not fatal: the run is still watchable through the fallback view.
+          opts.stderr(
+            `attest exec: the dashboard bundle was not found (looked in ${spa.searched.join(", ")}) — serving the fallback view\n`,
+          );
+        }
+        if (opts.open === true) openInBrowser(dashboard.url, "exec", "dashboard", opts);
+      } catch (err) {
+        // The view is an observer and the run's evidence does not depend on it. The
+        // everyday cause is a pinned `--serve-port` still held by a previous run.
+        opts.stderr(
+          `attest exec: live dashboard unavailable (${(err as Error).message}) — running without it\n`,
+        );
+      }
+    }
+
+    // Composed rather than chosen: the dashboard and the progress lines both
+    // watch the run. Each is contained on its own, so one observer's throw
+    // never starves the other.
+    const observers = [
+      ...(dashboard !== undefined ? [publish] : []),
+      ...(opts.quiet === true
+        ? []
+        : [createProgressObserver({ total: selectedInstances(plans), write: opts.stderr })]),
+    ];
+    const onEvent = (event: RunEvent): void => {
+      for (const observe of observers) {
+        try {
+          observe(event);
+        } catch {
+          // The runner contains an observer's throw too; this keeps the rest running.
+        }
+      }
+    };
+
+    let result: Awaited<ReturnType<typeof runPlans>>;
+    // This timestamp and Git probe happen before dispatch, so exporting later
+    // cannot silently substitute the publisher's then-current checkout state.
+    const admissionStartedAt = new Date().toISOString();
+    try {
+      result = await runPlans(plans, {
+        orchestrator,
+        ...sessionOptions,
+        runsRoot,
+        corpus: corpusIdentity,
+        // Stamped with the same manifest hash the report states. A write failure
+        // propagates to the catch below as a harness fault.
+        onRunCreated: ({ runId }) => {
+          // First, so a wrapper (or a person watching a long run) learns the id
+          // before any scenario runs and can find the run directory early.
+          opts.stdout(`run ${runId}: started\n`);
+          // Probe before writing either sidecar: a runs root inside the checkout
+          // could otherwise make the runner's own files appear as user dirt.
+          const admission = captureRunAdmission({
+            runId,
+            cwd: opts.cwd,
+            startedAt: admissionStartedAt,
+            corpusKey: capturePublicationCorpusKey({
+              appDir: fileURLToPath(appDir),
+              corpusRoot: corpusIdentity.root,
+              featuresDir: tree.compiler.featuresDir,
+            }),
+            firstParentReferences: config.publication?.firstParentReferences,
+          });
+          writeCorpusSnapshotFile(
+            runsRoot,
+            assembleCorpusSnapshot(tree, {
+              runId,
+              corpusHash: corpusIdentity.manifestHash,
+              selection: { features: features ?? [], tags, scenarios },
+            }),
+          );
+          writeRunAdmissionFile(runsRoot, admission);
+        },
+        installSignalHandlers: true,
+        registerSignalHandler: signals.register,
+        ...(observers.length > 0 ? { onEvent } : {}),
+      });
+    } catch (err) {
+      // runPlans never throws for a walkable plan set; a throw here is a genuine
+      // harness fault (provider/orchestrator wiring), not a scenario failure.
+      opts.stderr(`attest exec: run failed to complete: ${(err as Error).message}\n`);
+      return EXIT.INFRA;
+    } finally {
+      // Releases the orchestrator's watchdog timer and pool registry, so repeated
+      // dispatch in one process does not leak a timer per run.
+      orchestrator.dispose();
+      // The dashboard lives exactly as long as the run. Clients have already
+      // received the terminal event, so this only releases the listener.
+      await dashboard?.close();
+    }
+
+    const reportPath = runReportPath(runsRoot, result.report.runId);
+    opts.stdout(`run ${result.report.runId}: ${result.report.finalizeStatus}\n`);
+    opts.stdout(`report ${reportPath}\n`);
+
+    // Best-effort: the run's record is on disk and its verdict decided, so a
+    // rendering fault warns and the exit code still reports the run. Runs after
+    // the report path is printed.
+    if (opts.report === true) buildAndOpenReport(join(runsRoot, result.report.runId), "exec", opts);
+
+    const exitCode = runExitCode(result.report, plans.length, reportPath, opts.stderr);
+
+    // After the verdict is decided, and never part of it: the run on disk is
+    // whole whether or not a copy of it could be made.
+    if (opts.exportDir !== undefined) {
+      await exportFinishedRun(join(runsRoot, result.report.runId), opts.exportDir, opts);
+    }
+
+    const summary = buildExecSummary({ report: result.report, reportPath, exitCode });
+    for (const line of summaryLines(summary)) opts.stdout(`${line}\n`);
+    jsonOut?.(`${terminalSafeJson(JSON.stringify(summary))}\n`);
+    return exitCode;
   } finally {
-    // Releases the orchestrator's watchdog timer and pool registry, so repeated
-    // dispatch in one process does not leak a timer per run.
-    orchestrator.dispose();
-    // The dashboard lives exactly as long as the run. Clients have already
-    // received the terminal event, so this only releases the listener.
-    await dashboard?.close();
+    await system.stop();
   }
+}
 
-  const reportPath = runReportPath(runsRoot, result.report.runId);
-  opts.stdout(`run ${result.report.runId}: ${result.report.finalizeStatus}\n`);
-  opts.stdout(`report ${reportPath}\n`);
-
-  // Best-effort: the run's record is on disk and its verdict decided, so a
-  // rendering fault warns and the exit code still reports the run. Runs after
-  // the report path is printed.
-  if (opts.report === true) buildAndOpenReport(join(runsRoot, result.report.runId), "exec", opts);
-
-  if (result.report.finalizeStatus === "passed") return EXIT.OK;
+/**
+ * The exit code for a run that wrote its report, with the infrastructure
+ * shapes explained on stderr.
+ */
+function runExitCode(
+  report: RunReport,
+  planCount: number,
+  reportPath: string,
+  stderr: (text: string) => void,
+): 0 | 2 | 4 {
+  if (report.finalizeStatus === "passed") return EXIT.OK;
 
   // A non-passing run is a scenario failure (exit 4) unless the non-pass is
   // attributable to infrastructure (exit 2). The infra shapes follow.
-  const failedScenarios = result.report.scenarios.filter((s) => s.report.outcome === "failed");
+  const failedScenarios = report.scenarios.filter((s) => s.report.outcome === "failed");
 
   // An empty report for a non-empty plan set. The runner records one scenario
   // per plan whatever happens to it, so this can only be a harness fault. Named
   // here because the zero-failure branch below would mislabel it a teardown fault.
-  if (result.report.scenarios.length === 0) {
-    opts.stderr(
-      `attest exec: the run recorded no scenario for ${plans.length} selected plan(s) — a harness fault, not a selection problem; see ${reportPath}\n`,
+  if (report.scenarios.length === 0) {
+    stderr(
+      `attest exec: the run recorded no scenario for ${planCount} selected plan(s) — a harness fault, not a selection problem; see ${reportPath}\n`,
     );
     return EXIT.INFRA;
   }
@@ -734,17 +953,17 @@ export async function execCommand(opts: CommandOptions): Promise<number> {
   // "unknown"`, not "failed" (ADR-002 amendment: a provisioning fault is never
   // a failed scenario). Classified by the diagnostic code, not the outcome,
   // and before the zero-failure branch.
-  const bootstrapFailures = result.report.scenarios.filter((s) =>
+  const bootstrapFailures = report.scenarios.filter((s) =>
     s.report.diagnostics.some((d) => d.code === GANG_BOOTSTRAP_FAILED_CODE),
   );
   if (bootstrapFailures.length > 0 && failedScenarios.length === 0) {
-    opts.stderr(
+    stderr(
       "attest exec: run could not complete — session bootstrap failed (infrastructure); no scenario was charged\n",
     );
     for (const s of bootstrapFailures) {
       for (const d of s.report.diagnostics) {
         if (d.code === GANG_BOOTSTRAP_FAILED_CODE) {
-          opts.stderr(`  [${s.scenarioInstanceId}] ${d.message}\n`);
+          stderr(`  [${s.scenarioInstanceId}] ${d.message}\n`);
         }
       }
     }
@@ -756,8 +975,8 @@ export async function execCommand(opts: CommandOptions): Promise<number> {
   // finalize precondition tripped). The SUT was exercised and correct, so
   // this is INFRA, never RUN_FAILED.
   if (failedScenarios.length === 0) {
-    opts.stderr(
-      `attest exec: run did not pass (${result.report.finalizeStatus}) but no scenario failed — session lifecycle/teardown fault (infrastructure)\n`,
+    stderr(
+      `attest exec: run did not pass (${report.finalizeStatus}) but no scenario failed — session lifecycle/teardown fault (infrastructure)\n`,
     );
     return EXIT.INFRA;
   }
@@ -765,6 +984,152 @@ export async function execCommand(opts: CommandOptions): Promise<number> {
   // A run mixing business failures with bootstrap faults lands here too: the
   // business failure is the actionable half.
   return EXIT.RUN_FAILED;
+}
+
+/**
+ * Starts the configured system under test, or returns a no-op handle when
+ * none is configured. `undefined` means it could not be made ready, with the
+ * reason already on stderr and nothing left running.
+ */
+async function startConfiguredSystemUnderTest(
+  config: FinalizedRegistry["config"],
+  appDir: URL,
+  runsRoot: string,
+  signals: SignalScope,
+  opts: CommandOptions,
+): Promise<Pick<RunningSystemUnderTest, "stop"> | undefined> {
+  const declared = config.systemUnderTest;
+  if (declared === undefined) return { stop: async () => {} };
+  const logPath = join(runsRoot, SYSTEM_UNDER_TEST_LOG_FILENAME);
+  let disposeSignal: (() => void) | undefined;
+  const started = await startSystemUnderTest({
+    config: declared,
+    appDir,
+    logPath,
+    // Registered the moment a process exists, so a Ctrl-C during a long
+    // ready wait stops it too.
+    onSpawned: (system) => {
+      disposeSignal = signals.register(() => system.stop());
+    },
+  });
+  if (!started.ok) {
+    disposeSignal?.();
+    opts.stderr(`attest exec: ${started.message}\n`);
+    return undefined;
+  }
+  opts.stdout(
+    started.reused
+      ? `system under test: reusing ${declared.ready.url}, already answering\n`
+      : `system under test: ready at ${declared.ready.url} after ${(started.elapsedMs / 1000).toFixed(1)}s (log ${logPath})\n`,
+  );
+  return {
+    stop: async () => {
+      await started.system.stop();
+      disposeSignal?.();
+    },
+  };
+}
+
+/** `--export <dir>`: a failed copy warns and leaves the exit code to the run. */
+async function exportFinishedRun(
+  runDir: string,
+  exportDir: string,
+  opts: CommandOptions,
+): Promise<void> {
+  const outDir = resolve(opts.cwd, exportDir);
+  try {
+    const exported = await exportFrozenRun({ runDir, outDir });
+    opts.stdout(`export ${exported.directory}\n`);
+  } catch (err) {
+    opts.stderr(
+      `attest exec: warning: could not export the run to ${outDir} (${(err as Error).message}); the run itself is intact — export it later with \`attest export ${runDir} --out <dir>\`\n`,
+    );
+  }
+}
+
+/** One line naming what a suite selects, for a zero-match refusal. */
+function describeSuite(suite: SuiteConfig): string {
+  const parts = [
+    ...(suite.scope !== undefined ? [`scope ${suite.scope.join(", ")}`] : []),
+    ...(suite.tags !== undefined ? [`tags ${suite.tags.map(normalizeTag).join(", ")}`] : []),
+    ...(suite.scenarios !== undefined
+      ? [`scenarios ${suite.scenarios.map((name) => `"${name}"`).join(", ")}`]
+      : []),
+  ];
+  return parts.length > 0 ? parts.join("; ") : "(no selectors: the whole corpus)";
+}
+
+/**
+ * `<run>` as a run directory (relative to cwd) first, then as a run id under
+ * the runs root. `undefined` when neither is a directory.
+ */
+function runOperandDirectory(
+  operand: string,
+  cwd: string,
+  runsRoot: string | undefined,
+): string | undefined {
+  for (const candidate of [
+    resolve(cwd, operand),
+    ...(runsRoot !== undefined ? [join(runsRoot, operand)] : []),
+  ]) {
+    if (existsSync(candidate) && statSync(candidate).isDirectory()) return candidate;
+  }
+  return undefined;
+}
+
+/**
+ * `attest export <run> --out <dir>`: the same package `exportFrozenRun`
+ * writes. Like `report`, a run directory needs no project; a run id loads the
+ * app only to find the runs root.
+ */
+export async function exportCommand(opts: CommandOptions): Promise<number> {
+  if (opts.run === undefined || opts.out === undefined) {
+    // cli.ts refuses both before getting here; an embedder calling this directly might not.
+    opts.stderr("attest export: usage: attest export <run> --out <dir> [--allow-incomplete]\n");
+    return EXIT.USAGE;
+  }
+  let runDir = runOperandDirectory(opts.run, opts.cwd, explicitRunsRoot(opts));
+  if (runDir === undefined && explicitRunsRoot(opts) === undefined) {
+    let loaded: LoadedApp;
+    try {
+      loaded = await loadApp(resolveAppPath(opts.cwd, opts.app));
+    } catch (err) {
+      opts.stderr(`attest export: ${(err as Error).message}\n`);
+      opts.stderr(
+        `  ${resolve(opts.cwd, opts.run)} is not a run directory, so "${opts.run}" could only be a run id — and only the project (or --runs-root <dir>) says which runs root to look under.\n`,
+      );
+      return EXIT.INFRA;
+    }
+    runDir = runOperandDirectory(
+      opts.run,
+      opts.cwd,
+      resolveRunsRoot(opts, loaded.registry.config, loaded.appDir),
+    );
+  }
+  if (runDir === undefined) {
+    opts.stderr(
+      `attest export: no run "${opts.run}" — it is neither a run directory nor a run id under the runs root\n`,
+    );
+    return EXIT.INFRA;
+  }
+  let exported: Awaited<ReturnType<typeof exportFrozenRun>>;
+  try {
+    exported = await exportFrozenRun({
+      runDir,
+      outDir: resolve(opts.cwd, opts.out),
+      ...(opts.allowIncomplete === true ? { allowIncomplete: true } : {}),
+    });
+  } catch (err) {
+    opts.stderr(`attest export: ${(err as Error).message}\n`);
+    return EXIT.INFRA;
+  }
+  opts.stdout(`export ${exported.directory}\n`);
+  if (exported.incomplete) {
+    opts.stderr(
+      `attest export: ${exported.run.source_run_id} never finished; the export holds what it recorded before it stopped\n`,
+    );
+  }
+  return EXIT.OK;
 }
 
 /**
@@ -1053,6 +1418,7 @@ async function runWarmup(
   plans: readonly ExpandedRunPlan[],
   provider: SessionProvider,
   sessionOptions: SessionRunOptions,
+  signals: SignalScope,
 ): Promise<string | undefined> {
   const orchestrator = new Orchestrator({ provider });
   try {
@@ -1060,6 +1426,7 @@ async function runWarmup(
       orchestrator,
       ...sessionOptions,
       installSignalHandlers: true,
+      registerSignalHandler: signals.register,
     });
     return result.report.finalizeStatus === "passed"
       ? undefined

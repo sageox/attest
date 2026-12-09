@@ -210,6 +210,52 @@ const publicationSchema = z.strictObject({
     .optional(),
 });
 
+/**
+ * A system under test `attest exec` starts on the host before the warm-up and
+ * stops on every exit path. It changes no networking: each session still
+ * reaches `session.baseUrl` exactly as it would if you had started the system
+ * yourself.
+ */
+const systemUnderTestSchema = z.strictObject({
+  /** Executable, resolved on PATH; never run through a shell. */
+  command: z.string().min(1),
+  args: z.array(z.string()).default([]),
+  /** Working directory. A relative string resolves against the app directory. */
+  cwd: z.union([z.instanceof(URL), z.string().min(1)]).optional(),
+  /** Added to the host environment. Approved secret values are never added. */
+  env: z.record(envNameSchema, z.string()).default({}),
+  ready: z.strictObject({
+    /** Polled from the host until it answers 2xx or 3xx. */
+    url: z.url({ protocol: /^https?$/, error: "ready.url must be an http:// or https:// URL" }),
+    // Two minutes: a dev server's first compile (Next.js, Vite with a cold
+    // cache) routinely takes most of a minute on a CI runner.
+    timeoutMs: z.number().int().positive().default(120_000),
+  }),
+  /** When `ready.url` already answers, use it and neither start nor stop anything. */
+  reuseExisting: z.boolean().optional(),
+});
+
+export type SystemUnderTestConfig = z.infer<typeof systemUnderTestSchema>;
+
+/**
+ * A named selection for `attest exec --suite <name>`. Each field narrows like
+ * the matching CLI selector, and the whole suite ANDs with the CLI selectors.
+ */
+const suiteSchema = z.strictObject({
+  /** Feature paths, globs or directories, resolved against the acceptance root. */
+  scope: z.array(z.string().min(1)).min(1).optional(),
+  tags: z.array(z.string().min(1)).min(1).optional(),
+  scenarios: z.array(z.string().min(1)).min(1).optional(),
+});
+
+export type SuiteConfig = z.infer<typeof suiteSchema>;
+
+// A word, so `--suite <name>` never needs quoting and a name never reads as a
+// flag or a path.
+const suiteNameSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, "suite names are letters, digits, '.', '_' and '-'");
+
 export const attestConfigSchema = z.strictObject({
   project: projectSchema,
   compiler: compilerSchema,
@@ -227,6 +273,10 @@ export const attestConfigSchema = z.strictObject({
   screens: screensSchema.optional(),
   // Not part of `appConfigHash`, for the same reason.
   publication: publicationSchema.optional(),
+  // Neither is part of `appConfigHash`: both shape what exec runs around and
+  // selects, never what compile emits.
+  systemUnderTest: systemUnderTestSchema.optional(),
+  suites: z.record(suiteNameSchema, suiteSchema).optional(),
 });
 
 export type AttestConfig = z.infer<typeof attestConfigSchema>;
@@ -248,10 +298,12 @@ export function parseAttestConfig(raw: unknown): AttestConfig {
         );
       }
     }
-    // z.record rebuilds by property assignment, so an own `__proto__` under
-    // `session` (the one subtree with user-chosen keys) would be dropped with no
-    // diagnostic. Swept on the raw value, before the parse.
-    const forbidden = findForbiddenKey((raw as { session?: unknown }).session, "session");
+    // z.record rebuilds by property assignment, so an own `__proto__` under a
+    // subtree with user-chosen keys would be dropped with no diagnostic. Swept
+    // on the raw value, before the parse.
+    const forbidden = (["session", "systemUnderTest", "suites"] as const)
+      .map((key) => findForbiddenKey((raw as Record<string, unknown>)[key], key))
+      .find((path) => path !== undefined);
     if (forbidden) {
       throw AttestError.of(
         offense(

@@ -175,6 +175,7 @@ npx --no-install attest compile --strict --app tests/bdd &&
 - By default, `compile` warns and skips a scenario with an unmatched step. `--strict` exits `2` if a step matches neither a business action nor a verification; tag exclusions stay allowed.
 - `attest exec` gives the verdict: it exits `4` when a selected scenario fails, and `2` for an infrastructure fault such as a sandbox that fails to start.
 - `attest report` is for viewing a run, not gating CI: it exits `0` even on a failed run.
+- `--json` prints one machine-readable summary, `--export <dir>` writes the publication package, and `--rerun <run>` retries only what failed ([In CI](docs/guides/cli.md#in-ci)).
 
 See the full [exit code table](docs/guides/cli.md#exit-codes).
 
@@ -188,6 +189,7 @@ attest <command> [options]
   verify    is the compiled output fresh for the current scenarios?
   exec      check freshness, then run scenarios and write a run report
   report    build the static HTML report for [run] (newest by default) and open it
+  export    write <run> as a publication package under --out <dir>
   prune     remove sandboxes left behind by interrupted runs
 ```
 

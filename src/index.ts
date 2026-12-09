@@ -301,6 +301,9 @@ export {
   writeScreensDocument,
 } from "./publication/index.js";
 
+// The document `attest exec --json` prints, so a script can validate it.
+export { type ExecSummary, execSummarySchema } from "./cli/exec-summary.js";
+
 // Compiler entry points. Unstable: expect a narrower API before 1.0.
 export {
   type AliasCorpus,
