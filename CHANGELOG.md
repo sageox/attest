@@ -53,6 +53,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   secret is now looked up among those that share its opening instead of
   compared with each one ([#7](https://github.com/sageox/attest/issues/7)).
 
+### Docs
+
+- New [CI guide](docs/guides/ci.md), [FAQ](docs/guides/faq.md) and [examples index](examples/README.md); the README adds where Attest runs, a comparison with Playwright and Cucumber, and where to get help.
+
 ## [0.2.0] - 2026-12-07
 
 ### Added
