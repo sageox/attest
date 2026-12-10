@@ -1813,6 +1813,31 @@ describe("runner forwards the portable session channels to every session spec", 
       message: "session substrate: fake 1.2.3",
     });
   });
+
+  it("aRetriedBootIsRecordedInTheScenarioReportAndTheScenarioStillPasses", async () => {
+    const { orch, provider } = makeOrch();
+    provider.bootFailures = [
+      "the session VM exited (code 1, signal null) before its daemon answered",
+    ];
+    provider.onProvision = (client) => {
+      client.invokeImpl = async () => completedEnvelope({ ok: true });
+    };
+
+    const result = await runPlans(soloPlans(), baseOpts(orch));
+
+    // Round-tripped through the report schema, so the warning is one the
+    // persisted report accepts.
+    const report = parseRunReport(JSON.parse(JSON.stringify(result.report)));
+    expect(result.exitCode).toBe(0);
+    const scenario = report.scenarios[0]?.report;
+    expect(scenario?.outcome).toBe("passed");
+    const retried = scenario?.diagnostics.filter((d) => d.code === "attest.session.boot-retried");
+    expect(retried).toHaveLength(1);
+    expect(retried?.[0]?.severity).toBe("warning");
+    expect(retried?.[0]?.message).toMatch(
+      /^session sid_\S+ \(solo\) failed to boot and was retried once; first failure: the session VM exited \(code 1, signal null\) before its daemon answered$/,
+    );
+  });
 });
 
 describe("browser mode flows to sessions and is recorded in the report", () => {

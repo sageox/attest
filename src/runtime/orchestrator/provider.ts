@@ -148,7 +148,8 @@ export const UNDECLARED_BACKEND_CAPABILITIES: BackendCapabilities = Object.freez
 
 /**
  * The backend adapter. `provision` either returns a usable session handle or
- * throws.
+ * throws. A throw marked {@link RetryableBootFailure} is followed by one more
+ * `provision` with the same spec, so the same session id can be stood up twice.
  */
 export interface SessionProvider {
   /** Adapter identity, used verbatim in refusal diagnostics. */
@@ -173,6 +174,32 @@ export interface BackendCleanupResult {
 /** The adapter's declared capabilities, or the fail-closed default. */
 export function backendCapabilitiesOf(provider: SessionProvider): BackendCapabilities {
   return provider.capabilities ?? UNDECLARED_BACKEND_CAPABILITIES;
+}
+
+/**
+ * A `provision` throw that a fresh boot can survive: the substrate died or
+ * stalled while booting. The orchestrator retries such a throw once and never
+ * an unmarked one, so a refusal (config, image, capability, staging, secrets)
+ * fails on its first attempt. Mark a throw only once the adapter has reclaimed
+ * everything the attempt stood up: a throwing `provision` hands back no handle,
+ * so nothing else can.
+ *
+ * The literal `"boot"` rather than `true`: SDK errors (the AWS SDK's among them)
+ * carry a boolean `retryable` of their own, and an adapter that wraps one must
+ * not opt into a retry it never declared.
+ */
+export interface RetryableBootFailure extends Error {
+  readonly retryable: "boot";
+}
+
+/** Mark an adapter's provision throw as a {@link RetryableBootFailure}. */
+export function retryableBootFailure<E extends Error>(error: E): E & RetryableBootFailure {
+  return Object.assign(error, { retryable: "boot" as const });
+}
+
+/** Read structurally: `instanceof` fails across duplicated module instances. */
+export function isRetryableBootFailure(thrown: unknown): thrown is RetryableBootFailure {
+  return thrown instanceof Error && (thrown as { retryable?: unknown }).retryable === "boot";
 }
 
 // Defined in ../network-posture.js because the runner may import this layer
@@ -221,6 +248,9 @@ export function redactAdapterError(thrown: unknown, resolvedSecrets: Iterable<st
   if (thrown instanceof Error && typeof thrown.stack === "string") {
     redacted.stack = maskResolved(thrown.stack);
   }
+  // The one property carried over: a literal holds no secret, and the boot
+  // retry reads it after this wrapper.
+  if (isRetryableBootFailure(thrown)) retryableBootFailure(redacted);
   return redacted;
 }
 

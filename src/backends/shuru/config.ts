@@ -81,7 +81,10 @@ export interface ShuruProviderConfig {
   // There is deliberately no `runtimeDir` option either: the daemon entry in it
   // is executed. The runtime is resolved from this module's own location
   // (`resolveRuntimeDir`, staging.ts), which no configuration can redirect.
-  /** How long a session may take to boot and answer its first handshake. */
+  /**
+   * How long a session may take to boot and answer its first handshake. A boot
+   * that times out is retried once, so a session can wait up to twice this.
+   */
   bootTimeoutMs?: number;
   /** Forwarded to the in-session daemon. */
   perInvocationTimeoutMs?: number;

@@ -15,7 +15,7 @@ import { z } from "zod";
 
 import { flattenScenarioOperations } from "../../../src/contracts/index.js";
 import { parseRunReport } from "../../../src/index.js";
-import { repoRoot, useTier1Substrate } from "./tier1.js";
+import { repoRoot, stderrBesidesProgress, useTier1Substrate } from "./tier1.js";
 
 // The real run is gated on ATTEST_REAL_LLM_SMOKE=1 and a host-side
 // ANTHROPIC_API_KEY: it spends VM boots, a Chromium launch and provider tokens.
@@ -118,7 +118,7 @@ describe.skipIf(reason !== null)("attest exec on a Shuru web project (tier 1)", 
           : {};
 
       const result = runCli(project, ["exec", "--dry-run"], env);
-      expect(result.stderr).toBe("");
+      expect(stderrBesidesProgress(result.stderr)).toEqual([]);
       expect(result.status).toBe(0);
 
       const { report } = reportOf(result);
@@ -155,7 +155,7 @@ describe.skipIf(reason !== null)("attest exec on a Shuru web project (tier 1)", 
 
       // No flags: real is the default for a web project.
       const result = runCli(project, ["exec"]);
-      expect(result.stderr).toBe("");
+      expect(stderrBesidesProgress(result.stderr)).toEqual([]);
       expect(result.status).toBe(0);
 
       const { report } = reportOf(result);

@@ -46,7 +46,10 @@ import {
 import { parseRunPlanV1 } from "../../../src/contracts/index.js";
 import type { ExpandedRunPlan } from "../../../src/index.js";
 import { Orchestrator, runPlans } from "../../../src/runtime/index.js";
-import type { SessionSpec } from "../../../src/runtime/orchestrator/provider.js";
+import {
+  type SessionSpec,
+  isRetryableBootFailure,
+} from "../../../src/runtime/orchestrator/provider.js";
 import type { SessionFile } from "../../../src/runtime/session-files.js";
 import { must } from "../../helpers/must.js";
 import { SESSION_DESCRIPTOR, hostPathOf, runtimeDirsOf, stagedRun } from "./staged-mounts.js";
@@ -1181,9 +1184,92 @@ describe("the hello browser-launch gate (ADR-002 amendment)", () => {
     );
     expect(bootstrap?.message).toContain("requested a real browser");
     expect(bootstrap?.message).toContain("booted without one");
-    expect(launched.length).toBeGreaterThan(0);
+    // Exactly one VM: a refusal is never retried, unlike a boot that died.
+    expect(launched).toHaveLength(1);
     expect(launched.every((c) => c.exitCode !== null || c.signalCode !== null)).toBe(true);
     expect(report.browser).toEqual({ mode: "real" });
+  });
+});
+
+describe("a VM that dies or stalls while booting is the one failure retried", () => {
+  it("aVmThatExitsDuringBootIsReapedBeforeTheRetryBootsAFreshOne_andTheSessionComesUp", async () => {
+    const stagingRoot = tempDirWithAFile("shuru-gate-boot-retry-");
+    const trackedBefore = trackedSessionCount();
+    const launched: FakeChild[] = [];
+    // What the host held at the moment the retry's VM was launched.
+    const atRetryLaunch: { stagingTrees: string[]; trackedVms: number }[] = [];
+    const daemon: FakeDaemon = {
+      helloFor: (sid) => freshHello(sid),
+      // The first VM never answers, so it can only fail by dying.
+      helloReady: () => launched.length > 1,
+      launched,
+      onLaunch: (child) => {
+        if (launched.length === 1) {
+          setImmediate(() => {
+            child.exitCode = 1;
+            child.emit("exit", 1, null);
+          });
+          return;
+        }
+        atRetryLaunch.push({
+          stagingTrees: sessionStagingDirs(stagingRoot),
+          trackedVms: trackedSessionCount() - trackedBefore,
+        });
+      },
+    };
+    const orch = new Orchestrator({
+      provider: shuruProviderWithLauncher(
+        { stagingRoot, bootTimeoutMs: 15_000 },
+        fakeLauncher(daemon),
+      ),
+    });
+
+    const outcome = await orch.requestSession({
+      persona: "shopper",
+      baseUrl: "http://sut.invalid:3000",
+      files: BUNDLE_FILES,
+    });
+
+    expect(outcome.ok).toBe(true);
+    expect(launched).toHaveLength(2);
+    // Only the retry's own tree and VM: the dead attempt's were gone first.
+    expect(atRetryLaunch).toEqual([{ stagingTrees: [expect.any(String)], trackedVms: 1 }]);
+    const view = orch.getSession(outcome.sessionId);
+    expect(view?.status).toBe("active");
+    expect(view?.provisionDiagnostics?.map((d) => d.code)).toEqual([
+      "attest.session.boot-retried",
+      "attest.backend.shuru.substrate-version",
+    ]);
+    expect(view?.provisionDiagnostics?.[0]?.message).toContain(
+      "first failure: the session VM exited (code 1, signal null) before its daemon answered",
+    );
+    await orch.deleteSession(outcome.sessionId);
+    orch.dispose();
+    expect(sessionStagingDirs(stagingRoot)).toEqual([]);
+  });
+
+  it("aBootThatNeverAnswersIsMarkedRetryable_withItsVmKilledAndItsStagingDiscarded", async () => {
+    const stagingRoot = tempDirWithAFile("shuru-gate-boot-timeout-");
+    const daemon: FakeDaemon = {
+      helloFor: (sid) => freshHello(sid),
+      helloReady: () => false,
+      launched: [],
+    };
+
+    // Short, because the case waits it out; no assertion depends on its length.
+    const failure = await shuruProviderWithLauncher(
+      { stagingRoot, bootTimeoutMs: 300 },
+      fakeLauncher(daemon),
+    )
+      .provision(spec("gate-boot-timeout"))
+      .catch((err: unknown) => err);
+
+    // Read off what the orchestrator receives: the adapter's redacted rethrow.
+    expect(isRetryableBootFailure(failure)).toBe(true);
+    expect((failure as Error).message).toMatch(/did not answer within 300ms/);
+    expect(daemon.launched).toHaveLength(1);
+    expect(daemon.launched?.every((c) => c.exitCode !== null || c.signalCode !== null)).toBe(true);
+    expect(sessionStagingDirs(stagingRoot)).toEqual([]);
   });
 });
 

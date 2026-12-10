@@ -203,7 +203,7 @@ describe("attest exec selection arguments", () => {
     [["report", "--serve"], "--serve is an exec option; 'report' does not read it"],
     [
       ["prune", "--runs-root", "runs"],
-      "--runs-root is an exec and report option; 'prune' does not read it",
+      "--runs-root is an exec, report and export option; 'prune' does not read it",
     ],
     [["exec", "--no-html"], "--no-html is a report option; 'exec' does not read it"],
   ])(
@@ -221,7 +221,7 @@ describe("attest exec selection arguments", () => {
     try {
       expect(await main(["init", target, "--app", "x"])).toBe(1);
       expect(stderr).toBe(
-        "attest: --app is a compile, verify, exec, report and prune option; 'init' does not read it\nRun 'attest --help' for usage.\n",
+        "attest: --app is a compile, verify, exec, report, export and prune option; 'init' does not read it\nRun 'attest --help' for usage.\n",
       );
       expect(existsSync(target)).toBe(false);
     } finally {

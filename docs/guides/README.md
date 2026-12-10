@@ -10,6 +10,7 @@ Start with one of the tutorials below, then jump to the executor or safety refer
 | [Getting started](getting-started.md) | Hands-on tutorial: write five Gherkin scenarios for a real browser app with no model key, let your agent wire them up, inspect screenshots, and catch a real bug |
 | [Glossary](glossary.md) | One-line definitions for every term used across the docs, CLI, and source |
 | [Platforms, status and known limits](platforms.md) | Supported hosts, current limits, what installing brings, and how to bring your own sandbox backend |
+| [FAQ](faq.md) | Short answers: LLM keys, exit codes, `unknown` verdicts, `/dev/kvm` access, local dev servers, CI, and maturity |
 
 ## Built-in executors
 
@@ -34,6 +35,7 @@ See the [executor catalog](runner-catalog.md) for the full overview of the built
 | Guide | What it covers |
 |---|---|
 | [CLI reference](cli.md) | Every `attest` command, option, output layout, live dashboard, HTML report, `prune`, and exit code |
+| [Run Attest in CI](ci.md) | A GitHub Actions workflow on a KVM runner: strict compile, exit-code gate, the run uploaded as an artifact, and a one-time retry of failures |
 | [Session fixtures](session-fixtures.md) | Staging read-only host files into every session with `session.fixtures` |
 | [Corpus snapshot](corpus-snapshot.md) | The `corpus-snapshot.json` written alongside every run report |
 | [Exporting a run](publishing.md) | Freezing a run directory (`exportFrozenRun`) and building `screens.json` (`writeScreensDocument`) for external tools |

@@ -8,6 +8,10 @@ import { parseRuntimeEnvelope } from "../../../src/contracts/index.js";
 import { runtimeEnvelopeSchema } from "../../../src/contracts/runtime-envelope.js";
 import type { DaemonClient, Diagnostic } from "../../../src/index.js";
 import { AttestError, redactAdapterError, withRedactedInvokeErrors } from "../../../src/index.js";
+import {
+  isRetryableBootFailure,
+  retryableBootFailure,
+} from "../../../src/runtime/orchestrator/provider.js";
 import { FakeDaemonClient } from "./fake-provider.js";
 
 // Opaque: matches no generic credential shape, so only VALUE masking removes it.
@@ -89,6 +93,30 @@ describe("redactAdapterError leaves no unmasked secret anywhere on the error", (
 
     const redacted = redactAdapterError(b, [SECRET]);
     for (const text of reachableStrings(redacted)) expect(text).not.toContain(SECRET);
+  });
+});
+
+describe("redactAdapterError carries the boot-retry mark and nothing new", () => {
+  it("aBootFailureStaysRetryableThroughRedaction_withItsMessageStillMasked", () => {
+    // Every adapter throw passes through here, so a mark dropped here is a
+    // retry the orchestrator never sees.
+    const thrown = retryableBootFailure(new Error(`the session VM exited; token ${SECRET}`));
+
+    const redacted = redactAdapterError(thrown, [SECRET]);
+
+    expect(isRetryableBootFailure(redacted)).toBe(true);
+    for (const text of reachableStrings(redacted)) expect(text).not.toContain(SECRET);
+  });
+
+  it("anUnmarkedThrowLeavesRedactionUnmarked_evenWithAnSdksBooleanRetryable", () => {
+    const refusal = redactAdapterError(new Error("checkpoint is not built"), []);
+    const sdk = redactAdapterError(
+      Object.assign(new Error("ThrottlingException"), { retryable: true }),
+      [],
+    );
+
+    expect(isRetryableBootFailure(refusal)).toBe(false);
+    expect(isRetryableBootFailure(sdk)).toBe(false);
   });
 });
 

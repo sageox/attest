@@ -7,10 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.3.0] - 2026-12-09
-
 ### Added
 
+- **CLI conveniences for CI and reruns** ([CLI reference](docs/guides/cli.md)):
+  - `exec --rerun <run>` runs only what did not pass in that run.
+  - `export <run> --out <dir>`, and `exec --export <dir>` as the run ends.
+  - `exec` prints the run id first, a progress line per scenario, and a summary.
+  - `exec --json` prints one summary object, validated by `execSummarySchema`.
+  - `systemUnderTest` starts your app and stops its process group on every exit.
+  - `suites` in the config, run with `exec --suite <name>`.
 - **Scenarios run on x86-64 Linux with `/dev/kvm`**, through the bundled Shuru
   backend (Shuru 0.12 or later; its Linux support is experimental upstream).
   `attest init` registers `shuruProvider({})` there, and the `attest-base`
@@ -40,13 +45,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   backend that provides the desktop. See
   [Hyprland desktops](docs/guides/hyprland-desktops.md).
 
-### Changed
-
-- **A run with a `native` screen needs Attest 0.3.0 to read**: the run
-  envelope's `surface` gains `"native"`, and the strict report reader in 0.2.0
-  and earlier refuses a report that carries one. Runs without a `native` screen
-  read as before.
-
 ### Fixed
 
 - **Masking no longer hides clean values in a session that learned thousands
@@ -54,6 +52,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   origin made later clean URLs on that origin read `<redacted-secret>`. A cut
   secret is now looked up among those that share its opening instead of
   compared with each one ([#7](https://github.com/sageox/attest/issues/7)).
+
+### Docs
+
+- New [CI guide](docs/guides/ci.md), [FAQ](docs/guides/faq.md) and [examples index](examples/README.md); the README adds where Attest runs, a comparison with Playwright and Cucumber, and where to get help.
 
 ## [0.2.0] - 2026-12-07
 
@@ -136,6 +138,5 @@ Initial public release of Attest (`@sageox/attest`).
 - **Exports for other tools**: `exportFrozenRun` freezes a run directory with `run.json` and `screens.json`.
 - **Platforms**: Node.js 22.15 or newer, on Apple Silicon macOS or ARM64 Linux with `/dev/kvm`.
 
-[0.3.0]: https://github.com/sageox/attest/releases/tag/v0.3.0
 [0.2.0]: https://github.com/sageox/attest/releases/tag/v0.2.0
 [0.1.0]: https://github.com/sageox/attest/releases/tag/v0.1.0

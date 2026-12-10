@@ -1,10 +1,12 @@
-# @sageox/attest
+# SageOx Attest
 
 [![CI](https://github.com/sageox/attest/actions/workflows/ci.yml/badge.svg)](https://github.com/sageox/attest/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Node.js 22.15+](https://img.shields.io/badge/node-22.15%2B-brightgreen)](#install)
 
 **Give your coding agent a target it can see.** Describe the experience your users should have in plain-English Gherkin. Claude Code, Codex or any coding agent builds until Attest proves it, with evidence for every step.
+
+**Runs on** Apple Silicon macOS, or x86-64 or ARM64 Linux with `/dev/kvm`. [Intel Macs and Windows](docs/guides/platforms.md) can write and compile scenarios and read reports.
 
 Each scenario runs as a real end-to-end test in its own isolated sandbox, against your web app, CLI, terminal program, REST API or an executor you write, and ends in a verdict with the evidence behind it.
 
@@ -32,13 +34,25 @@ Feature: Session sanity
 
 *Scenario page: open any step to see the exact browser screenshot each action captured and the check it passed.*
 
-## Why Attest?
+## End-to-end testing for AI coding agents
 
 - **A target for your coding agent:** A unit test tells an agent the code runs; a scenario tells it what the user must see. It iterates until the report proves it, and you review the evidence, not diffs.
 - **Plain English anyone can read:** Scenarios are standard Gherkin (`Given / When / Then`). Product managers, designers, and reviewers read what the product should do; CSS selectors and plumbing stay in TypeScript drivers.
 - **One isolated sandbox per persona:** Every user in a multi-user scenario gets their own filesystem, browser, and allowlisted network — discarded when the scenario ends.
 - **Visual proof, not just green checkmarks:** Open the offline HTML report with `attest report` (or `attest exec --report`) to inspect the evidence for each step, such as a browser screenshot, an HTTP exchange, or a redacted command transcript.
 - **Agents wire the plumbing:** The shipped Attest skill lets your coding agent write the step definitions and drivers; you write and review the Gherkin.
+
+### Attest vs Playwright, Cucumber and asking the agent
+
+What each gives the coding agent doing the work, and the person reviewing it.
+
+| | Attest | Playwright | Cucumber | Asking the agent |
+|---|---|---|---|---|
+| **What you write** | Gherkin scenarios; your agent writes the step code with the shipped skill | Test code: selectors, actions and assertions | Gherkin, mapped to step-definition code you write | A prompt |
+| **What it drives** | A real browser, CLIs, REST APIs, terminal programs, or an executor you write | Browsers and HTTP APIs | Whatever your step code calls | Whatever the agent tries |
+| **Where it runs** | A fresh microVM per persona per scenario, with an allowlisted network, discarded after | Your machine or CI runner, with a fresh browser context per test | Wherever your step code runs | Inside the agent's own session |
+| **What the agent gets back** | A verdict per scenario, with each step's evidence | Pass or fail per test, with the failing assertion | Pass or fail per step | Its own judgment |
+| **What a reviewer opens** | An offline HTML report: each step's screenshot, HTTP exchange or redacted transcript | An HTML report, with screenshots and traces when enabled | A step-by-step report, plus anything your steps attach | The agent's summary; no recorded evidence |
 
 ## Executors
 
@@ -60,10 +74,12 @@ An executor is what a step drives. These are the most used; each links to its gu
 
 ## Getting started
 
-- **In your own repo (fastest path):** Follow **[Your first Attest test in your repo](docs/guides/getting-started-for-your-team.md)** to install Attest, run `attest init`, let your coding agent test your latest UI change, open the HTML report, and optionally upload it to SageOx.
+- **In your own repo (fastest path):** **[Your first Attest test in your repo](docs/guides/getting-started-for-your-team.md)**: install Attest, run `attest init`, let your agent test your latest UI change, open the HTML report, and optionally upload it to SageOx.
 - **Hands-on tutorial from scratch:** Follow the **[Getting started guide](docs/guides/getting-started.md)** to scaffold a project, run five browser scenarios in real Chromium (no model key required), inspect the screenshots, and watch Attest catch a bug (~10 minutes).
 
 Requires **Node.js 22.15 or newer** and **Apple Silicon macOS**, or **ARM64 or x86-64 Linux with `/dev/kvm`** ([other hosts](docs/guides/platforms.md)).
+
+**Status:** pre-1.0 and experimental. The CLI, config and report formats may change between minor versions ([status and known limits](docs/guides/platforms.md)).
 
 ## How a sentence becomes a test
 
@@ -146,6 +162,8 @@ Ready to try it on a real browser app? Follow **[Getting started](docs/guides/ge
 
 ## Install
 
+**Not the other "attest":** SageOx Attest is unrelated to the unscoped `attest` package on npm, and to GitHub's artifact attestations (`actions/attest`, `gh attestation`), which sign build provenance.
+
 Requires **Node.js 22.15 or newer**. `@sageox/attest` is on the public npm registry with no token or registry config required:
 
 ```bash
@@ -157,7 +175,7 @@ yarn add @sageox/attest       # yarn
 Run the installed CLI with `npx --no-install attest`, `pnpm exec attest`, or `yarn attest`.
 
 > [!NOTE]
-> **Keep `--no-install` with `npx`, and include the `@sageox/` scope.** An unrelated package named `attest` exists on npm — bare `npx attest` runs that package when `@sageox/attest` isn't installed, and `npx sageox/attest` (no `@`) is a GitHub repo shorthand.
+> **Keep `--no-install` with `npx`, and include the `@sageox/` scope.** Bare `npx attest` runs that unscoped npm package when `@sageox/attest` isn't installed, and `npx sageox/attest` (no `@`) is a GitHub repo shorthand.
 
 Under Yarn Plug'n'Play, use `yarn attest …` (there is no `node_modules/.bin`).
 
@@ -175,8 +193,9 @@ npx --no-install attest compile --strict --app tests/bdd &&
 - By default, `compile` warns and skips a scenario with an unmatched step. `--strict` exits `2` if a step matches neither a business action nor a verification; tag exclusions stay allowed.
 - `attest exec` gives the verdict: it exits `4` when a selected scenario fails, and `2` for an infrastructure fault such as a sandbox that fails to start.
 - `attest report` is for viewing a run, not gating CI: it exits `0` even on a failed run.
+- `--json` prints one machine-readable summary, `--export <dir>` writes the publication package, and `--rerun <run>` retries only what failed ([In CI](docs/guides/cli.md#in-ci)).
 
-See the full [exit code table](docs/guides/cli.md#exit-codes).
+See the full [exit code table](docs/guides/cli.md#exit-codes). For a complete GitHub Actions workflow, with the run uploaded as an artifact, see **[Run Attest in CI](docs/guides/ci.md)**.
 
 ## Commands
 
@@ -188,6 +207,7 @@ attest <command> [options]
   verify    is the compiled output fresh for the current scenarios?
   exec      check freshness, then run scenarios and write a run report
   report    build the static HTML report for [run] (newest by default) and open it
+  export    write <run> as a publication package under --out <dir>
   prune     remove sandboxes left behind by interrupted runs
 ```
 
@@ -226,10 +246,13 @@ Attest ships the export format and SDK call, not a hosted upload service. See **
 - [Getting started](docs/guides/getting-started.md) — write five Gherkin scenarios for a browser app, let your coding agent wire them in Chromium, inspect the screenshots, and catch a real bug
 - [Glossary](docs/guides/glossary.md) — one-line definitions for every Attest term
 - [Platforms, status and known limits](docs/guides/platforms.md) — supported hosts, known limits, and bringing your own backend
+- [FAQ](docs/guides/faq.md) — LLM keys, exit codes, `unknown` verdicts, `/dev/kvm`, local dev servers, CI, and maturity
 
 ### Using Attest
 
 - [CLI reference](docs/guides/cli.md) — every command, option, output path, and exit code
+- [Run Attest in CI](docs/guides/ci.md) — a GitHub Actions workflow on a KVM runner, with the run kept as an artifact
+- [Examples](examples/README.md) — runnable suites for a browser app, a terminal deploy tool, and Claude Code
 - [Executor catalog](docs/guides/runner-catalog.md) — built-in `web`, `cli`, `tui`, `rest-api`, `screen`, and `judge` executors
 - [Web actions reference](docs/guides/web-actions.md) — clicking, filling, waiting, inspecting, highlighting, and opt-in AI steps
 - [Writing a custom executor](docs/guides/writing-runners.md) — author your own executor with `defineExecutor`
@@ -243,6 +266,13 @@ Attest ships the export format and SDK call, not a hosted upload service. See **
 - [Threat model](docs/security/threat-model.md) — trust boundaries, security guarantees, and known limits
 
 Browse the full categorized index in **[`docs/guides/README.md`](docs/guides/README.md)**. To build and test Attest itself, see [Contributing](CONTRIBUTING.md); to report a vulnerability, see the [security policy](SECURITY.md). Release notes live in [CHANGELOG.md](CHANGELOG.md).
+
+## Get help
+
+- **Questions and ideas:** [GitHub Discussions](https://github.com/sageox/attest/discussions)
+- **Bugs and feature requests:** [GitHub Issues](https://github.com/sageox/attest/issues)
+- **Security vulnerabilities:** report privately, as the [security policy](SECURITY.md) describes
+- **Quick answers:** the [FAQ](docs/guides/faq.md)
 
 ## License
 
