@@ -1,7 +1,7 @@
 {
   "name": "@sageox/attest",
   "version": "0.2.0",
-  "description": "TypeScript BDD test framework: run Gherkin scenarios in isolated sandboxes and inspect visual evidence.",
+  "description": "Give coding agents a target they can see: end-to-end tests in plain-English Gherkin, each run in an isolated microVM sandbox with evidence for every step.",
   "type": "module",
   "license": "MIT",
   "homepage": "https://github.com/sageox/attest#readme",
@@ -9,7 +9,25 @@
     "url": "https://github.com/sageox/attest/issues"
   },
   "author": "SageOx Inc.",
-  "keywords": ["bdd", "testing", "test-framework", "gherkin", "cucumber", "e2e", "sageox"],
+  "keywords": [
+    "bdd",
+    "testing",
+    "test-framework",
+    "gherkin",
+    "cucumber",
+    "e2e",
+    "sageox",
+    "claude-code",
+    "codex",
+    "ai-agents",
+    "coding-agents",
+    "agentic-testing",
+    "ai-testing",
+    "sandbox",
+    "microvm",
+    "playwright",
+    "end-to-end"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/sageox/attest.git"
