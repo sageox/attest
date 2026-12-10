@@ -71,10 +71,10 @@ synthetic data; see [Exporting a run](https://github.com/sageox/attest/blob/main
    directory it writes. The publish step reads its `config.json`.
 2. **Environment:** create `sageox-publish`, allow deployments from the
    default branch only, and add the environment secret `SAGEOX_TOKEN`.
-3. **Workflow:** copy the file below to `.github/workflows/attest-nightly.yml`.
-   Replace `<sha>` with a full commit SHA of `sageox/ox` (never a tag), and
-   both `<version>` slots with the exact ox version to install. Set
-   `ATTEST_APP` to your app directory.
+3. **Workflow:** copy the file below to `.github/workflows/attest-nightly.yml`
+   and set `ATTEST_APP` to your app directory. Keep the action pinned to a full
+   `sageox/ox` commit SHA, never a tag. `ox-version` is an exact release, 0.29.0
+   or later.
 4. **First run:** dispatch it once from the default branch with no inputs,
    then set `timeout-minutes` to about twice what it took.
 
@@ -216,11 +216,11 @@ jobs:
         with:
           name: attest-export
           path: ${{ runner.temp }}/attest-export
-      - uses: sageox/ox/actions/attest-publish@<sha> # <version>
+      - uses: sageox/ox/actions/attest-publish@4c97c8feb4b9933cb51f643aebfcfc2216dea782 # sageox/ox#2215
         with:
           export: ${{ runner.temp }}/attest-export
           token: ${{ secrets.SAGEOX_TOKEN }}
-          ox-version: <version>
+          ox-version: 0.29.0 # exact release; 0.29.0 or later
 ```
 
 | To change | Do this |
@@ -261,8 +261,8 @@ by full commit SHA.
 |---|---|---|
 | `export` | Yes | The frozen export directory |
 | `token` | No | The SageOx token. Empty means a visible skip: a notice, exit 0 |
-| `ox-version` | Yes | The exact ox version to install |
-| `out` | No | Where the ZIP and resume journal go |
+| `ox-version` | Yes | The exact ox version to install; 0.29.0 or later |
+| `out` | No | Where the ZIP and resume journal go. The default is one directory per export path, so a new export at an already-published path needs its own `out` |
 | `timeout` | No | Bounds the whole publish; default `10m` |
 | `working-directory` | No | The directory ox runs in |
 
@@ -289,6 +289,7 @@ Attest page. Until it does:
 | Publish notice: no token, skipped | No `SAGEOX_TOKEN`, or the job is not in `sageox-publish` | Add the environment secret |
 | Publish exit 3 | SageOx rejected the export; final | Read the action's log; never retry |
 | Publish exit 1 | Transport, authentication or timeout | Re-run the publish job; the artifact is kept for 7 days |
+| Publish exit 1 with `status` `deleted` | The run was deleted on SageOx | Do not retry: the same `out` returns the same deleted run |
 | Published, but missing from the team page | The run recorded no branch, or another branch | Check the "Name the branch" step ran |
 | The nightly stops on its own | GitHub disables schedules in public repositories after 60 days without activity | Re-enable the workflow |
 | Self-hosted: "is not built on the attest-base this Attest ships" | Attest was upgraded; `build.sh` is a no-op once a checkpoint exists | On the machine: `node_modules/@sageox/attest/scripts/attest-base/build.sh --force`, then rebuild any layer |
