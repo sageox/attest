@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createSignalScope } from "../../src/cli/signal-scope.js";
+import { INTERRUPTED_EXIT_CODE, createSignalScope } from "../../src/cli/signal-scope.js";
 import {
   LOG_TAIL_LINES,
   type RunningSystemUnderTest,
@@ -218,6 +218,54 @@ describe.skipIf(!posix)("starting and stopping the system under test", () => {
     expect(alive(pids().grandchild)).toBe(false);
   }, 60_000);
 
+  it("aSignalDuringTheReadyWaitStopsTheGroupAtOnce", async () => {
+    const port = await freePort();
+    const stop = new AbortController();
+    const before = Date.now();
+    const pending = startSystemUnderTest({
+      config: sut({
+        command: process.execPath,
+        args: [writeServer({ listen: false })],
+        env: { SUT_PORT: String(port) },
+        ready: { url: `http://127.0.0.1:${port}/health`, timeoutMs: 60_000 },
+      }),
+      appDir: pathToFileURL(`${dir}/`),
+      logPath: join(dir, "system-under-test.log"),
+      signal: stop.signal,
+    });
+    await vi.waitFor(() => expect(existsSync(join(dir, "pids.json"))).toBe(true), {
+      timeout: 20_000,
+      interval: 50,
+    });
+    stop.abort();
+    const result = await pending;
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.message).toContain("stopped by a signal");
+    // Not the 60 s ready budget: the wait ended with the signal.
+    expect(Date.now() - before).toBeLessThan(30_000);
+    const { server, grandchild } = pids();
+    expect(groupAlive(server)).toBe(false);
+    expect(alive(grandchild)).toBe(false);
+  }, 60_000);
+
+  it("anAlreadyAbortedStartSpawnsNothing", async () => {
+    const stop = new AbortController();
+    stop.abort();
+    const result = await startSystemUnderTest({
+      config: sut({
+        command: process.execPath,
+        args: [writeServer({ listen: false })],
+        ready: { url: "http://127.0.0.1:9/health", timeoutMs: 60_000 },
+      }),
+      appDir: pathToFileURL(`${dir}/`),
+      logPath: join(dir, "system-under-test.log"),
+      signal: stop.signal,
+    });
+    expect(result.ok).toBe(false);
+    expect(existsSync(join(dir, "pids.json"))).toBe(false);
+    expect(existsSync(join(dir, "system-under-test.log"))).toBe(false);
+  }, 30_000);
+
   it("aMissingCommandIsReportedNotAwaited", async () => {
     const result = await startSystemUnderTest({
       config: sut({
@@ -271,6 +319,29 @@ describe("reusing a system that is already up", () => {
     // Not ours to stop: the server is still answering.
     const response = await fetch(`http://127.0.0.1:${port}/`, { redirect: "manual" });
     expect(response.status).toBe(302);
+  });
+
+  it("withoutReuseExistingAnAnsweringUrlIsRefusedBeforeAnythingStarts", async () => {
+    const marker = join(dir, "started");
+    const url = `http://127.0.0.1:${port}/`;
+    const result = await startSystemUnderTest({
+      config: sut({
+        command: process.execPath,
+        args: ["-e", `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "")`],
+        ready: { url },
+      }),
+      appDir: pathToFileURL(`${dir}/`),
+      logPath: join(dir, "system-under-test.log"),
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    // Names the URL and both ways out.
+    expect(result.message).toContain(`${url} already answers`);
+    expect(result.message).toContain(`Stop the server answering at ${url}`);
+    expect(result.message).toContain("reuseExisting: true");
+    // Probed before spawning: nothing ran, so nothing could have bound late.
+    expect(existsSync(marker)).toBe(false);
+    expect(existsSync(join(dir, "system-under-test.log"))).toBe(false);
   });
 });
 
@@ -343,6 +414,60 @@ describe("the signal scope", () => {
     releaseSessions();
     await vi.waitFor(() => expect(fake.exits).toEqual([130]));
     expect(order).toEqual(["system stopped", "sessions torn down"]);
+  });
+
+  it("aSignalMarksTheScopeStoppedAndAbortsItsSignalBeforeAnyCleanupRuns", async () => {
+    const fake = fakeProcess();
+    const scope = createSignalScope(fake.deps);
+    const seen: { stopped: boolean; aborted: boolean }[] = [];
+    scope.register(async () => {
+      seen.push({ stopped: scope.stopped, aborted: scope.signal.aborted });
+    });
+    expect(scope.stopped).toBe(false);
+    expect(scope.signal.aborted).toBe(false);
+    fake.fire("SIGTERM");
+    expect(scope.stopped).toBe(true);
+    expect(await scope.teardown).toBe(INTERRUPTED_EXIT_CODE);
+    expect(seen).toEqual([{ stopped: true, aborted: true }]);
+    expect(fake.exits).toEqual([INTERRUPTED_EXIT_CODE]);
+  });
+
+  it("aCleanupRegisteredWhileTheTeardownRunsStillRunsBeforeTheExit", async () => {
+    const fake = fakeProcess();
+    const scope = createSignalScope(fake.deps);
+    const order: string[] = [];
+    scope.register(async () => {
+      // Work that passed its last check just before the signal registers its
+      // own teardown now; it must not be left running past the exit.
+      scope.register(async () => {
+        order.push("late session torn down");
+      });
+      order.push("system stopped");
+    });
+    fake.fire("SIGINT");
+    await scope.teardown;
+    expect(order).toEqual(["system stopped", "late session torn down"]);
+    expect(fake.exits).toEqual([INTERRUPTED_EXIT_CODE]);
+  });
+
+  it("keepsItsListenersAfterASignalSoASecondCtrlCCannotKillTheTeardown", async () => {
+    const fake = fakeProcess();
+    const scope = createSignalScope(fake.deps);
+    let release: () => void = () => {};
+    const dispose = scope.register(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    fake.fire("SIGINT");
+    dispose();
+    expect(fake.handlers.get("SIGINT")?.size).toBe(1);
+    expect(fake.handlers.get("SIGTERM")?.size).toBe(1);
+    fake.fire("SIGINT");
+    release();
+    await scope.teardown;
+    expect(fake.exits).toEqual([INTERRUPTED_EXIT_CODE]);
   });
 
   it("detachesItsListenersOnceNothingIsLeftToTearDown", () => {

@@ -1,9 +1,14 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { type CorpusArtifact, scenarioInstanceIdFor } from "../compiler/index.js";
-import { type ScenarioOutcome, scenarioOutcomeSchema } from "../contracts/report.js";
+import {
+  type CorpusArtifact,
+  type PlanArtifactScenario,
+  substituteHeaders,
+} from "../compiler/index.js";
+import { type ScenarioOutcome, scenarioOutcomeSchema } from "../contracts/index.js";
 import { RUN_REPORT_FILENAME } from "../events/index.js";
+import { type ScenarioInstance, instanceKey, scenarioInstances } from "./selection.js";
 
 /** The outcomes `--outcome` may name, in the order every message lists them. */
 export const RERUN_OUTCOMES = ["failed", "unknown", "skipped"] as const;
@@ -44,7 +49,13 @@ const rerunReportSchema = z.object({
     z.object({
       scenarioInstanceId: z.string().min(1),
       feature: z.string().min(1),
-      report: z.object({ scenario: z.string().min(1), outcome: scenarioOutcomeSchema }),
+      report: z.object({
+        scenario: z.string().min(1),
+        outcome: scenarioOutcomeSchema,
+        // The runner records every step of a finished scenario, skipped ones
+        // included, so these are the whole row as it read when it ran.
+        steps: z.array(z.object({ stepText: z.string() })),
+      }),
     }),
   ),
 });
@@ -52,8 +63,11 @@ const rerunReportSchema = z.object({
 export interface RerunTarget {
   scenarioInstanceId: string;
   feature: string;
+  /** Examples-row substituted, as the run reported it. */
   name: string;
   outcome: ScenarioOutcome;
+  /** Each step's text, Examples-row substituted, in order. */
+  steps: string[];
 }
 
 export interface RerunSource {
@@ -85,38 +99,69 @@ export function readRerunSource(runDir: string, outcomes: readonly RerunOutcome[
         feature: s.feature,
         name: s.report.scenario,
         outcome: s.report.outcome,
+        steps: s.report.steps.map((step) => step.stepText),
       })),
   };
 }
 
-/**
- * The stable identity a rerun matches on. The instance id already embeds the
- * feature; carrying the feature too means a hash collision across features
- * could never select the wrong one.
- */
-export function instanceKey(scenario: { feature: string; scenarioInstanceId: string }): string {
-  return `${scenario.feature}\u0000${scenario.scenarioInstanceId}`;
+export interface RerunCheck {
+  /** No longer in the compiled corpus: renamed, moved, deleted or excluded since the run. */
+  gone: RerunTarget[];
+  /** An Examples row that cannot be shown to be the example that ran. */
+  changed: RerunTarget[];
 }
 
 /**
- * Every runnable scenario instance in the compiled corpus, keyed as
- * {@link instanceKey}. Minted the way expansion mints them, without projecting
- * any plan, so an unrelated feature's projection fault cannot fail a rerun.
+ * Matches each target to the current corpus by stable identity, then checks
+ * that an Outline row is still the example that ran. The instance id carries
+ * the row's position, not its values: after the Examples rows are reordered or
+ * edited, the same id names a different example, and a rerun by id alone
+ * would run it and could pass without retrying the one that failed.
  */
-export function compiledInstanceKeys(corpus: readonly CorpusArtifact[]): Set<string> {
-  const keys = new Set<string>();
-  for (const { artifact } of corpus) {
-    for (const scenario of artifact.scenarios) {
-      const rows = scenario.rows === null ? [null] : scenario.rows.map((_, index) => index);
-      for (const row of rows) {
-        keys.add(
-          instanceKey({
-            feature: artifact.feature,
-            scenarioInstanceId: scenarioInstanceIdFor(artifact.feature, scenario, row),
-          }),
-        );
-      }
-    }
+export function checkRerunTargets(
+  corpus: readonly CorpusArtifact[],
+  targets: readonly RerunTarget[],
+): RerunCheck {
+  const current = new Map(
+    scenarioInstances(corpus).map((instance) => [instanceKey(instance), instance]),
+  );
+  const gone: RerunTarget[] = [];
+  const changed: RerunTarget[] = [];
+  for (const target of targets) {
+    const instance = current.get(instanceKey(target));
+    if (instance === undefined) gone.push(target);
+    else if (!sameExample(target, instance)) changed.push(target);
   }
-  return keys;
+  return { gone, changed };
+}
+
+/**
+ * The report keeps no Examples cells, so a row is recognized by what the run
+ * printed from it: the substituted scenario name and step texts. The row at
+ * the recorded position must read exactly so, and no other row may: a column
+ * that only an operation body uses leaves two rows reading alike, and then
+ * nothing on record says which of them ran.
+ */
+function sameExample(target: RerunTarget, instance: ScenarioInstance): boolean {
+  const rows = instance.scenario.rows;
+  // A plain scenario has no row to mistake; its id already names it.
+  if (rows === null || instance.row === null) return true;
+  const recordedAt = instance.row;
+  return rows.every(
+    (row, index) => readsAsRecorded(target, instance.scenario, row) === (index === recordedAt),
+  );
+}
+
+function readsAsRecorded(
+  target: RerunTarget,
+  scenario: PlanArtifactScenario,
+  row: Record<string, string>,
+): boolean {
+  return (
+    substituteHeaders(scenario.name, row) === target.name &&
+    scenario.steps.length === target.steps.length &&
+    scenario.steps.every(
+      (step, index) => substituteHeaders(step.stepText, row) === target.steps[index],
+    )
+  );
 }

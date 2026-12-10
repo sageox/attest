@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve, win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import type { SuiteConfig } from "../app/config.js";
+import type { SuiteConfig } from "../app/index.js";
 import {
   type CorpusArtifact,
   type CorpusRead,
@@ -14,7 +14,6 @@ import {
   assembleCorpusSnapshot,
   collectCorpusTree,
   emitCorpus,
-  expandArtifacts,
   expandWarmup,
   filterScenariosByTags,
   findUnresolvedWarmupAddresses,
@@ -23,7 +22,7 @@ import {
   resolveFeatureScopes,
   verifySelection,
 } from "../compiler/index.js";
-import type { RunEvent } from "../contracts/events.js";
+import type { RunEvent } from "../contracts/index.js";
 import type { DashboardServer, StaticReportPage } from "../dashboard/index.js";
 import {
   RunRecordError,
@@ -51,7 +50,6 @@ import type {
   SessionProvider,
   WarmupPlan,
 } from "../index.js";
-import { expandArtifact } from "../index.js";
 import {
   capturePublicationCorpusKey,
   captureRunAdmission,
@@ -82,11 +80,12 @@ import {
   DEFAULT_RERUN_OUTCOMES,
   type RerunOutcome,
   type RerunSource,
-  compiledInstanceKeys,
-  instanceKey,
+  type RerunTarget,
+  checkRerunTargets,
   outcomeWords,
   readRerunSource,
 } from "./rerun.js";
+import { instanceKey, projectInstances, scenarioInstances } from "./selection.js";
 import { registryDrawsScreens, sessionBrowserRequest } from "./session-browser.js";
 import { type SignalScope, createSignalScope } from "./signal-scope.js";
 import { type RunningSystemUnderTest, startSystemUnderTest } from "./system-under-test.js";
@@ -331,6 +330,9 @@ export async function execCommand(cliOpts: CommandOptions): Promise<number> {
       return EXIT.INFRA;
     }
   }
+  // The suite's own scope, kept apart from the positional one: its scenario
+  // names are checked against it alone.
+  let suiteScope: string[] | undefined;
   if (suite?.scope !== undefined) {
     // Against the acceptance root, not the cwd: a suite must select the same
     // features wherever exec is run from.
@@ -345,6 +347,7 @@ export async function execCommand(cliOpts: CommandOptions): Promise<number> {
       opts.stderr(`attest exec: suite "${opts.suite}": ${(err as Error).message}\n`);
       return EXIT.INFRA;
     }
+    suiteScope = suiteFeatures;
     // ANDed with the positional scope. An empty list would read as "the whole
     // corpus" downstream, so an empty intersection is refused here.
     features =
@@ -410,18 +413,20 @@ export async function execCommand(cliOpts: CommandOptions): Promise<number> {
 
   const tags = (opts.tags ?? []).map(normalizeTag);
   const scenarios = opts.scenarios ?? [];
+  const quote = (s: string): string => `"${s}"`;
   let plans: ExpandedRunPlan[];
   try {
-    // Zero-match guards, before any session exists. Both judge the plans a
-    // filter would dispatch, not the scenarios it matched: a matched Scenario
-    // Outline with no Examples rows expands to zero plans.
+    // Every selector narrows scenario instances (a plain scenario, or one
+    // Examples row), and only the final selection is projected into plans.
+    // Projection is where a value the RunPlan contract cannot carry fails, so
+    // a scenario no selector kept can never block the run.
     //
-    // A filter that did match prints what it admitted, so the transcript shows
-    // what each selector dispatched.
+    // Zero-match guards count instances, not matched scenarios: a matched
+    // Scenario Outline with no Examples rows selects nothing. A selector that
+    // did match prints what it admitted, so the transcript shows what each one
+    // dispatched.
     if (tags.length > 0) {
-      const matched = selectedInstances(
-        corpus.flatMap(({ artifact }) => expandArtifact(artifact, { tags })),
-      );
+      const matched = scenarioInstances(corpus, { tags }).length;
       if (matched === 0) {
         const available = [
           ...new Set(corpus.flatMap(({ artifact }) => artifact.scenarios.flatMap((s) => s.tags))),
@@ -451,9 +456,7 @@ export async function execCommand(cliOpts: CommandOptions): Promise<number> {
       // filter a name ANDs with, so the count printed is the count dispatched.
       const admitted = scenarios.map((name) => ({
         name,
-        count: selectedInstances(
-          corpus.flatMap(({ artifact }) => expandArtifact(artifact, { tags, scenarios: [name] })),
-        ),
+        count: scenarioInstances(corpus, { tags, scenarios: [name] }).length,
       }));
       const missing = admitted.filter(({ count }) => count === 0).map(({ name }) => name);
       if (missing.length > 0) {
@@ -466,7 +469,6 @@ export async function execCommand(cliOpts: CommandOptions): Promise<number> {
             ),
           ),
         ].sort();
-        const quote = (s: string): string => `"${s}"`;
         const under = tags.length > 0 ? ` under --tag ${tags.join(", ")}` : "";
         opts.stderr(
           `attest exec: --scenario matched no runnable scenario for ${missing.map(quote).join(", ")} — nothing to run.\n` +
@@ -479,34 +481,53 @@ export async function execCommand(cliOpts: CommandOptions): Promise<number> {
         opts.stdout(`selected --scenario "${name}": ${count} scenario(s)\n`);
       }
     }
-    plans = expandArtifacts(corpus, {
-      ...(tags.length > 0 ? { tags } : {}),
-      ...(scenarios.length > 0 ? { scenarios } : {}),
-      vars: opts.vars,
-    });
+    let selected = scenarioInstances(corpus, { tags, scenarios });
 
-    // The suite's own tags and names narrow as one more layer, so they AND
-    // with the CLI's: OR-merging them into the lists above would widen the run.
     if (suite !== undefined) {
+      if (suite.scenarios !== undefined) {
+        // Judged in the suite's own scope and tags, never under the CLI
+        // selectors: a renamed scenario would otherwise drop out of every run
+        // of the suite without a word, while the rest of it stays green.
+        const ownScope = suiteScope;
+        const own =
+          ownScope === undefined
+            ? read.all
+            : read.all.filter(({ artifact }) => ownScope.includes(artifact.feature));
+        const ownTags = (suite.tags ?? []).map(normalizeTag);
+        const missing = suite.scenarios.filter(
+          (name) => scenarioInstances(own, { tags: ownTags, scenarios: [name] }).length === 0,
+        );
+        if (missing.length > 0) {
+          const available = [
+            ...new Set(scenarioInstances(own, { tags: ownTags }).map((i) => i.scenario.name)),
+          ].sort();
+          opts.stderr(
+            `attest exec: suite "${opts.suite}" names no runnable scenario in its own scope and tags for ${missing.map(quote).join(", ")} — nothing to run.\n` +
+              `  scenarios in the suite's scope: ${available.length > 0 ? available.map(quote).join(", ") : "(none)"}\n` +
+              `  remedy: a scenario it names was renamed, moved, deleted or excluded; update suites.${opts.suite}.scenarios in the app file\n`,
+          );
+          return EXIT.INFRA;
+        }
+      }
+      // The suite's own tags and names narrow as one more layer, so they AND
+      // with the CLI's: OR-merging them into the lists above would widen the run.
       if (suite.tags !== undefined || suite.scenarios !== undefined) {
         const admitted = new Set(
-          expandArtifacts(corpus, {
-            ...(suite.tags !== undefined ? { tags: suite.tags.map(normalizeTag) } : {}),
-            ...(suite.scenarios !== undefined ? { scenarios: suite.scenarios } : {}),
-            vars: opts.vars,
+          scenarioInstances(corpus, {
+            tags: suite.tags?.map(normalizeTag),
+            scenarios: suite.scenarios,
           }).map(instanceKey),
         );
-        plans = plans.filter((plan) => admitted.has(instanceKey(plan)));
+        selected = selected.filter((instance) => admitted.has(instanceKey(instance)));
       }
-      const matched = selectedInstances(plans);
-      if (matched === 0) {
+      if (selected.length === 0) {
         opts.stderr(
           `attest exec: --suite ${opts.suite} matched no runnable scenario in scope — nothing to run.\n` +
             `  suite ${opts.suite}: ${describeSuite(suite)}\n`,
         );
         return EXIT.INFRA;
       }
-      opts.stdout(`selected --suite ${opts.suite}: ${matched} scenario(s)\n`);
+      opts.stdout(`selected --suite ${opts.suite}: ${selected.length} scenario(s)\n`);
     }
 
     // Last, so the count printed is the count dispatched.
@@ -514,31 +535,41 @@ export async function execCommand(cliOpts: CommandOptions): Promise<number> {
       // Matched by stable identity against the whole compiled corpus, not the
       // narrowed selection: a scenario another selector leaves out is narrowed,
       // while one that is gone from the corpus would silently never rerun.
-      const current = compiledInstanceKeys(read.all);
-      const gone = rerun.targets.filter((target) => !current.has(instanceKey(target)));
+      const { gone, changed } = checkRerunTargets(read.all, rerun.targets);
+      const listed = (targets: readonly RerunTarget[]): string =>
+        targets
+          .map((target) => `  ${target.outcome} ${target.feature} › ${target.name}\n`)
+          .join("");
       if (gone.length > 0) {
         opts.stderr(
-          `attest exec: --rerun ${rerun.runId}: ${gone.length} selected scenario(s) no longer exist in the compiled corpus — nothing to run.\n${gone
-            .map((target) => `  ${target.outcome} ${target.feature} › ${target.name}\n`)
-            .join(
-              "",
-            )}  remedy: each was renamed, moved, deleted or excluded since that run; select what to run with --scenario or --tag instead\n`,
+          `attest exec: --rerun ${rerun.runId}: ${gone.length} selected scenario(s) no longer exist in the compiled corpus — nothing to run.\n${listed(
+            gone,
+          )}  remedy: each was renamed, moved, deleted or excluded since that run; select what to run with --scenario or --tag instead\n`,
         );
-        return EXIT.INFRA;
       }
+      if (changed.length > 0) {
+        // Never a different row under the old one's name: refused instead.
+        opts.stderr(
+          `attest exec: --rerun ${rerun.runId}: the Examples rows of ${changed.length} selected scenario(s) changed since that run — nothing to run.\n${listed(
+            changed,
+          )}  remedy: a rerun finds an Examples row by its position, and the row there no longer reads as the one that ran (or another row reads the same); rerun it with --scenario instead\n`,
+        );
+      }
+      if (gone.length > 0 || changed.length > 0) return EXIT.INFRA;
       const wanted = new Set(rerun.targets.map(instanceKey));
-      plans = plans.filter((plan) => wanted.has(instanceKey(plan)));
-      const matched = selectedInstances(plans);
-      if (matched === 0) {
+      selected = selected.filter((instance) => wanted.has(instanceKey(instance)));
+      if (selected.length === 0) {
         opts.stderr(
           `attest exec: --rerun ${rerun.runId}: none of its ${rerun.targets.length} ${outcomeWords(rerunOutcomes)} scenario(s) is in the selection the other selectors make — nothing to run.\n`,
         );
         return EXIT.INFRA;
       }
       opts.stdout(
-        `selected --rerun ${rerun.runId} (${rerunOutcomes.join(",")}): ${matched} scenario(s)\n`,
+        `selected --rerun ${rerun.runId} (${rerunOutcomes.join(",")}): ${selected.length} scenario(s)\n`,
       );
     }
+
+    plans = projectInstances(selected, opts.vars);
   } catch (err) {
     // Past the gate, the only throw left is a projection that fails the RunPlan
     // contract — an authoring/compiler defect, never staleness.
@@ -740,11 +771,16 @@ export async function execCommand(cliOpts: CommandOptions): Promise<number> {
   };
 
   // One owner for SIGINT/SIGTERM from here on: the warm-up's or the run's
-  // session teardown and the system under test all finish before exit.
+  // session teardown and the system under test all finish before exit. Once a
+  // signal arrives nothing new starts: each step below that would start work
+  // checks `signals.stopped` first and, if set, waits out the teardown, which
+  // ends the process with 130.
   const signals = createSignalScope();
   const system = await startConfiguredSystemUnderTest(config, appDir, runsRoot, signals, opts);
+  if (system === "interrupted") return signals.teardown;
   if (system === undefined) return EXIT.INFRA;
   try {
+    if (signals.stopped) return await signals.teardown;
     // Pre-dispatch warm-up: on a cold system under test the first route can serve
     // complete markup while its client bundle is still compiling, and the first
     // scenario to click becomes a timing probe. A failure blocks the round rather
@@ -757,6 +793,8 @@ export async function execCommand(cliOpts: CommandOptions): Promise<number> {
         );
       } else {
         const reason = await runWarmup(warmupPlans, provider, sessionOptions, signals);
+        // A Ctrl-C during the warm-up is not a failed warm-up.
+        if (signals.stopped) return await signals.teardown;
         if (reason !== undefined) {
           opts.stderr(`attest exec: blocked: warm-up "${warmup.scenario}" failed — ${reason}\n`);
           return EXIT.INFRA;
@@ -845,6 +883,10 @@ export async function execCommand(cliOpts: CommandOptions): Promise<number> {
     // cannot silently substitute the publisher's then-current checkout state.
     const admissionStartedAt = new Date().toISOString();
     try {
+      // The last check before dispatch, after the dashboard's await. runPlans
+      // registers its session teardown before its first await, so a signal
+      // from here on reaches that teardown.
+      if (signals.stopped) return await signals.teardown;
       result = await runPlans(plans, {
         orchestrator,
         ...sessionOptions,
@@ -989,7 +1031,9 @@ function runExitCode(
 /**
  * Starts the configured system under test, or returns a no-op handle when
  * none is configured. `undefined` means it could not be made ready, with the
- * reason already on stderr and nothing left running.
+ * reason already on stderr and nothing left running. `"interrupted"` means a
+ * signal arrived first: the system is stopped and the scope's teardown ends
+ * the process.
  */
 async function startConfiguredSystemUnderTest(
   config: FinalizedRegistry["config"],
@@ -997,7 +1041,7 @@ async function startConfiguredSystemUnderTest(
   runsRoot: string,
   signals: SignalScope,
   opts: CommandOptions,
-): Promise<Pick<RunningSystemUnderTest, "stop"> | undefined> {
+): Promise<Pick<RunningSystemUnderTest, "stop"> | "interrupted" | undefined> {
   const declared = config.systemUnderTest;
   if (declared === undefined) return { stop: async () => {} };
   const logPath = join(runsRoot, SYSTEM_UNDER_TEST_LOG_FILENAME);
@@ -1006,14 +1050,18 @@ async function startConfiguredSystemUnderTest(
     config: declared,
     appDir,
     logPath,
-    // Registered the moment a process exists, so a Ctrl-C during a long
-    // ready wait stops it too.
+    // A Ctrl-C ends the ready wait at once, even if the system would have
+    // answered a moment later.
+    signal: signals.signal,
+    // Registered synchronously the moment a process exists, before any await
+    // a signal could land in, so a Ctrl-C during the ready wait stops it too.
     onSpawned: (system) => {
       disposeSignal = signals.register(() => system.stop());
     },
   });
   if (!started.ok) {
     disposeSignal?.();
+    if (signals.stopped) return "interrupted";
     opts.stderr(`attest exec: ${started.message}\n`);
     return undefined;
   }

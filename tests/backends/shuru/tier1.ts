@@ -28,6 +28,15 @@ export const ATTEST_BASE_CHECKPOINT = "attest-base";
 
 export const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 
+/**
+ * The stderr lines of an `attest exec` other than its per-scenario progress
+ * (`[3/12] passed …`), which exec streams there whether or not a terminal is
+ * attached. A clean run leaves this empty.
+ */
+export function stderrBesidesProgress(stderr: string): string[] {
+  return stderr.split("\n").filter((line) => line !== "" && !/^\[\d+\/\d+\] /.test(line));
+}
+
 /** Run the real `shuru` CLI from the repo root (its CWD bounds what it may mount). */
 export function shuruCli(args: readonly string[], timeoutMs = 120_000): string {
   return execFileSync(SHURU_BINARY, [...args], {

@@ -2,7 +2,12 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { closeSync, mkdirSync, openSync, readSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { SystemUnderTestConfig } from "../app/config.js";
+import type { SystemUnderTestConfig } from "../app/index.js";
+
+// Read through a call, not inline: TypeScript keeps `signal.aborted` narrowed to
+// false after a first check returns, across the awaits that can abort it, and
+// then flags every later check as unreachable.
+const isAborted = (signal: AbortSignal | undefined): boolean => signal?.aborted === true;
 
 /**
  * How long a stopped system gets to exit on SIGTERM before its process group
@@ -54,16 +59,37 @@ export async function startSystemUnderTest(opts: {
   logPath: string;
   /** Called once a process exists, before the ready wait, so a caller can stop it on a signal. */
   onSpawned?: (system: RunningSystemUnderTest) => void;
+  /**
+   * Aborted by SIGINT/SIGTERM. The ready wait stops at once and a started
+   * system is stopped, even when it would have answered a moment later.
+   */
+  signal?: AbortSignal;
   deps?: SystemUnderTestDeps;
 }): Promise<SystemUnderTestStart> {
-  const { config, logPath } = opts;
+  const { config, logPath, signal } = opts;
   const fetchImpl = opts.deps?.fetch ?? fetch;
   const now = opts.deps?.now ?? Date.now;
   const startedAt = now();
+  const interrupted: SystemUnderTestStart = {
+    ok: false,
+    message: `the system under test was stopped by a signal before ${config.ready.url} answered`,
+  };
+  if (isAborted(signal)) return interrupted;
 
-  if (config.reuseExisting === true && (await answers(fetchImpl, config.ready.url))) {
-    return { ok: true, reused: true, elapsedMs: 0, system: { pgid: null, stop: async () => {} } };
+  // Probed before anything starts. A server already answering there (an
+  // earlier run's, a dev server in another terminal) would pass the ready wait
+  // before the new command bound its port or died on the conflict, and the run
+  // would test the old code.
+  if (await answers(fetchImpl, config.ready.url, READY_PROBE_TIMEOUT_MS, signal)) {
+    if (config.reuseExisting === true) {
+      return { ok: true, reused: true, elapsedMs: 0, system: { pgid: null, stop: async () => {} } };
+    }
+    return {
+      ok: false,
+      message: `${config.ready.url} already answers before the system under test is started, so the run would test whatever is serving there. Stop the server answering at ${config.ready.url}, or set systemUnderTest.reuseExisting: true to test it as it is`,
+    };
   }
+  if (isAborted(signal)) return interrupted;
 
   // Stopping "the whole system" means signalling its process group, and
   // Windows has none: a server's children would outlive the run.
@@ -110,8 +136,8 @@ export async function startSystemUnderTest(opts: {
 
   const exited = new Promise<string>((resolveExit) => {
     child.once("error", (err) => resolveExit(`could not be started: ${err.message}`));
-    child.once("exit", (code, signal) =>
-      resolveExit(signal !== null ? `was killed by ${signal}` : `exited with code ${code}`),
+    child.once("exit", (code, killedBy) =>
+      resolveExit(killedBy !== null ? `was killed by ${killedBy}` : `exited with code ${code}`),
     );
   });
   const system = processGroup(child.pid, opts.deps?.stopGraceMs ?? STOP_GRACE_MS);
@@ -123,6 +149,10 @@ export async function startSystemUnderTest(opts: {
     early = why;
   });
   for (;;) {
+    if (isAborted(signal)) {
+      await system.stop();
+      return interrupted;
+    }
     if (early !== undefined) {
       await system.stop();
       return {
@@ -132,10 +162,20 @@ export async function startSystemUnderTest(opts: {
     }
     const remaining = deadline - now();
     if (remaining <= 0) break;
-    if (await answers(fetchImpl, config.ready.url, Math.min(READY_PROBE_TIMEOUT_MS, remaining))) {
+    if (
+      await answers(
+        fetchImpl,
+        config.ready.url,
+        Math.min(READY_PROBE_TIMEOUT_MS, remaining),
+        signal,
+      )
+    ) {
+      // A signal that landed while the answer was in flight wins: a system
+      // that keeps answering through its shutdown must not start a run.
+      if (isAborted(signal)) continue;
       return { ok: true, reused: false, elapsedMs: now() - startedAt, system };
     }
-    await Promise.race([exited, delay(Math.min(READY_POLL_INTERVAL_MS, remaining))]);
+    await Promise.race([exited, delay(Math.min(READY_POLL_INTERVAL_MS, remaining), signal)]);
   }
   await system.stop();
   return {
@@ -147,14 +187,16 @@ export async function startSystemUnderTest(opts: {
 async function answers(
   fetchImpl: typeof fetch,
   url: string,
-  timeoutMs = READY_PROBE_TIMEOUT_MS,
+  timeoutMs: number,
+  stop: AbortSignal | undefined,
 ): Promise<boolean> {
+  const timeout = AbortSignal.timeout(timeoutMs);
   try {
     // `manual`: a 3xx is an answer (a root that redirects to /login is up),
     // and following it could leave the host the user named.
     const response = await fetchImpl(url, {
       redirect: "manual",
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: stop === undefined ? timeout : AbortSignal.any([timeout, stop]),
     });
     await response.body?.cancel().catch(() => {});
     return response.status >= 200 && response.status < 400;
@@ -245,8 +287,19 @@ export function logTail(logPath: string): string {
     .join("\n");
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise((resolveDelay) => setTimeout(resolveDelay, ms));
+/** Resolves after `ms`, or as soon as `stop` aborts. */
+function delay(ms: number, stop?: AbortSignal): Promise<void> {
+  // An already-aborted signal never fires its abort event again.
+  if (stop?.aborted === true) return Promise.resolve();
+  return new Promise((resolveDelay) => {
+    const finish = (): void => {
+      clearTimeout(timer);
+      stop?.removeEventListener("abort", finish);
+      resolveDelay();
+    };
+    const timer = setTimeout(finish, ms);
+    stop?.addEventListener("abort", finish, { once: true });
+  });
 }
 
 function formatSeconds(ms: number): string {

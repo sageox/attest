@@ -91,11 +91,14 @@ Options:
                       nothing run.
   --suite <name>      exec: apply the named selection from the config's
                       \`suites\` (scope, tags, scenarios). ANDs with the CLI
-                      selectors. An unknown name ⇒ exit 2 listing the suites.
+                      selectors. An unknown name ⇒ exit 2 listing the suites;
+                      a scenario it names that matches nothing in its own
+                      scope and tags ⇒ exit 2, naming it.
   --rerun <run>       exec: run only the scenarios that did not pass in <run>
                       (a run id or a run directory). ANDs with the other
                       selectors. Nothing to rerun ⇒ exit 0 and no run. A
-                      scenario gone from the corpus ⇒ exit 2, naming it.
+                      scenario gone from the corpus, or an Examples row that
+                      changed since <run> ⇒ exit 2, naming it.
   --outcome <list>    exec --rerun: which outcomes to rerun, a comma list of
                       failed, unknown, skipped (default failed,unknown).
   --export <dir>      exec: export the run to <dir> when it ends, whatever its

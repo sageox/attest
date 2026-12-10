@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import {
+  appendFileSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -324,6 +325,76 @@ describe("exec --rerun", () => {
     expect(runDirs(dir)).toEqual([firstRun]);
   }, 120_000);
 
+  // Rows that differ only in the name: the plain step is the fixture's own,
+  // so each row fails or passes with ATTEST_FIXTURE_FAIL_POST like the rest.
+  const ROOMS = "      | lobby   |\n      | kitchen |\n";
+  const SWAPPED_ROOMS = "      | kitchen |\n      | lobby   |\n";
+  const ROOMS_OUTLINE = `
+  Scenario Outline: Casey greets the <room> room
+    When Casey posts a greeting
+
+    Examples:
+      | room    |
+${ROOMS}`;
+
+  it("rerunRefusesAnExamplesRowThatMovedSinceThatRun: never a different example under the old name", () => {
+    const dir = stage();
+    const feature = join(dir, "acceptance", FEATURE);
+    appendFileSync(feature, ROOMS_OUTLINE);
+    compiled(dir);
+    const first = runCli(dir, ["exec"], { ATTEST_FIXTURE_FAIL_POST: "1" });
+    expect(first.status).toBe(4);
+    const firstRun = finalRun(first);
+
+    // Control: rows that read as they ran are rerun.
+    const unchanged = runCli(dir, ["exec", "--rerun", firstRun]);
+    expect(unchanged.status, unchanged.stderr).toBe(0);
+    expect(unchanged.stdout).toContain(
+      `selected --rerun ${firstRun} (failed,unknown): 4 scenario(s)\n`,
+    );
+
+    // Swapped, the lobby row's id names the kitchen row: matching by id alone
+    // would run kitchen as lobby and pass without retrying lobby.
+    writeFileSync(feature, readFileSync(feature, "utf8").replace(ROOMS, SWAPPED_ROOMS));
+    compiled(dir);
+    const before = runDirs(dir);
+    const swapped = runCli(dir, ["exec", "--rerun", firstRun]);
+    expect(swapped.status).toBe(2);
+    expect(swapped.stderr).toContain(
+      "the Examples rows of 2 selected scenario(s) changed since that run — nothing to run.\n",
+    );
+    expect(swapped.stderr).toContain(`failed ${FEATURE} › Casey greets the lobby room\n`);
+    expect(swapped.stderr).toContain(`failed ${FEATURE} › Casey greets the kitchen room\n`);
+    expect(swapped.stderr).toContain("rerun it with --scenario instead");
+    // The plain scenarios are unchanged and not named.
+    expect(swapped.stderr).not.toContain(`› ${CASEY}`);
+    expect(runDirs(dir)).toEqual(before);
+  }, 120_000);
+
+  it("rerunRefusesRowsThatReadAlike: nothing on record says which of them ran", () => {
+    const dir = stage();
+    appendFileSync(
+      join(dir, "acceptance", FEATURE),
+      `
+  Scenario Outline: Casey greets a room
+    When Casey posts a greeting
+
+    Examples:
+      | room    |
+${ROOMS}`,
+    );
+    compiled(dir);
+    const first = runCli(dir, ["exec"], { ATTEST_FIXTURE_FAIL_POST: "1" });
+    expect(first.status).toBe(4);
+    const firstRun = finalRun(first);
+
+    const again = runCli(dir, ["exec", "--rerun", firstRun]);
+    expect(again.status).toBe(2);
+    expect(again.stderr).toContain("the Examples rows of 2 selected scenario(s) changed");
+    expect(again.stderr).toContain(`failed ${FEATURE} › Casey greets a room\n`);
+    expect(runDirs(dir)).toEqual([firstRun]);
+  }, 120_000);
+
   it("aRunWithoutAReportIsRefusedNamingThePath", () => {
     const dir = stage();
     compiled(dir);
@@ -438,6 +509,106 @@ describe("exec --suite", () => {
     expect(disjoint.stderr).toContain("share no feature");
   }, 120_000);
 
+  it("aSuiteNameThatNoLongerMatchesExitsTwoNamingIt: a rename cannot silently shrink a suite", () => {
+    const dir = stage();
+    withConfig(
+      dir,
+      `  suites: {
+    pair: { scenarios: [${JSON.stringify(CASEY)}, ${JSON.stringify(DREW)}] },
+  },`,
+    );
+    const feature = join(dir, "acceptance", FEATURE);
+    writeFileSync(
+      feature,
+      readFileSync(feature, "utf8").replace(`Scenario: ${DREW}`, "Scenario: Drew waves"),
+    );
+    compiled(dir);
+    const result = runCli(dir, ["exec", "--suite", "pair"]);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain(
+      `suite "pair" names no runnable scenario in its own scope and tags for "${DREW}" — nothing to run.\n`,
+    );
+    expect(result.stderr).toContain('"Drew waves"');
+    expect(result.stderr).not.toContain(`for "${CASEY}`);
+    expect(runDirs(dir)).toEqual([]);
+
+    // Judged on its own: a CLI selector that leaves the missing name out does
+    // not excuse it.
+    const narrowed = runCli(dir, ["exec", "--suite", "pair", "--scenario", CASEY]);
+    expect(narrowed.status).toBe(2);
+    expect(narrowed.stderr).toContain(`suite "pair" names no runnable scenario`);
+    expect(runDirs(dir)).toEqual([]);
+  }, 120_000);
+
+  it("anUnselectedScenarioWhoseExpansionFailsBlocksNeitherASuiteNorARerun", () => {
+    const dir = stage();
+    withConfig(dir, SUITES);
+    compiled(dir);
+    const first = runCli(dir, ["exec"], { ATTEST_FIXTURE_FAIL_POST: "1" });
+    expect(first.status).toBe(4);
+    const firstRun = finalRun(first);
+
+    // An Examples value with an embedded quote: the assertion grammar cannot
+    // carry it, so its scenario fails the moment it becomes a plan.
+    const fence = "```";
+    writeFileSync(
+      join(dir, "acceptance", "business-actions", "name-room.md"),
+      `---
+doc-audience: human
+status: validated
+aliases:
+  primary:
+    - "{persona} names the room"
+---
+
+# Business Action: Name the room
+
+${fence}yaml runspec=primary
+version: 2
+source:
+  kind: action
+  id: name-room
+operations:
+  - call:
+      surface: board
+      module: greetings
+      verb: post
+    assert:
+      - expr: ".data.echoed != $ROOM"
+        check: the echo is not the room's name
+${fence}
+`,
+    );
+    appendFileSync(
+      join(dir, "acceptance", FEATURE),
+      `
+  Scenario Outline: Casey names the <room> room
+    When Casey names the room
+
+    Examples:
+      | room     |
+      | say "hi" |
+`,
+    );
+    compiled(dir);
+    // Control: selected, it does block the run.
+    const everything = runCli(dir, ["exec"]);
+    expect(everything.status).toBe(2);
+    expect(everything.stderr).toContain("fails the RunPlan v1 contract");
+
+    const suite = runCli(dir, ["exec", "--suite", "casey"]);
+    expect(suite.status, suite.stderr).toBe(0);
+    expect(reportOf(dir, finalRun(suite)).scenarios.map((s) => s.report.scenario)).toEqual([CASEY]);
+
+    const rerun = runCli(dir, ["exec", "--rerun", firstRun]);
+    expect(rerun.status, rerun.stderr).toBe(0);
+    expect(
+      reportOf(dir, finalRun(rerun))
+        .scenarios.map((s) => s.report.scenario)
+        .sort(),
+    ).toEqual([CASEY, DREW]);
+  }, 120_000);
+
   it("anUnknownSuiteIsRefusedListingTheDefinedOnes", () => {
     const dir = stage();
     withConfig(dir, SUITES);
@@ -467,7 +638,9 @@ describe("usage", () => {
 });
 
 // The SUT script records its pid (the group leader) and a grandchild's, so a
-// test can prove the whole group is gone.
+// test can prove the whole group is gone. SUT_LISTEN=on-term starts answering
+// only when told to stop and keeps answering until killed: a shutdown that a
+// ready wait must not mistake for "ready".
 const SUT_SCRIPT = `
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
@@ -475,10 +648,13 @@ import { writeFileSync } from "node:fs";
 const grandchild = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
 writeFileSync("sut-pids.json", JSON.stringify({ server: process.pid, grandchild: grandchild.pid }));
 console.log("sut booting");
-if (process.env.SUT_LISTEN === "1") {
+const serve = () =>
   createServer((req, res) => { res.writeHead(200); res.end("ok"); })
     .listen(Number(process.env.SUT_PORT), "127.0.0.1", () => console.log("sut listening"));
+if (process.env.SUT_LISTEN === "1") {
+  serve();
 } else {
+  if (process.env.SUT_LISTEN === "on-term") process.on("SIGTERM", () => serve());
   setInterval(() => {}, 1000);
 }
 `;
@@ -513,15 +689,20 @@ function sutPids(dir: string): { server: number; grandchild: number } {
   return JSON.parse(readFileSync(join(dir, "sut-pids.json"), "utf8"));
 }
 
-function stageWithSut(opts: { port: number; listen: boolean; timeoutMs: number }): string {
+function stageWithSut(opts: {
+  port: number;
+  listen: boolean | "on-term";
+  timeoutMs: number;
+}): string {
   const dir = stage();
   writeFileSync(join(dir, "sut.mjs"), SUT_SCRIPT);
+  const listen = opts.listen === "on-term" ? "on-term" : opts.listen ? "1" : "0";
   withConfig(
     dir,
     `  systemUnderTest: {
     command: process.execPath,
     args: ["sut.mjs"],
-    env: { SUT_PORT: "${opts.port}", SUT_LISTEN: "${opts.listen ? "1" : "0"}" },
+    env: { SUT_PORT: "${opts.port}", SUT_LISTEN: "${listen}" },
     ready: { url: "http://127.0.0.1:${opts.port}/", timeoutMs: ${opts.timeoutMs} },
   },`,
   );
@@ -595,6 +776,40 @@ describe.skipIf(process.platform === "win32")("the system under test", () => {
     expect(alive(grandchild)).toBe(false);
   }, 120_000);
 
+  it("aSignalDuringTheReadyWaitDispatchesNothingThoughTheSystemStartsAnswering", async () => {
+    const port = await freePort();
+    // Its SIGTERM handler starts the server, so the ready wait could pass
+    // during the very shutdown the Ctrl-C began.
+    const dir = stageWithSut({ port, listen: "on-term", timeoutMs: 60_000 });
+    compiled(dir);
+    const child = spawn("node", [cliEntry, "exec"], {
+      cwd: dir,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.resume();
+    try {
+      await expect
+        .poll(() => existsSync(join(dir, "sut-pids.json")), { timeout: 30_000, interval: 50 })
+        .toBe(true);
+      const closed = new Promise<number | null>((resolve) => child.once("close", resolve));
+      child.kill("SIGINT");
+      expect(await closed).toBe(130);
+    } finally {
+      child.kill("SIGKILL");
+    }
+    expect(stdout).not.toContain("system under test: ready");
+    expect(stdout).not.toContain(": started");
+    // No run directory: nothing was dispatched.
+    expect(runDirs(dir)).toEqual([]);
+    const { server, grandchild } = sutPids(dir);
+    expect(groupAlive(server)).toBe(false);
+    expect(alive(grandchild)).toBe(false);
+  }, 120_000);
+
   describe("already running", () => {
     let server: Server;
     let port: number;
@@ -629,6 +844,27 @@ describe.skipIf(process.platform === "win32")("the system under test", () => {
       );
       expect(existsSync(join(dir, "started-anyway"))).toBe(false);
       expect((await fetch(`http://127.0.0.1:${port}/`)).status).toBe(200);
+    }, 120_000);
+
+    it("withoutReuseExistingItIsRefusedBeforeAnythingStarts: the run would test the old server", async () => {
+      const dir = stage();
+      withConfig(
+        dir,
+        `  systemUnderTest: {
+    command: process.execPath,
+    args: ["-e", "require('node:fs').writeFileSync('started-anyway', '')"],
+    ready: { url: "http://127.0.0.1:${port}/" },
+  },`,
+      );
+      compiled(dir);
+      const result = await runCliAsync(dir, ["exec"]);
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain(`http://127.0.0.1:${port}/ already answers`);
+      expect(result.stderr).toContain(`Stop the server answering at http://127.0.0.1:${port}/`);
+      expect(result.stderr).toContain("reuseExisting: true");
+      expect(existsSync(join(dir, "started-anyway"))).toBe(false);
+      expect(result.stdout).not.toContain(": started");
+      expect(runDirs(dir)).toEqual([]);
     }, 120_000);
   });
 });

@@ -1,12 +1,12 @@
 import { z } from "zod";
-import type { RunEvent } from "../contracts/events.js";
 import {
+  type RunEvent,
   type RunReport,
   type RunScenarioResult,
   type ScenarioOutcome,
   runFinalizeStatusSchema,
   scenarioOutcomeSchema,
-} from "../contracts/report.js";
+} from "../contracts/index.js";
 
 /**
  * The one JSON document `attest exec --json` prints to stdout when a run ends.

@@ -18,7 +18,7 @@ import { z } from "zod";
 import { ATTEST_BASE_REVISION, parseBaseRelease } from "../../../src/backends/shuru/base-image.js";
 import { flattenScenarioOperations } from "../../../src/contracts/index.js";
 import { parseRunReport } from "../../../src/index.js";
-import { repoRoot, useTier1Substrate } from "./tier1.js";
+import { repoRoot, stderrBesidesProgress, useTier1Substrate } from "./tier1.js";
 
 // Nothing is staged by hand: the fixture's only backend configuration is
 // `shuruProvider({})`. The verb's result carries `/etc/attest/base-release`,
@@ -112,7 +112,7 @@ describe.skipIf(reason !== null)("attest exec on a Shuru backend (tier 1)", () =
     runCliOk(project, ["compile"]);
 
     const result = runCli(project, ["exec", "--base-url", "http://sut.invalid:3000"]);
-    expect(result.stderr).toBe("");
+    expect(stderrBesidesProgress(result.stderr)).toEqual([]);
     expect(result.status).toBe(0);
 
     const reportPath = /^report (.+)$/m.exec(result.stdout)?.[1];

@@ -136,6 +136,7 @@ Every kind is AND-ed with the others, and each prints what it admitted before th
 
 - **A selector that matches nothing exits 2** and lists the tags or scenario names in scope, so a typo can never read as a green run over an empty set. Every `--scenario` name must match a runnable scenario.
 - **Selectors only narrow.** None brings back a scenario the compiler excluded by tag.
+- **Unselected scenarios never block a run.** Selection finishes before any scenario becomes a plan, so one the selectors left out cannot fail the run.
 - **A green filtered run is not the whole set's verdict.** The freshness check always covers the whole corpus, but only the selected scenarios ran. Finish with one unfiltered run.
 
 ### Rerun what failed
@@ -148,6 +149,7 @@ npx --no-install attest exec --rerun run_… --outcome failed
 - **`<run>` is a run id or a run directory.** Its `run-report.json` decides what runs, matched by each scenario's stable id.
 - **Nothing to rerun exits 0** and creates no run: `nothing to rerun: run_… had no failed or unknown scenarios`.
 - **A scenario gone from the corpus exits 2**, named, and nothing runs. A rename counts as gone.
+- **An Examples row that changed since that run exits 2**, named. Rows are found by position, so a reordered or edited table, or two rows that read alike, could rerun the wrong example. Rerun it with `--scenario`.
 - **`--outcome`** takes a comma list of `failed`, `unknown` and `skipped`. Default: `failed,unknown`.
 
 ### Named suites
@@ -167,6 +169,7 @@ createAttestApp({
 - **`attest exec --suite smoke`** applies it. Each field narrows like the matching selector; `scope` resolves against the acceptance root, wherever you run from.
 - **A suite ANDs with the CLI selectors.** `--suite auth --tag @slow` runs the auth scenarios tagged both `@critical` and `@slow`.
 - **An unknown name exits 2** and lists the suites the config defines.
+- **Every name in `scenarios` must match** a runnable scenario within the suite's own `scope` and `tags`. Otherwise `exec` exits 2 naming the suite and the missing names, so a renamed scenario cannot silently leave it.
 
 ### Starting the system under test
 
@@ -190,11 +193,12 @@ createAttestApp({
 | Start | After every refusal check, before the warm-up. `command` runs directly, never through a shell |
 | Ready | `ready.url` is polled from the host until it answers 2xx or 3xx. Default wait: `timeoutMs: 120000` |
 | Not ready | Exit 2 with the last 20 lines of its output. A command that exits first fails at once |
-| Stop | On every exit, Ctrl-C included: SIGTERM to its process group, SIGKILL 5 s later |
+| Stop | On every exit, Ctrl-C included: SIGTERM to its process group, SIGKILL 5 s later. Ctrl-C during the ready wait ends it at once, and no scenario runs |
 
 - **Its output goes to `<runsRoot>/system-under-test.log`**, overwritten by each `exec`.
 - **Environment:** yours plus `env`. Approved secret values are never added.
 - **`reuseExisting: true`**: if `ready.url` already answers, `exec` uses it and starts or stops nothing.
+- **Already answering without it:** `exec` exits 2 before starting anything, since the run would test whatever serves there. Stop that server, or set `reuseExisting: true`.
 - **Networking is unchanged.** Each session must still reach `session.baseUrl` as it would if you had started the app yourself.
 - **`cwd`** defaults to the directory holding `attest.server.ts`; a relative string resolves against it.
 
