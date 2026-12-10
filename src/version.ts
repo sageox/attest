@@ -6,4 +6,4 @@
 export const ENGINE_NAME = "@sageox/attest";
 
 /** The package version that ran; stamped as `RunReport.engine.version`. */
-export const ATTEST_VERSION = "0.2.0";
+export const ATTEST_VERSION = "0.3.0";

@@ -1,6 +1,6 @@
 {
   "name": "@sageox/attest",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Give coding agents a target they can see: end-to-end tests in plain-English Gherkin, each run in an isolated microVM sandbox with evidence for every step.",
   "type": "module",
   "license": "MIT",
