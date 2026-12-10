@@ -37,6 +37,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `<wrapper> <tool> <args...>`, for example over SSH into a VM. Core ships no
   backend that provides the desktop. See
   [Hyprland desktops](docs/guides/hyprland-desktops.md).
+- **The agent skill has a CI playbook**, `skills/attest/references/ci.md`: run
+  the suite nightly in GitHub Actions, in real microVMs on a GitHub-hosted
+  x86-64 runner, and publish each run to SageOx. Its workflow keeps the
+  publish token out of the job that runs your tests, and it covers the safety
+  rules for a self-hosted runner.
 
 ### Fixed
 

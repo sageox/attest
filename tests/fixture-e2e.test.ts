@@ -711,6 +711,7 @@ describe("fixture E2E: packed tarball installed into a clean consumer", () => {
     // leaves dangling links that a walk-and-compare would report as a pass.
     expect(skillFiles).toEqual([
       "SKILL.md",
+      join("references", "ci.md"),
       join("references", "compile.md"),
       join("references", "drivers.md"),
       join("references", "exec.md"),
