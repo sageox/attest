@@ -111,6 +111,11 @@ from these fields, don't assume `acceptance/`. The corpus underneath is:
 
 ## Authoring rules
 
+- **Write few, small scenarios from what customers do.** When drafting a suite,
+  above all the first one for a project, start from the product's promises and
+  journeys, not its code: 5 to 10 critical journeys, then a capped breadth pass,
+  one action per scenario, setup seeded — see
+  [references/scenarios.md](references/scenarios.md).
 - **Treat existing `.feature` files and app code as acceptance criteria.** Do
   not rewrite scenario wording or modify the system under test to make a test
   pass; wire personas, step definitions, drivers, and `attest.server.ts` to
@@ -227,6 +232,7 @@ secret values are kept out of it.
 
 | Doing this | Open |
 | --- | --- |
+| Drafting a suite, above all the first one; choosing which scenarios to write and how small | [references/scenarios.md](references/scenarios.md) |
 | Writing or fixing a `.feature`, a business-action/verification `.md`, or `personas.md`; debugging a compile error or an "ambiguous step" failure | [references/compile.md](references/compile.md) |
 | Writing or fixing a driver verb; choosing between the cli/web/rest-api executors; a web act failing "No action found"; making report rows readable | [references/drivers.md](references/drivers.md) |
 | Writing a custom executor, publishing one as an npm package, or installing a community executor package | [references/executors.md](references/executors.md) |
