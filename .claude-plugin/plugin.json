@@ -1,7 +1,7 @@
 {
   "name": "attest",
   "displayName": "Attest",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Compile, run, and review Attest BDD acceptance scenarios — the compile → verify → exec → report loop, app discovery, session backends, and evidence triage for @sageox/attest projects.",
   "author": {
     "name": "SageOx Inc.",
