@@ -18,8 +18,9 @@ Ship with `@sageox/attest`; register them like any other executor.
 | [Screen](../../src/executors/screen.ts) | `screen` | Email and terminal captures rendered to screenshots, for steps that have no browser page of their own. | [Screens a browser does not show](rendered-screens.md) |
 | [Semantic judgment](../../src/executors/judge.ts) | `judge` | Text comparison by a language model: a validated 0–10 score, a threshold you choose, and measured usage. No browser. | [Semantic judgment](semantic-judgment.md) |
 | [Terminal](../../src/executors/tui/index.ts) | `tui` | Interactive terminal programs in a real PTY: keystrokes in, the program's OSC 7501 status read (its feature query answered), and the screen drawn as a screenshot. `script(1)` everywhere, including the session VM; the optional `node-pty` peer adds `resize` where it loads. | [Terminal programs](terminal-programs.md) |
+| [Hyprland](../../src/executors/hyprland/index.ts) | `hyprland` | A Hyprland desktop from inside its own session: key chords, typed text, clicks, the compositor's state, and screenshots. Imported from `@sageox/attest/executors/hyprland`, not from the package root. | [Hyprland desktops](hyprland-desktops.md) |
 
-**Built in or a package?** Generic surfaces (web, CLI, terminal, REST, screen) live in core. Specific platforms, devices and vendors ship as executor packages.
+**Built in or a package?** Generic surfaces (web, CLI, terminal, REST, screen) live in core. Specific platforms, devices and vendors ship as executor packages. The exception: a first-party platform executor may ship inside the package behind its own entry point until a per-package release path exists.
 
 ## Community executors
 

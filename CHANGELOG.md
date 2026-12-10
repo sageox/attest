@@ -27,6 +27,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   session's mask. A PNG written with `screen: { kind: "native", name }` is
   placed in the published run map by that screen name. See
   [Attaching your own evidence](docs/guides/writing-runners.md#attaching-your-own-evidence).
+- A built-in `hyprland` executor drives a Hyprland desktop
+  (0.57 or newer): key chords, typed text, clicks, compositor state and
+  screenshots. Import it from its own entry point,
+  `@sageox/attest/executors/hyprland`; the package root does not export it.
+  Its tools (`hyprctl`, `ydotool`, `wtype`, `grim`) run inside the desktop
+  session. A session that runs elsewhere names an executable in
+  `ATTEST_HYPRLAND_TOOL_WRAPPER`, and every tool then runs as
+  `<wrapper> <tool> <args...>`, for example over SSH into a VM. Core ships no
+  backend that provides the desktop. See
+  [Hyprland desktops](docs/guides/hyprland-desktops.md).
 
 ### Fixed
 

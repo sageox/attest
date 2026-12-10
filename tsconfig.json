@@ -16,7 +16,8 @@
     // self-reference through the export map when the root is ambiguous).
     "paths": {
       "@sageox/attest": ["./src/index.ts"],
-      "@sageox/attest/backends/shuru": ["./src/backends/shuru/index.ts"]
+      "@sageox/attest/backends/shuru": ["./src/backends/shuru/index.ts"],
+      "@sageox/attest/executors/hyprland": ["./src/executors/hyprland/index.ts"]
     }
   },
   "include": ["src", "tests", "examples"],
