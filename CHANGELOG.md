@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-09
+
 ### Added
 
 - **Scenarios run on x86-64 Linux with `/dev/kvm`**, through the bundled Shuru
@@ -37,6 +39,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `<wrapper> <tool> <args...>`, for example over SSH into a VM. Core ships no
   backend that provides the desktop. See
   [Hyprland desktops](docs/guides/hyprland-desktops.md).
+
+### Changed
+
+- **A run with a `native` screen needs Attest 0.3.0 to read**: the run
+  envelope's `surface` gains `"native"`, and the strict report reader in 0.2.0
+  and earlier refuses a report that carries one. Runs without a `native` screen
+  read as before.
 
 ### Fixed
 
@@ -127,5 +136,6 @@ Initial public release of Attest (`@sageox/attest`).
 - **Exports for other tools**: `exportFrozenRun` freezes a run directory with `run.json` and `screens.json`.
 - **Platforms**: Node.js 22.15 or newer, on Apple Silicon macOS or ARM64 Linux with `/dev/kvm`.
 
+[0.3.0]: https://github.com/sageox/attest/releases/tag/v0.3.0
 [0.2.0]: https://github.com/sageox/attest/releases/tag/v0.2.0
 [0.1.0]: https://github.com/sageox/attest/releases/tag/v0.1.0

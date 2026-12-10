@@ -1,6 +1,6 @@
 {
   "name": "@sageox/attest",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "TypeScript BDD test framework: run Gherkin scenarios in isolated sandboxes and inspect visual evidence.",
   "type": "module",
   "license": "MIT",
