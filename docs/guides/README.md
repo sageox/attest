@@ -13,7 +13,7 @@ Start with one of the tutorials below, then jump to the executor or safety refer
 
 ## Built-in executors
 
-See the [executor catalog](runner-catalog.md) for the full overview of all six built-in executors.
+See the [executor catalog](runner-catalog.md) for the full overview of the built-in executors.
 
 | Guide | Executor | What it covers |
 |---|---|---|
@@ -25,6 +25,7 @@ See the [executor catalog](runner-catalog.md) for the full overview of all six b
 | [Binary REST bodies](rest-binary-bodies.md) | `rest-api` | Sending raw binary payloads in REST calls |
 | [Browser sign-in for REST calls](browser-authenticated-rest.md) | `rest-api` + `web` | Borrowing the session browser's cookies for same-origin REST requests (`credentials: "browser"`) |
 | [Terminal programs](terminal-programs.md) | `tui` | Driving interactive terminal programs in a real PTY: keystrokes, waits on screen text or OSC 7501 status, screenshots |
+| [Hyprland desktops](hyprland-desktops.md) | `hyprland` | Driving a Hyprland desktop from inside its session: key chords, typed text, clicks, compositor state, screenshots |
 | [Screens a browser does not show](rendered-screens.md) | `screen` | Capturing email and terminal (`tui`) views as screenshots |
 | [Semantic judgment](semantic-judgment.md) | `judge` | Scoring text similarity with an LLM (0–10 score, inclusive threshold, usage metering) |
 

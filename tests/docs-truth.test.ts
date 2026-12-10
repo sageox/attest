@@ -193,7 +193,13 @@ function typeErrors(modules: { name: string; code: string }[]): string[] {
       moduleResolution: ts.ModuleResolutionKind.Bundler,
       // The temp directory has no node_modules, so both the package and Node's
       // own types are pointed at this checkout explicitly.
-      paths: { "@sageox/attest": [join(repoRoot, "dist", "index.d.ts")] },
+      // Each entry mirrors a `types` target of the package's export map.
+      paths: {
+        "@sageox/attest": [join(repoRoot, "dist", "index.d.ts")],
+        "@sageox/attest/executors/hyprland": [
+          join(repoRoot, "dist", "executors", "hyprland", "index.d.ts"),
+        ],
+      },
       typeRoots: [join(repoRoot, "node_modules", "@types")],
       types: ["node"],
     });

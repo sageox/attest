@@ -19,6 +19,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   CPU. `attest init` still registers the Shuru backend but puts the `kvm` group
   step first, and `attest exec` refuses before staging anything, with the same
   fix, instead of failing inside the VM boot.
+- An executor can attach its own evidence: `resources.evidence.write(name,
+  payload, format)` lands a PNG, JPEG, WebP, text, log, JSON or JSONL file in
+  the executor's own channel, masked with the session's secrets, and the
+  report draws a PNG in the action's sub-action row.
+  `resources.secrets.learn(values)` adds a value the executor minted to the
+  session's mask. A PNG written with `screen: { kind: "native", name }` is
+  placed in the published run map by that screen name. See
+  [Attaching your own evidence](docs/guides/writing-runners.md#attaching-your-own-evidence).
+- A built-in `hyprland` executor drives a Hyprland desktop
+  (0.57 or newer): key chords, typed text, clicks, compositor state and
+  screenshots. Import it from its own entry point,
+  `@sageox/attest/executors/hyprland`; the package root does not export it.
+  Its tools (`hyprctl`, `ydotool`, `wtype`, `grim`) run inside the desktop
+  session. A session that runs elsewhere names an executable in
+  `ATTEST_HYPRLAND_TOOL_WRAPPER`, and every tool then runs as
+  `<wrapper> <tool> <args...>`, for example over SSH into a VM. Core ships no
+  backend that provides the desktop. See
+  [Hyprland desktops](docs/guides/hyprland-desktops.md).
 - **The agent skill has a CI playbook**, `skills/attest/references/ci.md`: run
   the suite nightly in GitHub Actions, in real microVMs on a GitHub-hosted
   x86-64 runner, and publish each run to SageOx. Its workflow keeps the

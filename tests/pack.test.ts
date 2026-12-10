@@ -1,8 +1,9 @@
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { packTarball } from "./helpers/npm-pack.js";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -149,6 +150,8 @@ const EXPECTED_PATHS = [
   "dist/executor/define-executor.d.ts",
   "dist/executor/resources.js",
   "dist/executor/resources.d.ts",
+  "dist/executor/evidence.js",
+  "dist/executor/evidence.d.ts",
   "dist/executors/index.js",
   "dist/executors/index.d.ts",
   "dist/executors/web.js",
@@ -171,6 +174,12 @@ const EXPECTED_PATHS = [
   "dist/executors/judge.d.ts",
   "dist/executors/screen.js",
   "dist/executors/screen.d.ts",
+  "dist/executors/hyprland/index.js",
+  "dist/executors/hyprland/index.d.ts",
+  "dist/executors/hyprland/factory.js",
+  "dist/executors/hyprland/factory.d.ts",
+  "dist/executors/hyprland/types.js",
+  "dist/executors/hyprland/types.d.ts",
   "dist/executors/tui/index.js",
   "dist/executors/tui/index.d.ts",
   "dist/executors/tui/executor.js",
@@ -267,6 +276,8 @@ const EXPECTED_PATHS = [
   "dist/runtime/runtime-executors.d.ts",
   "dist/runtime/executor-package-binding.js",
   "dist/runtime/executor-package-binding.d.ts",
+  "dist/runtime/executor-evidence.js",
+  "dist/runtime/executor-evidence.d.ts",
   "dist/runtime/executor-packages.js",
   "dist/runtime/executor-packages.d.ts",
   "dist/runtime/package-closure.js",
@@ -407,6 +418,39 @@ describe("pack guard: tarball contents", () => {
     expect(paths).toContain("dist/index.js");
     expect(paths).toContain("dist/index.d.ts");
     expect(paths).toContain("dist/cli.js");
+  });
+
+  it("everyExportedEntryPointResolvesToAShippedFile", () => {
+    // Only the export map is read; the rest of package.json is not this test's.
+    const manifest = z
+      .object({
+        exports: z.record(
+          z.string(),
+          z.strictObject({
+            types: z.string().startsWith("./"),
+            import: z.string().startsWith("./"),
+          }),
+        ),
+      })
+      .parse(JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")));
+    // Pinned, so an entry point cannot appear or vanish without this test changing.
+    expect(Object.keys(manifest.exports).sort()).toEqual([
+      ".",
+      "./backends/shuru",
+      "./executors/hyprland",
+    ]);
+    expect(manifest.exports["./executors/hyprland"]).toEqual({
+      types: "./dist/executors/hyprland/index.d.ts",
+      import: "./dist/executors/hyprland/index.js",
+    });
+    for (const target of Object.values(manifest.exports)) {
+      expect(paths).toContain(target.types.slice(2));
+      expect(paths).toContain(target.import.slice(2));
+    }
+  });
+
+  it("theHyprlandTestDesktopDoesNotShip", () => {
+    expect(paths.filter((p) => /fake-compositor/.test(p))).toEqual([]);
   });
 
   it("noLocalBackendShips: the tarball carries no adapter that runs sessions in the host process", () => {

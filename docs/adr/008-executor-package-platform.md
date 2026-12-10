@@ -1,9 +1,36 @@
 # ADR-008: Executor packages get a versioned API, a conformance kit, masked evidence and placements beyond the VM
 
-**Status:** Proposed
+**Status:** Proposed; D2 and D5 Accepted (2026-12-07)
 **Date:** 2026-12-04
 **Decision Makers:** Attest maintainers (for review)
 **Related:** [ADR-002](002-session-resources-port-fixed-daemon-behavior-def.md), [ADR-003](003-runner-semantics-are-contract-not-configuration.md), [ADR-004](004-backend-adapters-are-swappable-behind-one-contract.md) (with its [2026-12-03 amendment](004-backend-adapters-are-swappable-behind-one-contract.md#amendment-2026-12-03-executor-packages)), [ADR-005](005-real-browser-sessions-widen-the-network-only-by-.md), [ADR-007](007-the-runner-is-the-single-writer-of-an-event-journal.md), [threat model](../security/threat-model.md)
+
+## Revision (2026-12-09): a first-party platform executor may ship in core
+
+**Exception to the 2026-12-04 rule:** a first-party platform executor may ship inside `@sageox/attest`, behind its own entry point, until a per-package release path exists. Decided on 2026-12-09, when `hyprland` moved into core.
+
+- **First case:** `hyprland`, at `@sageox/attest/executors/hyprland`. It drives a Hyprland desktop from inside its own session.
+- **Shape:** the package root does not export it, the way a backend adapter ships behind `@sageox/attest/backends/shuru` (ADR-004 decision 1). Unlike a backend, core does refer to it: the session daemon binds its factory from the built-in table (ADR-004 decision 10), so nothing is staged per session.
+- **Why not a package yet:** D9's per-package release path does not exist, and D1, D3 and D4 are still Proposed. A package today would repeat the problems the 2026-12-04 revision removed.
+- **Limits:** the factory's runtime imports are `node:` builtins only, so the root entry gains no dependency. Nothing that belongs to one distribution or desktop sits in its defaults; a project adds those through its own executor config.
+- **Later:** once D9's per-package release path exists, the executor can move to an executor package. Removing this entry point then is a breaking change and is released as one.
+- **Still Proposed:** every decision below, unchanged.
+
+## Revision (2026-12-07): D2 and D5 accepted
+
+**Accepted, scoped:** the masked evidence writer, the `x/<executor-id>/` channel, `resources.secrets.learn`, and `native` in the envelope. Every other decision stays Proposed.
+
+| Shipped | Detail |
+|---|---|
+| Writer | `resources.evidence.write(name, payload, format, { label?, screen? })` resolves an `EvidenceRef`, or `undefined` when nothing landed (kill switch, empty payload, no evidence directory). A refused write throws. |
+| Names | A lowercase slug, written once per session: the host keeps the longer of two pulls, so a rewrite could publish stale bytes. |
+| Media types | The proposed seven. A `png` is a `screenshot` the report draws; every other kind is its format. An image must carry its format's signature, since pixels are never masked. |
+| JSON mask | Also masks keys and secret-valued numbers, a step past the network log's string-only mask. A string field is also read with its name, so `"password": "…"` is masked as the text mask would. Every other number keeps its source text, so a 64-bit id is not rounded. |
+| Cap | 32 MiB per file: Shuru refuses a whole listing that names a file over 64 MiB. |
+| `native` | A `png` written with `screen: { kind: "native", name }` places its row at `/<name>`, and the run map groups it there. A row whose screenshots are not all that one screen is left unplaced. |
+
+- **Left out:** the `terminal` format (spike S6), and moving the capturer and judge to the session's mask, the other half of phase 1b. Phase 1e is done.
+- **Spike S1:** v0.1.0's `parseRunReport` refuses a report carrying a `native` page, because `page.surface` is a strict enum there. Reports without one still parse. The report reader is strict throughout, so any field added since v0.1.0 does the same. The additive-documents rule's answer is a tolerant reader, as a separate change.
 
 ## Revision (2026-12-04): generic surfaces live in core
 

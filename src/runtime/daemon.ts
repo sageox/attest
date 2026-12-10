@@ -4,7 +4,7 @@ import { SessionSecrets, bindSessionSecrets } from "./session-secrets.js";
 // app: this module's import graph must not reach the app config-loading path
 // or `attest.server.ts` (a module-graph test enforces it).
 
-import { readdirSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -33,15 +33,17 @@ import {
   findJsonViolation,
 } from "../contracts/json.js";
 import type { ProjectBundleManifest } from "../contracts/project-bundle-manifest.js";
-import type { CallAddress } from "../contracts/run-spec.js";
+import { type CallAddress, slugSchema } from "../contracts/run-spec.js";
 import {
   type LlmUsage,
   type RuntimeEnvelope,
   type RuntimeEnvelopeStatus,
+  type SubActionPage,
   type SubActionRecord,
   parseRuntimeEnvelope,
 } from "../contracts/runtime-envelope.js";
-import { createFixedSessionResources } from "../executor/resources.js";
+import { isExecutorEvidenceFileName } from "../executor/evidence.js";
+import { type SessionResources, createFixedSessionResources } from "../executor/resources.js";
 import type {
   AnyInteractionAction,
   ExecutorContext,
@@ -49,6 +51,7 @@ import type {
 } from "../executor/types.js";
 import type { BundleModules } from "./bundle-modules.js";
 import { DISPOSE_DRAIN_HARD_CAP_MS } from "./cleanup-limits.js";
+import { EXECUTOR_EVIDENCE_DIR, createExecutorEvidenceWriter } from "./executor-evidence.js";
 import {
   type ExecutorPackageSource,
   bindExecutorPackage,
@@ -580,6 +583,30 @@ export async function createDaemonSession(
 
     bindSessionSecrets(resources, learnedSecrets);
 
+    // Page facts of the native screens executors wrote, by evidence path.
+    const writtenScreens = new Map<string, SubActionPage>();
+    // Each factory gets its own view, differing only in the evidence writer, so
+    // an executor writes into its own channel and no other. The view shares the
+    // session's learned-secret registry: a value one executor learns must mask
+    // every executor's evidence.
+    const executorResources = (executorId: string): SessionResources => {
+      const view: SessionResources = {
+        ...resources,
+        evidence: createExecutorEvidenceWriter({
+          executorId,
+          artifactsDir: options.artifactsDir,
+          ...(options.diagnosticsEnabled !== undefined
+            ? { diagnosticsEnabled: options.diagnosticsEnabled }
+            : {}),
+          redact,
+          isSecretNumber: isSecretEvidenceNumber,
+          screens: writtenScreens,
+        }),
+      };
+      bindSessionSecrets(view, learnedSecrets);
+      return view;
+    };
+
     const instances = new Map<string, InteractionExecutor<AnyInteractionAction>>();
     for (const entry of options.manifest.executors) {
       // Three provenances (ADR-004 D10). A declared executor package binds only
@@ -605,7 +632,7 @@ export async function createDaemonSession(
           ),
         );
       }
-      const instance = await factory(entry.config, resources);
+      const instance = await factory(entry.config, executorResources(entry.id));
       // Register for disposal before validating the id, so a wrong-id instance is
       // still disposed on unwind.
       createdExecutors.push(instance);
@@ -855,6 +882,7 @@ export async function createDaemonSession(
         llm: llmSink,
         subActions: subActionSink,
         privateExports: privateExportSink,
+        writtenScreen: (path) => writtenScreens.get(path),
       });
       const envelopeExtras = (): { subActions: SubActionRecord[]; verbTitle?: string } => ({
         subActions: subActionSink.collected(),
@@ -1153,6 +1181,50 @@ interface ListedArtifact {
   name: string;
 }
 
+// Executor channels (ADR-008 D2): `x/<executor-id>/<name>.<format>`, one level
+// deep. A folder that is not an executor-id slug, a name the writer could not
+// have made, a subfolder and a link are all left out, so the listing serves
+// only what an evidence writer wrote. `lstat`, because a link in a channel
+// would serve a file from outside the session's evidence.
+function listExecutorChannels(artifactsDir: string): ListedArtifact[] {
+  const out: ListedArtifact[] = [];
+  const root = join(artifactsDir, EXECUTOR_EVIDENCE_DIR);
+  let ids: string[];
+  try {
+    ids = readdirSync(root);
+  } catch {
+    // No executor has written evidence yet.
+    return out;
+  }
+  for (const id of ids.filter((name) => slugSchema.safeParse(name).success).sort()) {
+    const dir = join(root, id);
+    let names: string[];
+    try {
+      if (!lstatSync(dir).isDirectory()) continue;
+      names = readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const name of names.filter(isExecutorEvidenceFileName).sort()) {
+      let bytes = 0;
+      try {
+        const stat = lstatSync(join(dir, name));
+        if (!stat.isFile()) continue;
+        bytes = stat.size;
+      } catch {
+        // Raced with removal: listed at zero bytes, as the fixed channels do.
+      }
+      const channel = `${EXECUTOR_EVIDENCE_DIR}/${id}`;
+      out.push({
+        artifact: { id: `${channel}/${name}`, name, kind: "executor-evidence", bytes },
+        dir: channel,
+        name,
+      });
+    }
+  }
+  return out;
+}
+
 function listArtifactEntries(artifactsDir: string): ListedArtifact[] {
   const out: ListedArtifact[] = [];
   for (const channel of ARTIFACT_CHANNELS) {
@@ -1179,6 +1251,7 @@ function listArtifactEntries(artifactsDir: string): ListedArtifact[] {
       });
     }
   }
+  out.push(...listExecutorChannels(artifactsDir));
   return out;
 }
 
