@@ -32,6 +32,25 @@ const LINE_START_COMMAND = /(?<=^\s*)::(?=[a-z])/gim;
 // `##teamcity[…]`, and GitHub's legacy `##[…]`.
 const HASH_COMMAND = /##(?=[\w.-]*\[)/g;
 
+/**
+ * {@link terminalSafe} for one serialized JSON document. The `\xNN` escapes
+ * the plain-text path prints are not JSON, so a C1 character or a `::error::`
+ * inside a string would come out unparseable. Here every such character is
+ * written as a JSON `\uXXXX` escape instead: the document parses back to
+ * exactly the same values, and {@link terminalSafe} finds nothing left to touch.
+ */
+export function terminalSafeJson(json: string): string {
+  const unicodeEscape = (c: string): string =>
+    `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
+  // JSON.stringify already escapes C0; DEL and C1 pass through it raw.
+  return json
+    .replace(TERMINAL_CONTROL, unicodeEscape)
+    .replace(BIDI_CONTROL, unicodeEscape)
+    .replace(WORKFLOW_COMMAND, "\\u003a:")
+    .replace(LINE_START_COMMAND, "\\u003a:")
+    .replace(HASH_COMMAND, "\\u0023#");
+}
+
 export function terminalSafe(text: string): string {
   // `\x3a` and `\x23` escape only the first character of the command marker.
   return text

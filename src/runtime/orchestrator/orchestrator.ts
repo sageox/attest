@@ -34,6 +34,7 @@ import {
   allowAllHostsEnforcementGapMessage,
   backendCapabilitiesOf,
   executorPackagesGapMessage,
+  isRetryableBootFailure,
   networkEnforcementGapMessage,
   realBrowserGapMessage,
 } from "./provider.js";
@@ -113,7 +114,11 @@ export interface SessionView {
    * reads this instead of parsing {@link failureReason}.
    */
   substrateUnreaped: boolean;
-  /** Facts the adapter recorded while provisioning; present only when it recorded any. */
+  /**
+   * Facts recorded while provisioning: the adapter's, plus
+   * `attest.session.boot-retried` when a failed boot was retried. Present only
+   * when there are any.
+   */
   provisionDiagnostics?: Diagnostic[];
   /**
    * The browser this session actually stood up, read from the daemon's health
@@ -649,7 +654,7 @@ export class Orchestrator {
     // against this spec.
     record.spec = spec;
     try {
-      provisioned = await this.provider.provision(spec);
+      provisioned = await this.provisionWithBootRetry(record, spec, opts.signal);
     } catch (e) {
       const failureReason = adapterFailureReason(e, spec, "provisioning");
       this.releaseSlotOnce(record);
@@ -671,7 +676,11 @@ export class Orchestrator {
     }
 
     if (provisioned.diagnostics !== undefined && provisioned.diagnostics.length > 0) {
-      record.provisionDiagnostics = [...provisioned.diagnostics];
+      // Appended: a retried boot has already recorded its diagnostic here.
+      record.provisionDiagnostics = [
+        ...(record.provisionDiagnostics ?? []),
+        ...provisioned.diagnostics,
+      ];
     }
     // Read from the daemon's health, never from the request, so "real" in a
     // report is a claim about the session.
@@ -1020,6 +1029,41 @@ export class Orchestrator {
     if (record.slotReleased) return;
     record.slotReleased = true;
     this.pool.release();
+  }
+
+  // One retry, and only for a throw the adapter marked as a boot that died or
+  // stalled: a refusal is deterministic, so a second attempt only doubles its
+  // cost. No step can have been dispatched yet: `invoke` refuses a session
+  // until provision returns, and a gang's steps wait for every member. The slot
+  // is kept across the retry so another session cannot take it mid-boot. The
+  // adapter reclaimed the failed attempt before throwing (the marker's
+  // contract); a throwing provision leaves the orchestrator no handle to reap.
+  private async provisionWithBootRetry(
+    record: SessionRecord,
+    spec: SessionSpec,
+    signal: AbortSignal | undefined,
+  ): Promise<ProvisionedSession> {
+    try {
+      return await this.provider.provision(spec);
+    } catch (first) {
+      // Read after the await: an abort, a closed run or a delete that landed
+      // during the first boot means nobody wants the session any more.
+      const stillWanted =
+        record.status === "starting" &&
+        signal?.aborted !== true &&
+        (record.runId === undefined || this.runs.get(record.runId)?.status === "running");
+      if (!isRetryableBootFailure(first) || !stillWanted) throw first;
+      record.provisionDiagnostics = [
+        {
+          severity: "warning",
+          code: "attest.session.boot-retried",
+          // Redacted like a failure reason: it reaches the report the same way.
+          message: `session ${record.sessionId} (${record.persona}) failed to boot and was retried once; first failure: ${adapterFailureReason(first, spec, "provisioning")}`,
+          detail: { sessionId: record.sessionId, persona: record.persona },
+        },
+      ];
+      return await this.provider.provision(spec);
+    }
   }
 
   private sessionSpec(record: SessionRecord, opts: RequestSessionOptions): SessionSpec {

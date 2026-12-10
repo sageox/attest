@@ -29,6 +29,7 @@ import type {
 } from "../../runtime/orchestrator/provider.js";
 import {
   redactAdapterError,
+  retryableBootFailure,
   withRedactedInvokeErrors,
 } from "../../runtime/orchestrator/provider.js";
 import { locationContains, sessionBundleDirOf } from "../../runtime/session-files.js";
@@ -921,6 +922,11 @@ class OutputTail {
  * Watches the child while polling, so a VM that dies during boot fails at
  * once with its own output. Returns the raw decoded body: the version gate
  * must run before the strict parse.
+ *
+ * Its two boot failures are the only throws this adapter marks retryable: a VM
+ * that died or stalled while booting can come up on a fresh boot, and
+ * `provisionSession`'s catch kills it and discards its staging before the throw
+ * leaves the adapter.
  */
 async function awaitHandshake(
   transport: DaemonTransport,
@@ -938,10 +944,12 @@ async function awaitHandshake(
   let lastError: unknown;
   while (Date.now() < deadline) {
     if (exited !== undefined) {
-      throw backendOffense(
-        "attest.backend.shuru.session-exited",
-        `the session VM exited (code ${exited.code}, signal ${exited.signal}) before its daemon answered. Guest output:\n${output}`,
-        sessionId,
+      throw retryableBootFailure(
+        backendOffense(
+          "attest.backend.shuru.session-exited",
+          `the session VM exited (code ${exited.code}, signal ${exited.signal}) before its daemon answered. Guest output:\n${output}`,
+          sessionId,
+        ),
       );
     }
     try {
@@ -956,10 +964,12 @@ async function awaitHandshake(
     }
     await delay(100);
   }
-  throw backendOffense(
-    "attest.backend.shuru.boot-timeout",
-    `the session daemon did not answer within ${timeoutMs}ms (last error: ${String(lastError)}). Guest output:\n${output}`,
-    sessionId,
+  throw retryableBootFailure(
+    backendOffense(
+      "attest.backend.shuru.boot-timeout",
+      `the session daemon did not answer within ${timeoutMs}ms (last error: ${String(lastError)}). Guest output:\n${output}`,
+      sessionId,
+    ),
   );
 }
 

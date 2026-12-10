@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **CLI conveniences for CI and reruns** ([CLI reference](docs/guides/cli.md)):
+  - `exec --rerun <run>` runs only what did not pass in that run.
+  - `export <run> --out <dir>`, and `exec --export <dir>` as the run ends.
+  - `exec` prints the run id first, a progress line per scenario, and a summary.
+  - `exec --json` prints one summary object, validated by `execSummarySchema`.
+  - `systemUnderTest` starts your app and stops its process group on every exit.
+  - `suites` in the config, run with `exec --suite <name>`.
 - **Scenarios run on x86-64 Linux with `/dev/kvm`**, through the bundled Shuru
   backend (Shuru 0.12 or later; its Linux support is experimental upstream).
   `attest init` registers `shuruProvider({})` there, and the `attest-base`

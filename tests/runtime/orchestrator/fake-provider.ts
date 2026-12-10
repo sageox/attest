@@ -15,6 +15,7 @@ import type {
 import { withRedactedInvokeErrors } from "../../../src/index.js";
 import type { CallAddress, JsonObject } from "../../../src/index.js";
 import type { ScreencastFrame } from "../../../src/runtime/daemon.js";
+import { retryableBootFailure } from "../../../src/runtime/orchestrator/provider.js";
 
 export function completedEnvelope(
   data: unknown = { ok: true },
@@ -179,6 +180,14 @@ export class FakeProvider implements SessionProvider {
   readonly reaped = new Set<string>();
   /** When set, the next `provision` throws with this message, then clears. */
   failNextProvision?: string;
+  /**
+   * Each `provision` shifts one and throws it marked as a boot that died
+   * (`retryableBootFailure`), the only throw the orchestrator retries. Shifted
+   * after `beforeProvision`, so a gate can arm the failure it then releases.
+   */
+  bootFailures: string[] = [];
+  /** Every `provision` call, including those that threw. */
+  provisionAttempts = 0;
   /** One-shot: the next `provision` awaits it, then clears, before resolving or
    *  failing. Captured before the fail check so a gated provision can be told
    *  to fail. */
@@ -222,6 +231,7 @@ export class FakeProvider implements SessionProvider {
   }
 
   async provision(spec: SessionSpec) {
+    this.provisionAttempts += 1;
     const gate = this.provisionGate;
     this.provisionGate = undefined;
     const failMessage = this.failNextProvision;
@@ -231,6 +241,8 @@ export class FakeProvider implements SessionProvider {
     if (failMessage !== undefined) {
       throw new Error(failMessage);
     }
+    const bootFailure = this.bootFailures.shift();
+    if (bootFailure !== undefined) throw retryableBootFailure(new Error(bootFailure));
     if (spec.files.some((file) => file.role === "fixture")) {
       if (!this.capabilities.supportsSessionFixtures)
         throw new Error("session fixtures unsupported");

@@ -7,6 +7,8 @@ export {
 export {
   type AttestConfig,
   type SessionConfig,
+  type SuiteConfig,
+  type SystemUnderTestConfig,
   type WarmupPlan,
   type WarmupStep,
   attestConfigSchema,
