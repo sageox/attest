@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   guide (`skills/attest/references/scenarios.md`) keeps that first suite to a few
   small scenarios drawn from what customers do. See the
   [README](README.md#getting-started).
+- **A quick taste in one prompt.** A faster path in the same playbook: the agent
+  writes one feature file of 3 to 6 scenarios for the last big UI change, runs it
+  green in a real browser, opens the report, then offers the full onboarding. No
+  questions, nothing published. See the [README](README.md#getting-started).
 
 ## [0.3.0] - 2026-12-09
 

@@ -8,11 +8,14 @@ Open this when someone pastes the prompt below, or asks you to "set up Attest" o
 The person is usually a founder or a lead who wants their core journeys tested today.
 Ask once, then work alone. Stop only before something leaves this machine.
 
+Asked for a **quick taste** instead: one set of scenarios for the last big UI change?
+Skip to [Quick taste](#quick-taste).
+
 ## The run at a glance
 
 | Step | What you do | Stop for the founder? |
 |---|---|---|
-| 1. Set up | Scaffold Attest; check `ox`, sign-in and that Attest is on | Only if something is missing |
+| 1. Set up | Scaffold Attest; check `ox` and sign-in | Only if something is missing |
 | 2. Ask | Five answers on one screen, pre-filled | Yes, once |
 | 3. Plan | Read the product; write an all-`@wip` catalog; show it | No |
 | 4. Run | Wire scenarios one at a time; run them in the sandbox | No |
@@ -26,7 +29,7 @@ Ask once, then work alone. Stop only before something leaves this machine.
   the founder names as non-production. Refuse anything else (see
   [Refuse production](#refuse-production)).
 - **Nothing leaves this machine unasked.** Publishing a run and filing issues each
-  wait for a yes. Turning Attest on for a team is the founder's own click.
+  wait for a yes.
 - **Never change the product to make a test pass.** A red scenario on working wiring
   is a finding. Report it; don't fix it during onboarding.
 - **Synthetic people only.** Personas get invented names and emails, never real
@@ -64,9 +67,7 @@ Check without changing anything: `command -v ox`, then `ox status --json` and re
 | `ox` | `npx @sageox/ox@latest install --skip-login` | You |
 | Sign-in | `ox login`, which asks them to approve this machine in a browser | The founder, in their own terminal |
 | Repo on a team | `ox init`, with `--team <name>` when `ox team list` shows more than one | You |
-| Attest on | A team owner or admin switches on Attest under Feature Preview, at `<dashboard_url>/settings/preview` (`dashboard_url` comes from `ox team show --json`) | The founder |
 
-- **No command reads the Attest switch,** so ask about it in step 2.
 - **`ox init` changes the repo:** a `.sageox/` folder, agent hooks, a line in
   `AGENTS.md` or `CLAUDE.md`, all staged in git. Say so.
 - **Don't stop here.** Put anything missing at the top of the step 2 screen, so the
@@ -91,6 +92,8 @@ answers most of 1 and 5.
 ```text
 Five answers. I filled in what I found; fix anything wrong.
 
+  Setup  To publish, sign in to SageOx: run `ox login` in your terminal
+
   1  Product repos      acme/web, acme/api                  git remotes
   2  Must never break   Send an invoice and get paid        README
   3  Tests run against  Local dev server: pnpm dev, :3000   package.json
@@ -99,9 +102,6 @@ Five answers. I filled in what I found; fix anything wrong.
                         Off-limits: real payments, email    guess
   5  Findings go to     GitHub Issues on acme/web           git remote
                         Fixes: a PR to main, one review     CONTRIBUTING.md
-
-  Setup  Attest is a Feature Preview for team Acme. If it is off, an owner
-         or admin turns it on: <dashboard_url>/settings/preview
 
 Reply "looks right", or a number and the new answer.
 ```
@@ -230,8 +230,8 @@ ox attest publish \
 
 - **Give the founder `url`** from the JSON: that is the run link.
 - **Interrupted?** Run it again with the same `--out`; the journal there resumes it.
-- **Refused because Attest is off?** Give the Feature Preview step from step 1, then
-  run the same command again.
+- **Publish reports Attest is off for the team?** A team owner or admin runs
+  `ox team preview attest on`. Then run the same command again.
 - **Only the frozen export.** Never point `--from` anywhere else, and never rebuild a
   report from the checkout.
 
@@ -297,6 +297,55 @@ If a scenario itself looks wrong, say so on its issue and stop.
 End with four lines: the run link, what was filed, what is still `@wip`, and the next
 step, running the suite on every PR
 ([Run Attest in CI](https://github.com/sageox/attest/blob/main/docs/guides/ci.md)).
+
+## Quick taste
+
+The fast path: one set of scenarios for the last big UI change, run green in a real
+browser, in one sitting. Open this when someone pastes the prompt below or asks for "a
+quick taste" of Attest.
+
+> Try Attest on the last big UI change in this repo. Run `npx @sageox/attest init`, then follow the attest skill's quick taste: one set of scenarios for that change, run in a real browser. Never touch production.
+
+The [ground rules](#ground-rules) still hold. No five-question screen. No publishing and
+no issues unless the person asks.
+
+1. **Set up.** Do [step 1](#1-set-up) up to "SageOx, for publishing", and stop there:
+   a local run needs no account.
+2. **Find the change.** The most recent major user-facing change: the open diff if
+   there is one, else recent commits (`git log --stat -20`). Pick something a customer
+   sees, a new screen or a changed flow, never a refactor or a dependency bump. Name
+   it in one line.
+3. **Write one feature file.** 3 to 6 small scenarios for that change, per
+   [scenarios.md](scenarios.md): one action each, setup seeded, synthetic personas, a
+   `Then` that names what changed for the customer. Put it under the `features` glob
+   of `attest.server.ts`.
+4. **Reach the app.** Inside the sandbox, `localhost` is the VM itself
+   ([FAQ](https://github.com/sageox/attest/blob/main/docs/guides/faq.md#how-do-i-test-my-local-dev-server)):
+   - **Local dev server:** bind it to `0.0.0.0` (`vite --host`,
+     `next dev -H 0.0.0.0`). The scaffold points `baseUrl` at this machine's LAN IP
+     on port 3000. Plain HTTP needs `allowAllHosts: true` in place of `allowHosts`,
+     which opens the session's network: say so.
+   - **Test or staging URL:** export `APP_URL=https://…`, only for a URL the person
+     names as non-production ([Refuse production](#refuse-production)).
+   - **Let Attest start it** with `systemUnderTest`
+     ([how](https://github.com/sageox/attest/blob/main/docs/guides/cli.md#starting-the-system-under-test)).
+5. **Wire and run green.** Prefer deterministic web actions, so no model key is
+   needed ([drivers.md](drivers.md)). Compile strictly, run the one file, and act on
+   each verdict with the table in [step 4](#4-run):
+
+   ```bash
+   npx --no-install attest compile --strict --app tests/bdd
+   npx --no-install attest exec --app tests/bdd <file>.feature --report
+   ```
+
+   Prove at least one scenario can fail (scenarios.md, step 6). A product failure is a
+   finding: keep it red and say so, never change the product to pass.
+6. **Open the report.** `--report` opens it when the run ends; later,
+   `npx --no-install attest report --app tests/bdd`.
+7. **Offer the full onboarding.** End with three lines: what passed, any finding, and
+   the offer: "Want the full suite? I'll ask five questions on one screen, then plan
+   and run your critical journeys." On a yes, pick up at
+   [SageOx, for publishing](#sageox-for-publishing) and carry on from there.
 
 ## Hosts that can't run scenarios
 

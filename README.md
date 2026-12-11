@@ -80,6 +80,12 @@ An executor is what a step drives. These are the most used; each links to its gu
   Test this product the way our customers use it with Attest. Run `npx @sageox/attest init`, then follow the attest skill's onboarding. Never touch production. Ask me before publishing or filing issues.
   ```
 
+- **Faster: a quick taste.** One set of scenarios for your last big UI change, run in a real browser, with no questions and nothing published:
+
+  ```text
+  Try Attest on the last big UI change in this repo. Run `npx @sageox/attest init`, then follow the attest skill's quick taste: one set of scenarios for that change, run in a real browser. Never touch production.
+  ```
+
 - **Step by step in your own repo:** **[Your first Attest test in your repo](docs/guides/getting-started-for-your-team.md)**: install Attest, run `attest init`, let your agent test your latest UI change, open the HTML report, and optionally upload it to SageOx.
 - **Hands-on tutorial from scratch:** Follow the **[Getting started guide](docs/guides/getting-started.md)** to scaffold a project, run five browser scenarios in real Chromium (no model key required), inspect the screenshots, and watch Attest catch a bug (~10 minutes).
 
