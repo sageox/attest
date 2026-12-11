@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Node.js 22.15+](https://img.shields.io/badge/node-22.15%2B-brightgreen)](#install)
 
-**Give your coding agent a target it can see.** Describe the experience your users should have in plain-English Gherkin. Claude Code, Codex or any coding agent builds until Attest proves it, with evidence for every step.
+**Give your coding agent a target it can see.** Describe the experience your users should have in plain-English Gherkin. Claude Code, Codex, Cursor, Antigravity, Pi or any coding agent builds until Attest proves it, with evidence for every step.
 
 **Runs on** Apple Silicon macOS, or x86-64 or ARM64 Linux with `/dev/kvm`. [Intel Macs and Windows](docs/guides/platforms.md) can write and compile scenarios and read reports.
 
@@ -74,7 +74,7 @@ An executor is what a step drives. These are the most used; each links to its gu
 
 ## Getting started
 
-- **Let your coding agent do it:** in your repo, paste this into Claude Code, Codex or any coding agent. It sets up Attest, asks you five questions on one screen, then writes and runs your first tests.
+- **Let your coding agent do it:** in your repo, paste this into Claude Code, Codex, Cursor, Antigravity, Pi or any coding agent. It sets up Attest, asks you five questions on one screen, then writes and runs your first tests.
 
   ```text
   Test this product the way our customers use it with Attest. Run `npx @sageox/attest init`, then follow the attest skill's onboarding. Never touch production. Ask me before publishing or filing issues.
