@@ -21,7 +21,7 @@ Skip to [Quick taste](#quick-taste).
 | 4. Run | Wire scenarios one at a time; run them in the sandbox | No |
 | 5. Publish | Export the run; `ox attest publish` | Yes: ask first |
 | 6. File issues | Draft the findings, grouped by journey | Yes: approve the list |
-| 7. Hand back | One fix prompt for their coding agent | No |
+| 7. Hand back | What to look at first, what changed, one fix prompt | No |
 
 ## Ground rules
 
@@ -294,9 +294,23 @@ and follow <CONTRIBUTING.md and the PR template>.
 If a scenario itself looks wrong, say so on its issue and stop.
 ```
 
-End with four lines: the run link, what was filed, what is still `@wip`, and the next
-step, running the suite on every PR
-([Run Attest in CI](https://github.com/sageox/attest/blob/main/docs/guides/ci.md)).
+### End with the hand-back
+
+The founder reads this, not the log. Lead with what they can now see, then what
+changed. One line each:
+
+1. **Look at this first.** The run link, and one screen in the run they have likely
+   never seen: an email a customer gets, the page after a bad input, a first-day empty
+   state, or the other person's side of a handoff. Name its journey and step.
+2. **What changed in this repo.** Every file you added or changed: the Attest
+   scaffold, the `.feature` files and wiring you wrote, and anything outside
+   `tests/bdd/` with why.
+3. **Where the tests live.** The `.feature` files, one per area, and the command that
+   runs them again: `npx --no-install attest exec --app tests/bdd`.
+4. **What was filed, and what is still `@wip`.**
+5. **Where to go deeper.** Running the suite on every PR
+   ([Run Attest in CI](https://github.com/sageox/attest/blob/main/docs/guides/ci.md)),
+   and the guides at [sageox.ai/docs/attest](https://sageox.ai/docs/attest).
 
 ## Quick taste
 
@@ -342,9 +356,11 @@ no issues unless the person asks.
    finding: keep it red and say so, never change the product to pass.
 6. **Open the report.** `--report` opens it when the run ends; later,
    `npx --no-install attest report --app tests/bdd`.
-7. **Offer the full onboarding.** End with three lines: what passed, any finding, and
-   the offer: "Want the full suite? I'll ask five questions on one screen, then plan
-   and run your critical journeys." On a yes, pick up at
+7. **Hand back, then offer the full onboarding.** End with four lines: what passed and
+   any finding; one screen in the report worth opening first, the way
+   [the full hand-back](#end-with-the-hand-back) picks it; the feature file you wrote
+   and how to rerun it; and the offer: "Want the full suite? I'll ask five questions
+   on one screen, then plan and run your critical journeys." On a yes, pick up at
    [SageOx, for publishing](#sageox-for-publishing) and carry on from there.
 
 ## Hosts that can't run scenarios
