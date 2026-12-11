@@ -279,6 +279,12 @@ Attest ships the export format and SDK call, not a hosted upload service. See **
 
 Browse the full categorized index in **[`docs/guides/README.md`](docs/guides/README.md)**. To build and test Attest itself, see [Contributing](CONTRIBUTING.md); to report a vulnerability, see the [security policy](SECURITY.md). Release notes live in [CHANGELOG.md](CHANGELOG.md).
 
+## This week in Attest
+
+A poster of the last seven days of work on Attest, drawn by [SageOx](https://sageox.ai) from the project's public activity and kept up to date automatically.
+
+[![SageOx Glance](https://sageox.ai/visual/wnr5Y8yjjTt8YVa7LXe0orUB5b5FhiWObUhP_QiAkwI/img)](https://sageox.ai/visual/wnr5Y8yjjTt8YVa7LXe0orUB5b5FhiWObUhP_QiAkwI)
+
 ## Get help
 
 - **Questions and ideas:** [GitHub Discussions](https://github.com/sageox/attest/discussions)
