@@ -65,9 +65,10 @@ the answer is "a screen rendered", rewrite it.
 
 ## 6. Prove it can fail
 
-Before trusting a green scenario, break the behavior it covers (turn the feature off,
-return the wrong total) and run it. If it stays green, its `Then` asserts the wrong
-thing. Fix the assertion, not the product.
+Before trusting a green scenario, temporarily break the behavior it covers (turn the
+feature off, return the wrong total) and run it. If it stays green, its `Then` asserts
+the wrong thing. Fix the assertion, not the product. Then undo the deliberate break and
+rerun the scenario green before moving on.
 
 ## 7. Catalog first, then green one at a time
 
