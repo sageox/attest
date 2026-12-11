@@ -377,6 +377,7 @@ const EXPECTED_PATHS = [
   "skills/attest/references/drivers.md",
   "skills/attest/references/exec.md",
   "skills/attest/references/executors.md",
+  "skills/attest/references/onboarding.md",
   "skills/attest/references/review.md",
   "skills/attest/references/scenarios.md",
   "scripts/attest-base/build.sh",
