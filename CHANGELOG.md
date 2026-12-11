@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **One prompt tests a product end to end.** Paste it into a coding agent and the
+  shipped skill's new onboarding playbook (`skills/attest/references/onboarding.md`)
+  sets Attest up, asks five pre-filled questions on one screen, writes and runs a
+  small first suite, and, only after a yes, publishes the run and files the
+  findings, then hands back a fix prompt. It never targets production. A companion
+  guide (`skills/attest/references/scenarios.md`) keeps that first suite to a few
+  small scenarios drawn from what customers do. See the
+  [README](README.md#getting-started).
+- **A quick taste in one prompt.** A faster path in the same playbook: the agent
+  writes one feature file of 3 to 6 scenarios for the last big UI change, runs it
+  green in a real browser, opens the report, then offers the full onboarding. No
+  questions, nothing published. See the [README](README.md#getting-started).
+
 ## [0.3.0] - 2026-12-09
 
 ### Added

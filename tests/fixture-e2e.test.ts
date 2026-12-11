@@ -715,7 +715,9 @@ describe("fixture E2E: packed tarball installed into a clean consumer", () => {
       join("references", "drivers.md"),
       join("references", "exec.md"),
       join("references", "executors.md"),
+      join("references", "onboarding.md"),
       join("references", "review.md"),
+      join("references", "scenarios.md"),
     ]);
     for (const dest of [".claude/skills/attest", ".agents/skills/attest"]) {
       for (const rel of skillFiles) {

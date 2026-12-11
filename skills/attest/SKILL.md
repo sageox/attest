@@ -1,6 +1,6 @@
 ---
 name: attest
-description: Use when working in a project that has an attest.server.ts app — writing or fixing Gherkin features, business actions, verifications, personas, or driver verbs; running attest compile/verify/exec; configuring a session backend; or reading a run's pass/fail evidence. Covers app discovery, the driver/executor contract (cli, web, rest-api), the compile → verify → exec → report loop, exit codes, and where evidence lands for the Attest BDD acceptance framework (@sageox/attest).
+description: Use when working in a project that has an attest.server.ts app — writing or fixing Gherkin features, business actions, verifications, personas, or driver verbs; running attest compile/verify/exec; configuring a session backend; or reading a run's pass/fail evidence. Also use to onboard a repo with no Attest project yet ("set up Attest", "test my product with Attest"), or for a quick taste: one set of scenarios for the last big UI change ("quick taste"). Covers app discovery, the driver/executor contract (cli, web, rest-api), the compile → verify → exec → report loop, exit codes, and where evidence lands for the Attest BDD acceptance framework (@sageox/attest).
 ---
 
 # Attest
@@ -9,6 +9,19 @@ Attest is a declarative BDD acceptance framework. Gherkin scenarios compile to
 versioned, structured test plans ("RunSpecs") that run against a real system
 under test through a pluggable session backend, and every run hands back a
 caller-asserted pass/fail verdict plus the evidence to back it up.
+
+## First run
+
+Someone asked you to test their product with Attest, or to set it up, and the repo
+has no Attest project yet? Follow
+**[references/onboarding.md](references/onboarding.md)** from the top: set up, ask
+five questions on one screen, plan, run, then publish and file issues only after a
+yes. It never touches production.
+
+Asked for a **quick taste** instead: one set of scenarios for the last big UI change,
+run in a real browser? Follow
+**[Quick taste](references/onboarding.md#quick-taste)**: one feature file, run green,
+open the report, then offer the full onboarding.
 
 Five reference files go deeper on one phase of the workflow each — open the
 one that matches what you're doing:
@@ -111,6 +124,11 @@ from these fields, don't assume `acceptance/`. The corpus underneath is:
 
 ## Authoring rules
 
+- **Write few, small scenarios from what customers do.** When drafting a suite,
+  above all the first one for a project, start from the product's promises and
+  journeys, not its code: 5 to 10 critical journeys, then a capped breadth pass,
+  one action per scenario, setup seeded — see
+  [references/scenarios.md](references/scenarios.md).
 - **Treat existing `.feature` files and app code as acceptance criteria.** Do
   not rewrite scenario wording or modify the system under test to make a test
   pass; wire personas, step definitions, drivers, and `attest.server.ts` to
@@ -227,6 +245,9 @@ secret values are kept out of it.
 
 | Doing this | Open |
 | --- | --- |
+| Onboarding a repo with no Attest project: the first suite, run, publish, issues and fix prompt, end to end | [references/onboarding.md](references/onboarding.md) |
+| A quick taste: one feature file for the last big UI change, run in a real browser, no publishing | [references/onboarding.md#quick-taste](references/onboarding.md#quick-taste) |
+| Drafting a suite, above all the first one; choosing which scenarios to write and how small | [references/scenarios.md](references/scenarios.md) |
 | Writing or fixing a `.feature`, a business-action/verification `.md`, or `personas.md`; debugging a compile error or an "ambiguous step" failure | [references/compile.md](references/compile.md) |
 | Writing or fixing a driver verb; choosing between the cli/web/rest-api executors; a web act failing "No action found"; making report rows readable | [references/drivers.md](references/drivers.md) |
 | Writing a custom executor, publishing one as an npm package, or installing a community executor package | [references/executors.md](references/executors.md) |

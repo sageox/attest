@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Node.js 22.15+](https://img.shields.io/badge/node-22.15%2B-brightgreen)](#install)
 
-**Give your coding agent a target it can see.** Describe the experience your users should have in plain-English Gherkin. Claude Code, Codex or any coding agent builds until Attest proves it, with evidence for every step.
+**Give your coding agent a target it can see.** Describe the experience your users should have in plain-English Gherkin. Claude Code, Codex, Cursor, Antigravity, Pi or any coding agent builds until Attest proves it, with evidence for every step.
 
 **Runs on** Apple Silicon macOS, or x86-64 or ARM64 Linux with `/dev/kvm`. [Intel Macs and Windows](docs/guides/platforms.md) can write and compile scenarios and read reports.
 
@@ -74,7 +74,19 @@ An executor is what a step drives. These are the most used; each links to its gu
 
 ## Getting started
 
-- **In your own repo (fastest path):** **[Your first Attest test in your repo](docs/guides/getting-started-for-your-team.md)**: install Attest, run `attest init`, let your agent test your latest UI change, open the HTML report, and optionally upload it to SageOx.
+- **Let your coding agent do it:** in your repo, paste this into Claude Code, Codex, Cursor, Antigravity, Pi or any coding agent. It sets up Attest, asks you five questions on one screen, then writes and runs your first tests.
+
+  ```text
+  Test this product the way our customers use it with Attest. Run `npx @sageox/attest init`, then follow the attest skill's onboarding. Never touch production. Ask me before publishing or filing issues.
+  ```
+
+- **Faster: a quick taste.** One set of scenarios for your last big UI change, run in a real browser, with no questions and nothing published:
+
+  ```text
+  Try Attest on the last big UI change in this repo. Run `npx @sageox/attest init`, then follow the attest skill's quick taste: one set of scenarios for that change, run in a real browser. Never touch production.
+  ```
+
+- **Step by step in your own repo:** **[Your first Attest test in your repo](docs/guides/getting-started-for-your-team.md)**: install Attest, run `attest init`, let your agent test your latest UI change, open the HTML report, and optionally upload it to SageOx.
 - **Hands-on tutorial from scratch:** Follow the **[Getting started guide](docs/guides/getting-started.md)** to scaffold a project, run five browser scenarios in real Chromium (no model key required), inspect the screenshots, and watch Attest catch a bug (~10 minutes).
 
 Requires **Node.js 22.15 or newer** and **Apple Silicon macOS**, or **ARM64 or x86-64 Linux with `/dev/kvm`** ([other hosts](docs/guides/platforms.md)).
