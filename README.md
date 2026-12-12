@@ -6,11 +6,13 @@
 
 **Give your coding agent a target it can see.** Describe the experience your users should have in plain-English Gherkin. Claude Code, Codex, Cursor, Antigravity, Pi or any coding agent builds until Attest proves it, with evidence for every step.
 
+**Attest is a standalone, [MIT-licensed](LICENSE) open-source project.** Run tests on your machine or in CI and use `attest report` to open the offline HTML report. You can review every step without visiting SageOx or creating an account.
+
 **Runs on** Apple Silicon macOS, or x86-64 or ARM64 Linux with `/dev/kvm`. [Intel Macs and Windows](docs/guides/platforms.md) can write and compile scenarios and read reports.
 
 Each scenario runs as a real end-to-end test in its own isolated sandbox, against your web app, CLI, terminal program, REST API or an executor you write, and ends in a verdict with the evidence behind it.
 
-**See it on a real project:** [Attest runs against Home Assistant](https://sageox.ai/repo/repo_01a1be54-dc56-74f1-a213-f1e72c782e4f/attest?run=bdd_01a206d7-ce78-70dc-b899-c8e6b50c552a), the open-source home automation platform, with every step's evidence.
+**Optional team review on SageOx.** [Publish a run](docs/guides/getting-started-for-your-team.md#5-upload-the-run-to-sageox-optional) so your whole team can see where a journey broke and when it last passed. Use **Flows** to follow each person’s screens and **Paths** to see the routes your tests took through a page. [See a Home Assistant run on SageOx](https://sageox.ai/repo/repo_01a1be54-dc56-74f1-a213-f1e72c782e4f/attest?run=bdd_01a206d7-ce78-70dc-b899-c8e6b50c552a).
 
 ## What a scenario looks like
 
@@ -24,7 +26,7 @@ Feature: Session sanity
     Then Robin should see the session release
 ```
 
-**2. Inspect the run in a static HTML report.** These two pages come from a real Chromium run against a sample shop.
+**2. Inspect the run in a local HTML report.** These two pages come from a real Chromium run against a sample shop.
 
 ![Attest run page: the run verdict, totals, and one row per scenario with its own verdict and duration](docs/images/run-report.png)
 
@@ -248,13 +250,13 @@ The plugin and the copied skill come from the same `skills/attest/` directory sh
 
 `attest exec` writes a run report and its evidence to a local directory. To hand a finished run to another tool (a dashboard, archive, or CI viewer), export a self-contained directory with `exportFrozenRun`.
 
-Attest ships the export format and SDK call, not a hosted upload service. See **[Exporting a run](docs/guides/publishing.md)**.
+You can [host the exported report yourself](docs/guides/publishing.md). Copy the entire export directory so the screenshots load alongside the HTML.
 
 ## Documentation
 
 ### Start here
 
-- [Your first Attest test in your repo](docs/guides/getting-started-for-your-team.md) — install Attest in an existing repo, let your coding agent create and run a BDD test for your latest UI change, inspect the report, and upload to SageOx
+- [Your first Attest test in your repo](docs/guides/getting-started-for-your-team.md) — install Attest in an existing repo, let your coding agent create and run a BDD test for your latest UI change, inspect the local report, and optionally publish to SageOx
 - [Getting started](docs/guides/getting-started.md) — write five Gherkin scenarios for a browser app, let your coding agent wire them in Chromium, inspect the screenshots, and catch a real bug
 - [Glossary](docs/guides/glossary.md) — one-line definitions for every Attest term
 - [Platforms, status and known limits](docs/guides/platforms.md) — supported hosts, known limits, and bringing your own backend
