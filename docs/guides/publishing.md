@@ -92,13 +92,13 @@ The export also writes `screens.json`, a catalog of the screens the run captured
 
 - **Web screenshots** get one entry each, placed by facts the web executor records beside the screenshot: the URL path with ids replaced by `:id`, the title, the viewport, whether an alert was showing, and a hash of the page's structure (landmarks, headings and controls, with all text and attribute values removed).
 - **Emails and terminal screens** captured with the `screen` executor are included too, placed by `/mail/<slug>` or by their command line. See [Screens a browser does not show](rendered-screens.md).
+- **Screenshots from custom executors** appear under their step even without a screen name. They use an **Unidentified screen** group until the executor provides a stable name through its evidence writer.
 - **Grouping is deterministic.** Two screenshots are the same screen when they share a route and have either an equal structure hash or nearly identical pixels.
 
 What is left out:
 
-- **Not every export has a catalog.** A run that captured no placeable screen, such as one with no web steps, writes no `screens.json`, and `exportFrozenRun` returns `screens.path` as `null`.
-- Runs recorded before page facts existed export no `screens.json`.
-- Screenshots that cannot be placed are omitted and counted in the `screens.diagnostics` that `exportFrozenRun` returns.
+- An export with no eligible screenshots leaves out `screens.json` and returns `screens.path` as `null`.
+- The export counts missing or unsupported screenshots and invalid page metadata in `screens.diagnostics`.
 - Screenshots from unfinished scenarios of an interrupted run stay in the partial HTML report only.
 
 Grouping with the help of a model is reserved behind `screens: { modelJudgments: false }` in the app config. It is not available yet, so `false` is the only accepted value.
