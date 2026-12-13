@@ -7,7 +7,7 @@ import { z } from "zod";
 import type { Diagnostic } from "../../contracts/diagnostic.js";
 import type { ReportStepPhase, RunReport } from "../../contracts/report.js";
 import type { RuntimeEnvelopeStatus } from "../../contracts/runtime-envelope.js";
-import { dhashLuminance, dhashPng } from "./dhash.js";
+import { dhashLuminance } from "./dhash.js";
 import { groupCaptures } from "./group.js";
 import { decodePngLuminance } from "./png.js";
 import { type RouteSource, matchSource } from "./sources.js";
@@ -276,8 +276,8 @@ async function readImage(path: string): Promise<Buffer | null> {
 
 /**
  * Reads each screenshot out of `exportDir`, so `sha256` names the exact
- * published bytes and file presence decides eligibility. A sub-action with no
- * page facts contributes nothing and is not a skip.
+ * published bytes and file presence decides eligibility. Screenshots without
+ * page facts stay linked to the action that captured them.
  */
 export async function buildScreensDocument(opts: {
   report: Pick<RunReport, "runId" | "scenarios"> & {
@@ -315,7 +315,6 @@ export async function buildScreensDocument(opts: {
       for (const operation of step.operations) {
         for (const subAction of operation.envelope?.subActions ?? []) {
           const page = subAction.page;
-          if (page === undefined) continue;
           for (const ref of subAction.evidence) {
             if (ref.kind !== "screenshot") continue;
             const evidencePath = `scenarios/${instanceId}/${step.persona}/${ref.path}`;
@@ -330,19 +329,20 @@ export async function buildScreensDocument(opts: {
             const stepText = boundedText(step.stepText, MAX_STEP_TEXT_BYTES);
             // A rendered terminal's route is its command line, not a path; an
             // empty one would publish a screen with no page to group it by.
-            const surface = page.surface ?? "web";
+            const surface = page?.surface ?? (page === undefined ? "native" : "web");
             if (
-              !(surface === "tui"
-                ? page.route !== "" && printable(page.route, MAX_ROUTE_BYTES)
-                : validRoute(page.route)) ||
-              !validViewport(page.viewport) ||
-              !STRUCT_HASH.test(page.structHash) ||
-              stepText === ""
+              stepText === "" ||
+              (page !== undefined &&
+                (!(surface === "tui"
+                  ? page.route !== "" && printable(page.route, MAX_ROUTE_BYTES)
+                  : validRoute(page.route)) ||
+                  !validViewport(page.viewport) ||
+                  !STRUCT_HASH.test(page.structHash)))
             ) {
               skip("invalid-page-facts", evidencePath);
               continue;
             }
-            if (page.scheme === "file") {
+            if (page?.scheme === "file") {
               const path = decodedPath(page.route);
               if (path === undefined || !fixtureLocations.has(path)) {
                 skip("unstaged-file-page", evidencePath);
@@ -364,9 +364,14 @@ export async function buildScreensDocument(opts: {
               skip("image-too-large", evidencePath);
               continue;
             }
-            const dhash = dhashPng(bytes);
-            if (dhash === null) {
+            const image = decodePngLuminance(bytes);
+            if (image === null) {
               skip("undecodable-image", evidencePath);
+              continue;
+            }
+            const viewport = page?.viewport ?? { width: image.width, height: image.height };
+            if (!validViewport(viewport)) {
+              skip("invalid-capture", evidencePath);
               continue;
             }
             const persona = step.persona.toLowerCase();
@@ -389,17 +394,18 @@ export async function buildScreensDocument(opts: {
               action_label: boundedText(subAction.label, MAX_ACTION_LABEL_BYTES),
               status: STATUS[subAction.status],
               surface,
-              route: page.route,
-              title: boundedText(page.title, MAX_TITLE_BYTES),
-              viewport: { width: page.viewport.width, height: page.viewport.height },
+              // A fixed fallback keeps authored evidence labels and file paths out of routes.
+              route: page?.route ?? "/unidentified-screen",
+              title: boundedText(page?.title ?? "Unidentified screen", MAX_TITLE_BYTES),
+              viewport: { width: viewport.width, height: viewport.height },
               evidence_path: evidencePath,
               sha256: createHash("sha256").update(bytes).digest("hex"),
-              dhash,
-              struct_hash: page.structHash,
-              alert: page.alert,
+              dhash: dhashLuminance(image),
+              struct_hash: page?.structHash ?? "",
+              alert: page?.alert ?? false,
             });
-            hosts.push(page.host);
-            files.push(page.scheme === "file");
+            hosts.push(page?.host);
+            files.push(page?.scheme === "file");
           }
         }
       }

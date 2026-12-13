@@ -63,7 +63,7 @@ const captureSchema = z.strictObject({
   step_text: printable(1024).refine((value) => value !== ""),
   action_label: printable(256),
   status: z.enum(["ok", "error", "timeout"]),
-  surface: z.enum(["web", "tui"]),
+  surface: z.enum(["web", "native", "tui"]),
   route: printable(512).refine((value) => value.startsWith("/") && !/[?#]/.test(value)),
   title: printable(256),
   viewport: z.strictObject({
@@ -569,11 +569,34 @@ describe("screens.json export", () => {
     expect(http.source).toBe("app/[...slug]/page.tsx");
   });
 
-  it("writes no screens.json for a run whose screenshots carry no page facts", async () => {
+  it("keeps unnamed screenshots in the catalog with their original step and PNG dimensions", async () => {
     const exported = await exportRun(writeFrozenRun({ facts: false }));
-    expect(exported.screens).toEqual({ path: null, diagnostics: [] });
-    expect(existsSync(join(exported.directory, "screens.json"))).toBe(false);
-    expect(existsSync(exported.runPath)).toBe(true);
+    expect(exported.screens.path).toBe(join(exported.directory, "screens.json"));
+    const doc = readScreens(exported.directory);
+    expectCrossReferencesValid(doc, exported.directory);
+
+    expect(doc.captures.map(({ surface, route, title }) => ({ surface, route, title }))).toEqual(
+      Array.from({ length: 4 }, () => ({
+        surface: "native",
+        route: "/unidentified-screen",
+        title: "Unidentified screen",
+      })),
+    );
+    expect(doc.captures[2]).toMatchObject({
+      persona: "tina",
+      step_ordinal: 2,
+      step_text: "Tina sees the wrong-code banner",
+      action_label: "Read the banner",
+      status: "error",
+      viewport: { width: 90, height: 80 },
+      evidence_path: `scenarios/${PLAIN}/Tina/web/001-act.png`,
+      sha256: createHash("sha256").update(DARK).digest("hex"),
+      dhash: dhashPng(DARK),
+    });
+    expect(exported.screens.diagnostics.map((diagnostic) => diagnostic.detail?.reason)).toEqual([
+      "not-landed",
+      "undecodable-image",
+    ]);
   });
 });
 

@@ -498,8 +498,7 @@ export interface FrozenRunExport {
   runPath: string;
   /** Local recovery receipt; never a run.json wire field or a terminal verdict. */
   incomplete: boolean;
-  /** The run map's input. `path` is null when no screenshot carried page facts
-   *  (a run recorded before them, or one with no web steps): no file is written.
+  /** The run map's input. `path` is null when no eligible screenshot was found.
    *  `diagnostics` count screenshots left out of the file, by reason. */
   screens: { path: string | null; diagnostics: Diagnostic[] };
 }
