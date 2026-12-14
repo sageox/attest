@@ -162,6 +162,7 @@ export async function initCommand(
 
   const projectName = packageNameFor(targetDir);
   const supported = shuruRunsHere(platform);
+  let keptManifest = false;
 
   const files: Array<[string, string, number?]> = [
     [`${PROJECT_DIR}/README.md`, readmeTemplate(projectName, platform, supported)],
@@ -183,7 +184,7 @@ export async function initCommand(
       write(opts, targetDir, rel, content, mode);
     }
     writeGitignore(opts, targetDir);
-    writePackageJson(opts, targetDir, projectName);
+    keptManifest = writePackageJson(opts, targetDir, projectName);
     copySkills(opts, targetDir);
     // The app entry is written last because it is also the marker the refusal
     // above tests. Written first, any later failure would leave a half-written
@@ -208,7 +209,7 @@ export async function initCommand(
     return EXIT.INFRA;
   }
 
-  opts.stdout(nextSteps(init.target, platform, supported));
+  opts.stdout(nextSteps(init.target, platform, supported, keptManifest));
   return EXIT.OK;
 }
 
@@ -306,9 +307,14 @@ function writeGitignore(opts: InitCommandOptions, targetDir: string): void {
 /**
  * Emit `package.json` or, when the project already has one, print the exact
  * additions instead of merging them: a merge would have to guess the user's
- * semver policy, dependency section and formatting.
+ * semver policy, dependency section and formatting. Returns whether the
+ * manifest was already there, so the printed install step adds Attest to it.
  */
-function writePackageJson(opts: InitCommandOptions, targetDir: string, projectName: string): void {
+function writePackageJson(
+  opts: InitCommandOptions,
+  targetDir: string,
+  projectName: string,
+): boolean {
   const version = frameworkVersion();
   const abs = join(targetDir, "package.json");
   if (!existsSync(abs)) {
@@ -324,7 +330,7 @@ function writePackageJson(opts: InitCommandOptions, targetDir: string, projectNa
     };
     writeFileAtomic(abs, `${JSON.stringify(pkg, null, 2)}\n`);
     opts.stdout("created package.json\n");
-    return;
+    return false;
   }
   opts.stdout("kept package.json (already present)\n");
   // No `"type": "module"` request: ts-loader.ts loads every local `.ts` file as
@@ -347,6 +353,7 @@ function writePackageJson(opts: InitCommandOptions, targetDir: string, projectNa
       "",
     ].join("\n"),
   );
+  return true;
 }
 
 /** Both standard skill locations: Claude Code reads the first, Codex-style agents the second. */
@@ -418,9 +425,15 @@ function packageNameFor(dir: string): string {
  * The printed recipe must run as printed on the host that ran init: `npx`
  * because `npm install` puts the bin in `node_modules/.bin`, not on PATH; the
  * install line for this host; no shuru step on a host that cannot boot a
- * microVM; and `--app` on every project command.
+ * microVM; and `--app` on every project command. A kept manifest lacks the
+ * dependency, so `npm install` alone would leave Attest uninstalled.
  */
-function nextSteps(target: string | undefined, platform: InitPlatform, supported: boolean): string {
+function nextSteps(
+  target: string | undefined,
+  platform: InitPlatform,
+  supported: boolean,
+  keptManifest: boolean,
+): string {
   const cd = target === undefined || target === "." ? "" : `cd ${shellQuote(target)} && `;
   // Before the image build, which boots a VM too.
   const kvmAccess: string[][] =
@@ -442,8 +455,8 @@ function nextSteps(target: string | undefined, platform: InitPlatform, supported
         ],
         [
           `npx --no-install attest compile --app ${PROJECT_DIR} && npx --no-install attest exec --app ${PROJECT_DIR}`,
-          "   runs the model-free cli sample; the web sample is opt-in (needs your app and",
-          `   a model key; see ${PROJECT_DIR}/README.md, "Turn on the web sample")`,
+          "   runs the cli sample; the web sample is opt-in (needs your app running;",
+          `   see ${PROJECT_DIR}/README.md, "Turn on the web sample")`,
         ],
       ]
     : [
@@ -455,7 +468,8 @@ function nextSteps(target: string | undefined, platform: InitPlatform, supported
           `npx --no-install attest compile --app ${PROJECT_DIR}   (authoring and compiling work here)`,
         ],
       ];
-  const steps = [[`${cd}npm install`], ...backend].map(([first, ...rest], index) =>
+  const install = keptManifest ? "npm add @sageox/attest" : "npm install";
+  const steps = [[`${cd}${install}`], ...backend].map(([first, ...rest], index) =>
     [`  ${index + 1}. ${first}`, ...rest.map((line) => `  ${line}`)].join("\n"),
   );
   return [
@@ -512,17 +526,15 @@ function lanHostname(): string | undefined {
 }
 const appUrl = process.env.APP_URL ?? \`http://\${lanHostname() ?? "localhost"}:3000\`;
 
-// Session egress is an ALLOWLIST: the model provider's API, plus the app's own
-// host when it is served over HTTPS. The list is enforced against TLS SNI, so
-// it governs HTTPS only; a plain-HTTP app (the default dev server above) is
-// refused by \`attest exec\` with the remedy rather than hanging in the VM.
-// To widen it, add hosts here. \`allowAllHosts: true\` (in place of
-// \`allowHosts\`) is the escape for a plain-HTTP app, or one addressed by an
-// IP literal (TLS carries no name for an IP, so there is nothing to allowlist):
-// it gives the page under test unrestricted egress while your model key is in
-// the session. Another model provider? Replace api.anthropic.com with its API
-// host here, in step with the model, \`secretNames\` and the secret binding.
-const allowHosts = ["api.anthropic.com"];
+// Session egress is an ALLOWLIST: only the app's own host, when it is served
+// over HTTPS. Empty means no network at all, which the cli sample needs. The
+// list is enforced against TLS SNI, so it governs HTTPS only. To widen it, add
+// hosts here. \`allowAllHosts: true\` (in place of \`allowHosts\`) is the escape
+// for a plain-HTTP app (the default dev server above), or one addressed by an
+// IP literal (TLS carries no name for an IP, so there is nothing to
+// allowlist): it gives the page under test unrestricted egress. AI steps add
+// their model provider's API host here (see "AI web steps" below).
+const allowHosts: string[] = [];
 const appHost = URL.canParse(appUrl) ? new URL(appUrl) : undefined;
 if (
   appHost?.protocol === "https:" &&
@@ -567,12 +579,10 @@ const app = createAttestApp({
   // Portable session settings — meaningful to any backend. \`baseUrl\` is the
   // ONE choke point for the app's address: it travels into the session as
   // config and every driver verb reads it as \`ctx.session.baseUrl\` — the
-  // corpus and personas never carry deployment facts. Two deliberate choices:
-  //  - \`allowHosts\`, built above: no session gets open egress by default.
-  //  - \`secretNames\` approves the LLM API key BY NAME for guest use; the
-  //    provider block below binds it to the host value. The key never lands in
-  //    reports or captured evidence — it is redacted at the session boundary.
-  session: { baseUrl: appUrl, allowHosts, secretNames: ["ANTHROPIC_API_KEY"] },
+  // corpus and personas never carry deployment facts. \`allowHosts\`, built
+  // above, means no session gets open egress by default. No secret is approved:
+  // AI steps add their key name as \`secretNames\` (see "AI web steps" below).
+  session: { baseUrl: appUrl, allowHosts },
 });
 
 // A surface is an address space for verbs, not machinery: "smoke" only says
@@ -605,17 +615,20 @@ app.registerDrivers({
 // For browser-assisted CLI flows, dispatch start / waitFor / write / waitForExit
 // and keep the handle in ctx.state. Bundled drivers use type-only imports.
 app.registerExecutor(cliExecutor);
-// A real browser's act/extract steps are LLM-driven. The provider prefix of
-// the model id selects which API-key env var Stagehand reads
-// (\`anthropic/…\` → ANTHROPIC_API_KEY) — swap in your provider and model, and
-// keep \`session.secretNames\`, the provider's secret binding and its API host
-// in \`allowHosts\` in step. If your suite uses only deterministic browser
-// actions (\`goto\`, \`click\`, \`fill\`, \`waitFor\`, \`inspect\`), omit \`model\` and
-// remove \`ANTHROPIC_API_KEY\` from \`session.secretNames\` and the Shuru secret
-// bindings. Remove the provider hostname \`api.anthropic.com\` from \`allowHosts\`;
-// retain any host your app needs. The deterministic actions run in real Chromium
-// without a model key.
-app.registerExecutor(webExecutor, { model: "anthropic/claude-sonnet-5" });
+// No model, so no API key: deterministic browser actions (\`goto\`, \`click\`,
+// \`fill\`, \`press\`, \`waitFor\`, \`inspect\`) run in real Chromium without one.
+//
+// AI web steps (\`act\`, \`extract\`) are LLM-driven and need four changes made
+// together; when one is missing, Attest names it in the failure:
+//   1. A model here: \`registerExecutor(webExecutor, { model: "anthropic/claude-sonnet-5" })\`.
+//      Its provider prefix selects the API-key env var Stagehand reads
+//      (\`anthropic/…\` → ANTHROPIC_API_KEY).
+//   2. That key name approved in the session: \`secretNames: ["ANTHROPIC_API_KEY"]\`.
+//   3. The provider's API host in \`allowHosts\`: \`"api.anthropic.com"\`.
+//   4. The key bound to that host in the session provider below.
+// Then \`export ANTHROPIC_API_KEY=…\` before \`attest exec\`. The key never lands
+// in reports or captured evidence: it is redacted at the session boundary.
+app.registerExecutor(webExecutor);
 
 ${supported ? SUPPORTED_PROVIDER_BLOCK : unsupportedProviderBlock(platform)}
 export default app;
@@ -634,15 +647,10 @@ const SUPPORTED_PROVIDER_BLOCK = `// Each scenario runs inside its own Shuru mic
 // name it:  shuruProvider({ checkpoint: "my-app", secrets: { … } })
 //
 // Secrets reach a session by NAME: \`session.secretNames\` above approves the
-// name, and this binding resolves it from the HOST environment and scopes it
-// to the hosts it may be sent to. Export ANTHROPIC_API_KEY before
-// \`attest exec\`; swap the binding (env var and host) alongside the model and
-// \`allowHosts\` if you use another provider.
-app.useSessionProvider(
-  shuruProvider({
-    secrets: { ANTHROPIC_API_KEY: { env: "ANTHROPIC_API_KEY", hosts: ["api.anthropic.com"] } },
-  }),
-);
+// name, and a binding here resolves it from the HOST environment and scopes it
+// to the hosts it may be sent to. For AI web steps, bind the model's key:
+//   secrets: { ANTHROPIC_API_KEY: { env: "ANTHROPIC_API_KEY", hosts: ["api.anthropic.com"] } },
+app.useSessionProvider(shuruProvider({}));
 `;
 
 function unsupportedProviderBlock(platform: InitPlatform): string {
@@ -704,20 +712,17 @@ const WEB_FEATURE = `Feature: App home page
   # OPT-IN, and off by default: \`@web\` is in attest.server.ts's
   # \`excludedTags\`, so compile skips this scenario until you turn it on.
   #
-  # It drives a REAL browser at YOUR app, and its extract step is LLM-driven.
-  # To turn it on:
+  # It drives a REAL browser at YOUR app with deterministic actions only, so
+  # it needs no model API key. To turn it on:
   #   1. Serve your app over HTTPS and \`export APP_URL=https://…\` — its host
   #      joins the session's network allowlist. A plain-HTTP dev server
   #      (listening on 0.0.0.0, not 127.0.0.1) needs \`allowAllHosts: true\`
   #      in attest.server.ts instead: unrestricted egress for the page under
-  #      test while your key is in the session. Read its comment first.
-  #   2. export ANTHROPIC_API_KEY=…  (another provider: in attest.server.ts
-  #      swap the model, the key name in \`session.secretNames\`, the key
-  #      binding, and api.anthropic.com in \`allowHosts\`, together).
-  #   3. Delete "@web" from \`excludedTags\` in attest.server.ts, then compile
+  #      test. Read its comment first.
+  #   2. Delete "@web" from \`excludedTags\` in attest.server.ts, then compile
   #      and exec as usual.
-  # No app yet? After step 3, \`attest exec --dry-run\` runs it through the
-  # deterministic simulator: no browser, no model, no network.
+  # No app yet? After step 2, \`attest exec --dry-run\` runs it through the
+  # deterministic simulator: no browser, no network.
   @web
   Scenario: Robin opens the app's home page
     When Robin opens the app
@@ -830,7 +835,7 @@ operations:
       verb: loaded
     assert:
       - expr: ".data.loaded == true"
-        check: the page rendered extractable content
+        check: the page rendered its content
 \`\`\`
 `;
 
@@ -903,13 +908,14 @@ export const verbs = {
 };
 `;
 
-const PAGES_DRIVER = `import type { VerbContext, WebAction, WebExtractRaw, WebGotoRaw } from "@sageox/attest";
+const PAGES_DRIVER = `import type { VerbContext, WebAction, WebGotoRaw, WebWaitForRaw } from "@sageox/attest";
 
 // The driver for (surface "web", module "pages"): both verbs dispatch to the
 // BUILT-IN web executor, which drives the Chromium inside the session (or the
 // deterministic simulator under \`attest exec --dry-run\`). The "web" surface
 // name matters: it is how \`attest exec\` knows this run needs a real browser.
-// Framework imports are TYPE-ONLY (see session.ts for why).
+// Framework imports are TYPE-ONLY (see session.ts for why). Both verbs are
+// deterministic, so no model or API key is involved.
 
 export const verbs = {
   // \`goto\` is pure navigation — no LLM involved. Targets are passed to the
@@ -933,29 +939,27 @@ export const verbs = {
     return { opened: outcome.status === "completed" && raw.settled, url: raw.url };
   },
 
-  // TIP — waiting for a slow page: \`goto\` already settles on network idle,
-  // but when an element renders later (a cold dev server, a client-side
-  // fetch), dispatch a deterministic \`waitFor\` before the act that needs it —
-  // no LLM, no tokens:
-  //   await ctx.dispatch({ executor: "web", kind: "waitFor", payload: {
-  //     selector: "#your-element", textContains: null, timeoutMs: null,
-  //     label: "Wait for the page to mount" } });
-
-  // \`extract\` asks the configured LLM to read the live page — under
-  // \`--dry-run\` the simulator returns a deterministic stub instead.
+  // \`waitFor\` checks the DOM directly — no LLM, no tokens. \`body *\` holds as
+  // soon as the page renders any element; swap in a selector your app is known
+  // to render (\`#app h1\`, \`[data-testid=home]\`) to make the check specific.
+  // Reading page text deterministically is \`inspect\`; asking a model about
+  // the page is \`extract\` (see "AI web steps" in attest.server.ts).
   async loaded(ctx: VerbContext): Promise<{ loaded: boolean }> {
     const action: WebAction = {
       executor: "web",
-      kind: "extract",
+      kind: "waitFor",
       payload: {
-        query: "the page's main heading text",
+        selector: "body *",
+        textContains: null,
+        hydrated: null,
+        gone: null,
         timeoutMs: null,
-        label: "Read the page's main heading",
+        label: "Wait for the page to render",
       },
     };
     const outcome = await ctx.dispatch(action);
-    const raw = outcome.raw as WebExtractRaw;
-    return { loaded: outcome.status === "completed" && raw.data !== null };
+    const raw = outcome.raw as WebWaitForRaw;
+    return { loaded: outcome.status === "completed" && raw.satisfied };
   },
 };
 
@@ -1146,45 +1150,48 @@ the session image that exists nowhere on your host, so a non-empty \`release\`
 in the run report is proof the scenario executed inside the microVM.
 
 **App home page** (\`acceptance/features/app-home.feature\`) is OPT-IN. It
-navigates a real browser to YOUR app and asks an LLM to read the page's main
-heading, so it needs your app running and a model API key. It carries the
+navigates a real browser to YOUR app and waits for the page to render, with
+deterministic actions only: it needs your app running, but no model API key.
+It carries the
 \`@web\` tag, which \`attest.server.ts\` lists in \`excludedTags\`, so compile
 skips it until you turn it on.
 
 ### Turn on the web sample
 
 1. **Point it at your app over HTTPS**: \`export APP_URL=https://your.app.example\`
-   (below). Sessions get an egress ALLOWLIST — the model provider's API plus,
-   for an HTTPS \`APP_URL\`, your app's host — because the page under test runs
-   next to your model key, and open egress would let it send data, or spend
-   the key, anywhere. The allowlist matches TLS SNI, so it covers HTTPS only.
+   (below). Sessions get an egress ALLOWLIST — for an HTTPS \`APP_URL\`, your
+   app's host and nothing else — so the page under test cannot send data
+   anywhere you did not name. The allowlist matches TLS SNI, so it covers HTTPS only.
    A plain-HTTP dev server (listening on \`0.0.0.0:3000\`, never
    \`127.0.0.1\`, which the VM cannot reach) works only if you replace
    \`allowHosts\` with \`allowAllHosts: true\` in \`attest.server.ts\`: a
    conscious choice of unrestricted egress, recorded as \`network.unrestricted\`
    in every run report. Until you choose, \`attest exec\` refuses the
    plain-HTTP run and names both remedies.
-2. **Export the key**: \`export ANTHROPIC_API_KEY=…\`. Using another provider?
-   Change four things together in \`attest.server.ts\`: the model on
-   \`registerExecutor\` (its prefix picks the key env var), that key's name in
-   \`session.secretNames\`, the provider's secret binding, and
-   \`api.anthropic.com\` in \`allowHosts\` (replace it with the new provider's
-   API host). \`attest exec\` refuses a web run whose key name is missing from
-   \`session.secretNames\` or whose provider host is missing from
-   \`allowHosts\`; it does not check the binding itself, so a binding naming
-   the wrong variable or host fails later, at the provider.
-3. **Delete \`"@web"\`** from \`excludedTags\` in \`attest.server.ts\`, then:
+2. **Delete \`"@web"\`** from \`excludedTags\` in \`attest.server.ts\`, then:
 
 \`\`\`bash
 npx --no-install attest compile --app ${PROJECT_DIR} && npx --no-install attest exec --app ${PROJECT_DIR}
 \`\`\`
 
-No app yet? After step 3, \`npx --no-install attest exec --app ${PROJECT_DIR} --dry-run\`
+No app yet? After step 2, \`npx --no-install attest exec --app ${PROJECT_DIR} --dry-run\`
 runs the same scenario through the deterministic simulator — no browser, no
-model, no network. Before any VM boots, \`attest exec\` refuses a real web run
-whose declared model's provider host is not allowlisted, whose key name is not approved in
-\`session.secretNames\`, whose \`baseUrl\` is loopback, or that targets plain
-HTTP under the allowlist, and each refusal names the line to fix.
+network. Before any VM boots, \`attest exec\` refuses a real web run whose
+\`baseUrl\` is loopback or that targets plain HTTP under the allowlist, and each
+refusal names the line to fix.
+
+### AI web steps (opt-in, need a model key)
+
+\`act\` and \`extract\` ask an LLM to drive or read the page. They need four
+changes together in \`attest.server.ts\`, listed in its "AI web steps" comment:
+a \`model\` on \`registerExecutor(webExecutor, …)\` (its prefix picks the key env
+var), that key's name in \`session.secretNames\`, the provider's API host
+(\`api.anthropic.com\` for \`anthropic/…\`) in \`allowHosts\`, and the key's
+binding in \`shuruProvider({ secrets })\`. Then \`export ANTHROPIC_API_KEY=…\`
+(or your provider's key). \`attest exec\` refuses a web run whose model's key
+name is missing from \`session.secretNames\` or whose provider host is missing
+from \`allowHosts\`; it does not check the binding itself, so a binding naming
+the wrong variable or host fails later, at the provider.
 
 ### How the app's address is plumbed (and why)
 

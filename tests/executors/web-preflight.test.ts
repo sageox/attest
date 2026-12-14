@@ -383,6 +383,37 @@ describe("plain HTTP under an armed allowlist", () => {
     ).toBeUndefined();
   });
 
+  it("refusesAPlainHttpTargetTheSessionCannotReachUnderDenyAll", () => {
+    // The model-free scaffold's default: no allowlist, and a plain-HTTP dev
+    // server on the host's LAN name. Without this the VM boots and dies at DNS.
+    const refusal = webPlainHttpRefusal({
+      session: session(),
+      baseUrl: "http://192-168-0-17.sslip.io:3000",
+      plans: plans([{ surface: "web", body: { path: "http://other.example.com/" } }]),
+    });
+    expect(refusal).toBeDefined();
+    expect(refusal).toContain("no network access");
+    expect(refusal).toContain("http://192-168-0-17.sslip.io:3000");
+    expect(refusal).toContain("http://other.example.com/");
+    expect(refusal).toContain("allowAllHosts: true");
+    expect(refusal).not.toContain("TLS SNI");
+  });
+
+  it("leavesLocalAndHttpsTargetsUnderDenyAllToTheBackend", () => {
+    for (const baseUrl of [
+      "http://localhost:3000",
+      "http://127.0.0.1:3000",
+      "http://[::1]:3000",
+      "http://app.localhost/",
+      "https://192-168-0-17.sslip.io",
+    ]) {
+      expect(
+        webPlainHttpRefusal({ session: session(), baseUrl, plans: [] }),
+        baseUrl,
+      ).toBeUndefined();
+    }
+  });
+
   it("passesHttpsTargetsUnderAnArmedListAndAnythingUnderAllowAllOrDenyAll", () => {
     expect(
       webPlainHttpRefusal({

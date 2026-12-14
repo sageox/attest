@@ -1703,18 +1703,12 @@ aliases:
       expect(probe.status, probe.stderr).toBe(0);
       return z.array(z.string()).parse(JSON.parse(probe.stdout.trim().split("\n").at(-1) ?? ""));
     };
-    expect(allowHostsFor("HTTPS://App.Example.test/")).toEqual([
-      "api.anthropic.com",
-      "app.example.test",
-    ]);
-    expect(allowHostsFor("https://[2001:db8::1]/")).toEqual(["api.anthropic.com"]);
-    expect(allowHostsFor("https://192.0.2.10:8443/")).toEqual(["api.anthropic.com"]);
-    expect(allowHostsFor("http://app.example.test:3000/")).toEqual(["api.anthropic.com"]);
-    expect(allowHostsFor("https://app.example.test/")).toEqual([
-      "api.anthropic.com",
-      "app.example.test",
-    ]);
-    expect(allowHostsFor("not a url")).toEqual(["api.anthropic.com"]);
+    expect(allowHostsFor("HTTPS://App.Example.test/")).toEqual(["app.example.test"]);
+    expect(allowHostsFor("https://[2001:db8::1]/")).toEqual([]);
+    expect(allowHostsFor("https://192.0.2.10:8443/")).toEqual([]);
+    expect(allowHostsFor("http://app.example.test:3000/")).toEqual([]);
+    expect(allowHostsFor("https://app.example.test/")).toEqual(["app.example.test"]);
+    expect(allowHostsFor("not a url")).toEqual([]);
   });
 
   it("initTakesADirectoryOperand: `attest init ./dir` scaffolds there, not in the cwd", () => {
@@ -1809,7 +1803,7 @@ aliases:
     );
     expect(code).toBe(0);
     expect(readFileSync(join(dir, "tests", "bdd", "attest.server.ts"), "utf8")).toContain(
-      "app.useSessionProvider(\n  shuruProvider({",
+      "app.useSessionProvider(shuruProvider({}));",
     );
     // Constructing the provider does no platform probing, so the emission loads anywhere.
     runCliOk(dir, ["compile", "--app", "tests/bdd"]);
