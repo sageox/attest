@@ -14,8 +14,10 @@ export const SHURU_BINARY = "shuru";
  * The CLI prints the same commands from its own copy
  * (`src/cli/backend-wording.ts`): ADR-004 D1 forbids it importing an adapter
  * module, so `tests/cli/backend-wording.test.ts` holds the copies together.
+ * The formula is fully qualified because Homebrew 6+ refuses a short name from
+ * an untrusted tap (https://docs.brew.sh/Tap-Trust).
  */
-export const INSTALL_COMMAND = "brew tap superhq-ai/tap && brew install shuru";
+export const INSTALL_COMMAND = "brew tap superhq-ai/tap && brew install superhq-ai/tap/shuru";
 export const INSTALL_FALLBACK_COMMAND =
   "curl -fsSL https://raw.githubusercontent.com/superhq-ai/shuru/main/install.sh | sh";
 

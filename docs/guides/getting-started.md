@@ -30,7 +30,7 @@ If this is your first time running Attest on this machine, install Shuru (the mi
 
 ```bash
 # Apple Silicon macOS:
-brew tap superhq-ai/tap && brew install shuru
+brew tap superhq-ai/tap && brew install superhq-ai/tap/shuru
 # ARM64 or x86-64 Linux with /dev/kvm (instead of Homebrew):
 # curl -fsSL https://raw.githubusercontent.com/superhq-ai/shuru/main/install.sh | sh
 

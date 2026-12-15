@@ -20,7 +20,7 @@ import { diagnosticSchema } from "../../../src/contracts/diagnostic.js";
  * command string so it stays copy-pasteable.
  */
 
-const INSTALL_COMMAND = "brew tap superhq-ai/tap && brew install shuru";
+const INSTALL_COMMAND = "brew tap superhq-ai/tap && brew install superhq-ai/tap/shuru";
 const INSTALL_FALLBACK_COMMAND =
   "curl -fsSL https://raw.githubusercontent.com/superhq-ai/shuru/main/install.sh | sh";
 const KVM_GROUP_COMMAND = 'sudo usermod -aG kvm "$USER"';

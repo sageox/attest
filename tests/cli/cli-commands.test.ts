@@ -1774,11 +1774,11 @@ aliases:
     );
     expect(code).toBe(0);
     expect(out).toContain("created tests/bdd/attest.server.ts");
-    expect(out).not.toContain("brew install shuru");
+    expect(out).not.toContain("brew install superhq-ai/tap/shuru");
     expect(out).not.toContain("attest-base/build.sh");
     expect(out).toContain("npx --no-install attest compile");
     expect(readFileSync(join(dir, "tests", "bdd", "README.md"), "utf8")).not.toContain(
-      "brew install shuru",
+      "brew install superhq-ai/tap/shuru",
     );
     runCliOk(dir, ["compile", "--app", "tests/bdd"]);
     const exec = runCli(dir, ["exec", "--app", "tests/bdd"]);
@@ -1807,7 +1807,7 @@ aliases:
     );
     // Constructing the provider does no platform probing, so the emission loads anywhere.
     runCliOk(dir, ["compile", "--app", "tests/bdd"]);
-    expect(out).toContain("brew install shuru");
+    expect(out).toContain("brew install superhq-ai/tap/shuru");
     expect(out).toContain("attest-base/build.sh");
   });
 

@@ -315,7 +315,7 @@ describe("attest init scaffold emission", () => {
     expect(pkg.dependencies["@sageox/attest"]).toBe(`^${ATTEST_VERSION}`);
     expect(pkg.type).toBe("module");
     expect(out).toContain("\n  1. npm install\n");
-    expect(out).toContain("brew tap superhq-ai/tap && brew install shuru");
+    expect(out).toContain("brew tap superhq-ai/tap && brew install superhq-ai/tap/shuru");
     expect(out).not.toContain("ANTHROPIC_API_KEY");
     expect(out).toContain("the web sample is opt-in");
   });
@@ -411,10 +411,10 @@ describe("attest init scaffold emission", () => {
     expect(app).toContain("SessionProvider");
     expect(app).toContain("ADR-004 decision 11");
     expect(app).toContain("`attest compile` works here today");
-    expect(out).not.toContain("brew install shuru");
+    expect(out).not.toContain("brew install superhq-ai/tap/shuru");
     expect(out).not.toContain("attest-base/build.sh");
     const readme = readFileSync(join(projectDir, "tests", "bdd", "README.md"), "utf8");
-    expect(readme).not.toContain("brew install shuru");
+    expect(readme).not.toContain("brew install superhq-ai/tap/shuru");
     expect(readme).not.toContain("attest-base/build.sh");
     expect(readme).toContain("registers **no** session backend");
   });
@@ -443,10 +443,10 @@ describe("attest init scaffold emission", () => {
     // Homebrew publishes no ARM64 Linux build, so a `brew install` line here would fail.
     const install = "curl -fsSL https://raw.githubusercontent.com/superhq-ai/shuru/main/install.sh";
     expect(out).toContain(install);
-    expect(out).not.toContain("brew install shuru");
+    expect(out).not.toContain("brew install superhq-ai/tap/shuru");
     const readme = readFileSync(join(projectDir, "tests", "bdd", "README.md"), "utf8");
     expect(readme).toContain(install);
-    expect(readme).not.toContain("brew install shuru");
+    expect(readme).not.toContain("brew install superhq-ai/tap/shuru");
     expect(readme).toContain("node_modules/@sageox/attest/scripts/attest-base/build.sh");
   });
 
@@ -460,10 +460,10 @@ describe("attest init scaffold emission", () => {
 
     const install = "curl -fsSL https://raw.githubusercontent.com/superhq-ai/shuru/main/install.sh";
     expect(out).toContain(install);
-    expect(out).not.toContain("brew install shuru");
+    expect(out).not.toContain("brew install superhq-ai/tap/shuru");
     const readme = readFileSync(join(projectDir, "tests", "bdd", "README.md"), "utf8");
     expect(readme).toContain(install);
-    expect(readme).not.toContain("brew install shuru");
+    expect(readme).not.toContain("brew install superhq-ai/tap/shuru");
     expect(readme).toContain("node_modules/@sageox/attest/scripts/attest-base/build.sh");
     // A user who can open /dev/kvm is not sent to fix access they already have.
     expect(out).not.toContain(KVM_GROUP_COMMAND);
@@ -516,7 +516,7 @@ describe("attest init scaffold emission", () => {
       .join("\n");
     expect(code).not.toContain("useSessionProvider");
     expect(app).toContain("scaffolded on darwin-x64,");
-    expect(out).not.toContain("brew install shuru");
+    expect(out).not.toContain("brew install superhq-ai/tap/shuru");
   });
 
   it("initOnLinuxWithKvmButACpuShuruDoesNotBuildForStaysUnsupported", async () => {
