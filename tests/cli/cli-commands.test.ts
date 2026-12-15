@@ -1774,11 +1774,11 @@ aliases:
     );
     expect(code).toBe(0);
     expect(out).toContain("created tests/bdd/attest.server.ts");
-    expect(out).not.toContain("brew install superhq-ai/tap/shuru");
+    expect(out).not.toContain("brew tap superhq-ai/tap");
     expect(out).not.toContain("attest-base/build.sh");
     expect(out).toContain("npx --no-install attest compile");
     expect(readFileSync(join(dir, "tests", "bdd", "README.md"), "utf8")).not.toContain(
-      "brew install superhq-ai/tap/shuru",
+      "brew tap superhq-ai/tap",
     );
     runCliOk(dir, ["compile", "--app", "tests/bdd"]);
     const exec = runCli(dir, ["exec", "--app", "tests/bdd"]);
