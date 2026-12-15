@@ -394,9 +394,18 @@ describe("plain HTTP under an armed allowlist", () => {
     expect(refusal).toBeDefined();
     expect(refusal).toContain("no network access");
     expect(refusal).toContain("http://192-168-0-17.sslip.io:3000");
-    expect(refusal).toContain("http://other.example.com/");
     expect(refusal).toContain("allowAllHosts: true");
     expect(refusal).not.toContain("TLS SNI");
+  });
+
+  it("leavesHttpDataInStepBodiesAloneUnderDenyAll: an offline page may type a URL", () => {
+    expect(
+      webPlainHttpRefusal({
+        session: session(),
+        baseUrl: "file:///fixtures/index.html",
+        plans: plans([{ surface: "web", body: { value: "http://example.com" } }]),
+      }),
+    ).toBeUndefined();
   });
 
   it("leavesLocalAndHttpsTargetsUnderDenyAllToTheBackend", () => {

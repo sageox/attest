@@ -268,8 +268,8 @@ function isLocalTarget(value: string): boolean {
  * DNS inside the VM; this is the default for a model-free scaffold whose app
  * is a plain-HTTP dev server.
  *
- * Inspects the run's `baseUrl` and absolute `http://` values in the compiled
- * plans' web-surface step data. A runtime redirect or a dynamically built
+ * Inspects the run's `baseUrl` and, under an armed allowlist, absolute
+ * `http://` values in the compiled plans' web-surface step data. A runtime redirect or a dynamically built
  * target is not visible here; `webConfig.timeoutMs` turns that hang into a
  * timeout.
  */
@@ -279,10 +279,15 @@ export function webPlainHttpRefusal(input: WebPlainHttpPreflight): string | unde
 
   const found = new Set<string>();
   plainHttpUrlsIn(input.baseUrl, found);
-  for (const plan of input.plans) {
-    for (const step of plan.plan.steps) {
-      if (step.call.surface !== "web") continue;
-      plainHttpUrlsIn(step.body ?? null, found);
+  // Under deny-all only `baseUrl` is judged: a step body can carry an http URL
+  // as data, such as text typed into a form on an offline `file://` page, and
+  // a navigation there fails fast at DNS rather than hanging.
+  if (!denyAll) {
+    for (const plan of input.plans) {
+      for (const step of plan.plan.steps) {
+        if (step.call.surface !== "web") continue;
+        plainHttpUrlsIn(step.body ?? null, found);
+      }
     }
   }
   const targets = denyAll ? [...found].filter((t) => !isLocalTarget(t)) : [...found];
