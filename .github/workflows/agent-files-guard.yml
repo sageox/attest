@@ -22,7 +22,7 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - uses: sageox/.github/actions/agent-files-guard@main
+      - uses: sageox/.github/actions/agent-files-guard@5b2d9af00c011ab8252db94a3fd0489a33c2f5e1 # sageox/.github PR 1 head; repin to main once merged
         with:
           # Org secret with read:org, so commits by private SageOx members count as trusted.
           members-token: ${{ secrets.AGENT_GUARD_MEMBERS_TOKEN }}
