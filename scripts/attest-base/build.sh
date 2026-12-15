@@ -38,7 +38,7 @@ command -v shuru >/dev/null 2>&1 || {
   install_hint=""
   case "$host_desc" in
     "Darwin arm64")
-      install_hint="brew tap superhq-ai/tap && brew install shuru"
+      install_hint="brew tap superhq-ai/tap && brew install superhq-ai/tap/shuru"
       ;;
     "Linux aarch64" | "Linux arm64" | "Linux x86_64")
       # The microVM boots through KVM, so a container or nested guest with no

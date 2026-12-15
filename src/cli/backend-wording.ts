@@ -8,7 +8,12 @@
 export const SHURU_PLATFORM_LIMIT =
   "Apple Silicon macOS, or ARM64 Linux or x86-64 Linux with `/dev/kvm`";
 
-export const SHURU_INSTALL_COMMAND = "brew tap superhq-ai/tap && brew install shuru";
+/**
+ * Fully qualified on purpose: Homebrew 6+ refuses `brew install shuru` from an
+ * untrusted tap, and a qualified install trusts only this formula
+ * (https://docs.brew.sh/Tap-Trust). Older Homebrew accepts the same command.
+ */
+export const SHURU_INSTALL_COMMAND = "brew tap superhq-ai/tap && brew install superhq-ai/tap/shuru";
 
 /** The only route on Linux, where Homebrew publishes no build. */
 export const SHURU_INSTALL_FALLBACK_COMMAND =
