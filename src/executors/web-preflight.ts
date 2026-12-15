@@ -245,33 +245,61 @@ function plainHttpUrlsIn(value: JsonValue | undefined, found: Set<string>): void
   }
 }
 
+/** Loopback and unspecified hosts resolve to the session itself, so deny-all
+ *  does not block them; the backend judges whether they are reachable. */
+function isLocalTarget(value: string): boolean {
+  const host = new URL(value).hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  return (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host === "::1" ||
+    host === "::" ||
+    host === "0.0.0.0" ||
+    host.startsWith("127.")
+  );
+}
+
 /**
- * The refusal a real web run earns for pointing plain-HTTP traffic into an
- * armed allowlist (`allowHosts` non-empty), or `undefined`. The allowlist
+ * The refusal a real web run earns for plain-HTTP traffic it cannot deliver,
+ * or `undefined`. Under an armed allowlist (`allowHosts` non-empty) the list
  * matches TLS SNI, so a plain-HTTP request to an allowlisted host hangs
- * instead of failing.
+ * instead of failing. Under deny-all (empty list, no `allowAllHosts`) a
+ * non-local target is unreachable by contract (ADR-004 D6) and would fail at
+ * DNS inside the VM; this is the default for a model-free scaffold whose app
+ * is a plain-HTTP dev server.
  *
- * Inspects the run's `baseUrl` and absolute `http://` values in the compiled
- * plans' web-surface step data. A runtime redirect or a dynamically built
+ * Inspects the run's `baseUrl` and, under an armed allowlist, absolute
+ * `http://` values in the compiled plans' web-surface step data. A runtime redirect or a dynamically built
  * target is not visible here; `webConfig.timeoutMs` turns that hang into a
  * timeout.
  */
 export function webPlainHttpRefusal(input: WebPlainHttpPreflight): string | undefined {
-  if (input.session.allowHosts.length === 0) return undefined;
+  if (input.session.allowAllHosts === true) return undefined;
+  const denyAll = input.session.allowHosts.length === 0;
 
-  const targets = new Set<string>();
-  plainHttpUrlsIn(input.baseUrl, targets);
-  for (const plan of input.plans) {
-    for (const step of plan.plan.steps) {
-      if (step.call.surface !== "web") continue;
-      plainHttpUrlsIn(step.body ?? null, targets);
+  const found = new Set<string>();
+  plainHttpUrlsIn(input.baseUrl, found);
+  // Under deny-all only `baseUrl` is judged: a step body can carry an http URL
+  // as data, such as text typed into a form on an offline `file://` page, and
+  // a navigation there fails fast at DNS rather than hanging.
+  if (!denyAll) {
+    for (const plan of input.plans) {
+      for (const step of plan.plan.steps) {
+        if (step.call.surface !== "web") continue;
+        plainHttpUrlsIn(step.body ?? null, found);
+      }
     }
   }
-  if (targets.size === 0) return undefined;
+  const targets = denyAll ? [...found].filter((t) => !isLocalTarget(t)) : [...found];
+  if (targets.length === 0) return undefined;
 
   return [
-    `this run drives web scenarios with a real browser under a declared network allowlist (${input.session.allowHosts.join(", ")}), but it targets plain HTTP: ${[...targets].join(", ")}.`,
-    "The allowlist is enforced against TLS SNI, so it governs HTTPS only — a plain-HTTP request to an allowlisted host hangs silently instead of failing, and the run would die as an opaque timeout inside a booted VM.",
+    denyAll
+      ? `this run drives web scenarios with a real browser, but its session declares no network access (\`session.allowHosts\` is empty) and it targets plain HTTP: ${targets.join(", ")}.`
+      : `this run drives web scenarios with a real browser under a declared network allowlist (${input.session.allowHosts.join(", ")}), but it targets plain HTTP: ${targets.join(", ")}.`,
+    denyAll
+      ? "A session with no network cannot reach that host, so the first navigation would fail at DNS inside a booted VM."
+      : "The allowlist is enforced against TLS SNI, so it governs HTTPS only — a plain-HTTP request to an allowlisted host hangs silently instead of failing, and the run would die as an opaque timeout inside a booted VM.",
     "remedy: serve the app under test over HTTPS and keep the allowlist armed (the recommended posture);",
     "or declare `session: { allowAllHosts: true }` and remove the `allowHosts` entries (unrestricted egress, recorded honestly as `network.unrestricted` in the run report);",
     "or pass --dry-run to run the web scenarios through the deterministic simulator instead.",

@@ -304,10 +304,7 @@ describe("attest init scaffold emission", () => {
     expect(await initCommand(opts(), { platform: { os: "darwin", arch: "arm64" } })).toBe(0);
     const app = readFileSync(join(projectDir, "tests", "bdd", "attest.server.ts"), "utf8");
     expect(app).toContain('import { shuruProvider } from "@sageox/attest/backends/shuru";');
-    expect(app).toContain("app.useSessionProvider(");
-    expect(app).toContain(
-      'secrets: { ANTHROPIC_API_KEY: { env: "ANTHROPIC_API_KEY", hosts: ["api.anthropic.com"] } }',
-    );
+    expect(app).toContain("app.useSessionProvider(shuruProvider({}));");
     // Parsed strictly: losing `private: true` from the template would make every scaffolded
     // project publishable.
     const pkg = GeneratedPackageJsonSchema.parse(
@@ -317,6 +314,7 @@ describe("attest init scaffold emission", () => {
     expect(pkg.private).toBe(true);
     expect(pkg.dependencies["@sageox/attest"]).toBe(`^${ATTEST_VERSION}`);
     expect(pkg.type).toBe("module");
+    expect(out).toContain("\n  1. npm install\n");
     expect(out).toContain("brew tap superhq-ai/tap && brew install shuru");
     expect(out).not.toContain("ANTHROPIC_API_KEY");
     expect(out).toContain("the web sample is opt-in");
@@ -368,12 +366,23 @@ describe("attest init scaffold emission", () => {
         "utf8",
       ),
     ).toContain("  @web\n  Scenario: Robin opens the app's home page");
-    expect(appTs).toContain(
-      'app.registerExecutor(webExecutor, { model: "anthropic/claude-sonnet-5" });',
+    // A model, an approved key name or a provider host in executable code would
+    // make the first real web run demand a key (issue #53); the opt-in recipe
+    // lives in comments only.
+    const appCode = appTs
+      .split("\n")
+      .filter((line) => !line.trimStart().startsWith("//"))
+      .join("\n");
+    expect(appCode).toContain("app.registerExecutor(webExecutor);");
+    expect(appCode).toContain("session: { baseUrl: appUrl, allowHosts },");
+    expect(appCode).toContain("const allowHosts: string[] = [];");
+    expect(appCode).not.toMatch(/model|secretNames|ANTHROPIC|api\.anthropic\.com/);
+    expect(appTs).toContain('model: "anthropic/claude-sonnet-5"');
+    const pagesDriver = readFileSync(
+      join(projectDir, "tests", "bdd", "acceptance", "drivers", "web", "pages.ts"),
+      "utf8",
     );
-    expect(appTs).toContain('secretNames: ["ANTHROPIC_API_KEY"]');
-    expect(appTs).toContain("session: { baseUrl: appUrl, allowHosts, secretNames");
-    expect(appTs).toContain('const allowHosts = ["api.anthropic.com"];');
+    expect(pagesDriver).not.toMatch(/kind: "(act|extract)"/);
     expect(appTs).not.toMatch(/^[^/]*allowAllHosts: true/m);
     expect(appTs).toContain("baseUrl: appUrl");
     expect(appTs).toContain('process.env.APP_URL ?? `http://${lanHostname() ?? "localhost"}:3000`');
@@ -564,6 +573,10 @@ describe("attest init scaffold emission", () => {
 
     expect(await initCommand(opts(), { platform: { os: "darwin", arch: "arm64" } })).toBe(0);
     expect(readFileSync(join(projectDir, "package.json"), "utf8")).toBe(manifest);
+    // `npm install` against a kept manifest installs everything except Attest,
+    // and the next step then fails on a missing node_modules/@sageox/attest.
+    expect(out).toContain("\n  1. npm add @sageox/attest\n");
+    expect(out).not.toContain("npm install");
     expect(err).toContain("was NOT modified");
     expect(err).toContain(`"@sageox/attest": "^${ATTEST_VERSION}"`);
     expect(err).toContain("Keep your project's current module type.");
@@ -719,10 +732,7 @@ describe("attest init write atomicity under a failing write", () => {
     expect(out).toContain("created tests/bdd/attest.server.ts");
     expect(out).toContain("kept tests/bdd/README.md (already present)");
     const app = readFileSync(appPath, "utf8");
-    expect(app).toContain("app.useSessionProvider(");
-    expect(app).toContain(
-      'secrets: { ANTHROPIC_API_KEY: { env: "ANTHROPIC_API_KEY", hosts: ["api.anthropic.com"] } }',
-    );
+    expect(app).toContain("app.useSessionProvider(shuruProvider({}));");
     expect(app.endsWith("export default app;\n")).toBe(true);
   });
 
