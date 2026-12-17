@@ -5,23 +5,24 @@
 **Decision Makers:** Attest maintainers (proposed)
 **Related:** [ADR-003](003-runner-semantics-are-contract-not-configuration.md) (behavior is contract, not a flag), [ADR-004](004-backend-adapters-are-swappable-behind-one-contract.md) (the session request), [ADR-006](006-chromium-ships-in-the-attest-base-image.md) (the browser), [ADR-007](007-the-runner-is-the-single-writer-of-an-event-journal.md) (the journal), [ADR-008](008-executor-package-platform.md) (real devices ship as executor packages)
 
-**In one line:** a project declares its devices once, every web scenario then runs on each of them, and the
-report shows the step where the devices' experiences split.
+**In one line:** a project lists the device profiles its suite runs on, every web scenario then runs once on each,
+and the report shows the step where the devices' experiences split.
 
 | You get | Through |
 |---|---|
-| Every web scenario on every device, with nothing to remember | D1 to D3 |
+| Every web scenario on every listed profile, with nothing to remember | D1 to D3 |
 | One driver path, or one per device where the product differs | D4 |
 | A report that names the step where devices split | D5, D6 |
-| A failed full run when a device-only control is never used | D7 |
-| Tablet width and dark mode as extra screenshots | D8 |
+| A failed full run when a control some device lacks is never used where it shows | D7 |
+| Wide and dark screenshots without extra runs | D8 |
 | One person's computer and phone in one journey, as two real browsers | D9 |
 
 | Term | Meaning here |
 |---|---|
-| **Device** | A declared way of using the page: viewport, input (mouse or touch), optional user agent. Each runs scenarios. |
-| **View** | A look-only variation (tablet width, dark scheme). Captured as a screenshot, never run. |
+| **Device profile** | A built-in shape a persona's browser presents as: `desktop` or `phone`, since 0.2.0. Each runs scenarios. |
+| **View** | A look-only variation, such as a wide page or a dark scheme. Captured as a screenshot, never run. |
 | **Control inventory** | What one web step's page offered and sent, recorded per device (D5). |
+| **Control identity** | The page, container, role and accessible name that say two controls are the same one (D7). |
 | **Full run** | An `attest exec` over the whole corpus, with no tag or path filter. |
 
 ## Context
@@ -29,14 +30,18 @@ report shows the step where the devices' experiences split.
 One web app often gives a phone and a computer different experiences: other controls, other fields, other
 requests. The paths can differ completely, so a suite that walks one of them passes while the other is broken.
 
-Attest drives one browser shape per session: the default viewport, headless, with no hover and no pointer. That
-shape is neither a phone nor a computer, so a page's `(hover: hover) and (pointer: fine)` rules draw for nobody.
+Since 0.2.0 a persona's browser can present as `desktop` or `phone`, chosen per persona in the web executor's
+config (`browser.device`, `browser.devices`). That gives a journey real devices, such as a computer handing off to
+a phone.
+
+It does not test both experiences. Each persona keeps one device for the whole suite, so each scenario walks the
+one experience the config's author picked.
 
 | What suites do today | What it misses |
 |---|---|
-| Rewrite the page's media rules in the page to ask "would this draw on a phone?" | Never presses the phone's controls |
-| Fetch the page with a phone's user agent from the command line | Reads markup; renders and taps nothing |
-| Copy a scenario and tag it `@phone` | Depends on someone remembering, for every new scenario |
+| Leave personas unpinned | The guest's 1288x711 shape with no pointer or hover: neither experience |
+| Pin a persona to `phone` | Every scenario with that persona runs on the phone only; the desktop path goes untested |
+| Copy a scenario for a second persona pinned to the other device | Depends on someone remembering, for every new scenario |
 
 ### Prior art
 
@@ -47,39 +52,45 @@ shape is neither a phone nor a computer, so a page's `(hover: hover) and (pointe
 | Percy widths | One DOM snapshot re-rendered at several widths | The other device's controls are never pressed; script that reads the device never re-runs |
 
 **The observation these leave out:** tools compare devices by pixels, and layouts differ by design. What breaks a
-journey is a control, field or request that exists on one device only, and those compare cleanly as data.
+journey is a control, field or request that some device lacks, and those compare cleanly as data.
 
 ## Decision
 
-### Devices run every scenario (D1 to D3)
+### Every scenario runs on every listed profile (D1 to D3)
 
-- **D1. Devices are declared once per project,** in the app file. A project that declares none keeps today's single
-  browser, unchanged.
-- **D2. Every web scenario runs on every declared device.** The compiler expands a scenario into one scenario
-  instance per device, as it does an outline row. A scenario is a web scenario when any step calls the `web` surface.
-- **D3. A scenario skips a device only through a declared device tag with a reason.** `attest compile --strict`
-  fails an undeclared device tag or an empty reason.
+- **D1. A project lists the profiles its suite runs on,** in `browser.runOn`. Profiles stay the built-ins: this
+  ADR adds no raw viewport. Without `runOn`, `device` and `devices` behave exactly as they do now.
+- **D2. Every web scenario runs once per listed profile.** The compiler expands it into one scenario instance per
+  profile, as it does an outline row. A persona pinned in `browser.devices` keeps its device in every instance.
+- **D3. A scenario skips a profile only through a declared limit with a reason.** `attest compile --strict` fails
+  an undeclared device tag or an empty reason. Registering `runOn` beside `device` is refused.
 
 ```ts
-app.registerDevices({
-  computer: { width: 1440, height: 900, input: "mouse" },
-  phone: { width: 390, height: 844, input: "touch", userAgent: "ios-safari" },
+app.registerExecutor(webExecutor, {
+  browser: {
+    runOn: ["desktop", "phone"], // every web scenario, once per profile
+    devices: { riley: "phone" }, // a pinned persona keeps its device in every instance
+    limits: {
+      "desktop-only": { runOn: ["desktop"], reason: "Operators work at a desk" },
+    },
+  },
 });
-app.registerDeviceTag("computer-only", { devices: ["computer"], reason: "Operators work at a desk" });
 ```
 
 ```gherkin
-Scenario: The owner deletes the list       # runs on computer AND phone; nothing to write
+Scenario: The owner deletes the list       # runs on desktop AND phone; nothing to write
 
-@computer-only
-Scenario: The operator exports a report    # the tag's reason is in the app file
+@desktop-only
+Scenario: The operator exports a report    # the limit's reason is in the app file
 ```
+
+A scenario is a web scenario when any of its steps calls the `web` surface.
 
 ### Drivers choose the path (D4)
 
-- **D4. A verb sees its device, and a per-device verb never falls back.** `ctx.device` carries the id, input and
-  viewport. A verb is a function (one path for every device) or an object keyed by device id.
-- **A missing key fails the step** with `attest.device.no_path`. A computer path that happens to pass on a phone
+- **D4. A verb sees its device, and a per-device verb never falls back.** `ctx.device` carries the profile name. A
+  verb is a function (one path for every device) or an object keyed by profile name.
+- **A missing key fails the step** with `attest.device.no_path`. A desktop path that happens to pass on a phone
   would hide the phone's own path.
 
 ```ts
@@ -88,9 +99,9 @@ import type { VerbContext } from "@sageox/attest";
 export const verbs = {
   // the same controls on every device: one path
   async openList(ctx: VerbContext) { /* … */ },
-  // a menu on a computer, a bottom sheet on a phone
+  // a menu on a desktop, a bottom sheet on a phone
   deleteList: {
-    async computer(ctx: VerbContext) { /* open the ⋯ menu, press Delete */ },
+    async desktop(ctx: VerbContext) { /* open the ⋯ menu, press Delete */ },
     async phone(ctx: VerbContext) { /* open the ⋯ sheet, press Delete */ },
   },
 };
@@ -102,27 +113,37 @@ export const verbs = {
   journal event (ADR-007) and passes through the existing redaction before it is written.
 - **D6. The report compares devices step by step.** Each device runs the same step text, so steps align. A scenario
   is `uniform`, or it `splits at step N` with the difference named.
-- **D7. A device-only control that no scenario uses on that device fails a full run** with
-  `attest.device.uncovered_control`. A filtered run reports it but does not fail.
+- **D7. A control that some device lacks must be used on every device that shows it.** Otherwise a full run fails
+  with `attest.device.uncovered_control`, naming the device. A filtered run reports it but does not fail.
 
 | A control inventory holds | Never |
 |---|---|
-| Controls you can see and use: role and accessible name | Field values or request body values |
+| Controls you can see and use, each with its control identity | Field values or request body values |
 | Fields: name, type, required, input mode | Text beyond accessible names |
 | What the step sent: form action and method, request method and path, field and body key names | Position, size or wrapping (screenshots cover those) |
 
 | The comparison finds | The report says |
 |---|---|
 | The same inventory at every step | `uniform`: one verb path serves every device, and every device still runs |
-| A difference from step N | `splits at step N`: the phone has the `Reason` field, the computer does not |
-| A control on one device that no scenario on that device acts on | `uncovered_control`, naming the control and the step that first showed it |
+| A difference from step N | `splits at step N`: the phone has the `Reason` field, the desktop does not |
+| A control some device lacks, never used on a device that shows it | `uncovered_control`, naming the control, the device and the step that first showed it |
 
 <details>
-<summary>Why "device-only and unused" is the gate, and how a project adopts it</summary>
+<summary>How a control is matched, and how a project adopts the gate</summary>
 
-**The gate:** a control is device-only when it appears in one device's inventory and in no other device's inventory
-at the same step. It is used when any action in any scenario on that device targeted it. A control missing from
-every device's runs is an ordinary coverage gap, not this ADR's concern.
+**A control's identity** is its page, its container, its role and its accessible name. The page is the URL path
+without query or fragment, with id-like segments (UUIDs, long hex or digit runs) replaced by `*`.
+
+**The container** is the nearest form, by its action, or else the nearest landmark, by its role and name.
+
+**A use counts only for the same identity:** an action's target must have that identity when it acts. A `Save`
+pressed on `/settings` never covers a phone-only `Save` on `/profile`.
+
+**Two controls with one identity on one page** are reported as ambiguous, and neither counts as used. The gate errs
+toward reporting a gap, never toward missing one.
+
+**A control differs** when at least one other device lacks it at the same step. With three profiles, a field on the
+phone and a tablet but not the desktop must be used on the phone and on the tablet.
 
 **Only a full run can judge,** since coverage spans the whole corpus. A run filtered by tag or path reports what it
 found and never fails on it.
@@ -132,23 +153,25 @@ corpus. A new gap fails the run; the baseline may only shrink.
 
 </details>
 
-### Look-only views, journeys across devices, fidelity (D8 to D10)
+### Look-only views and journeys across devices (D8, D9)
 
-- **D8. A view changes only how a page looks: it is captured, never run.** A tablet width or a dark scheme is a
-  view. At each step the web executor re-captures the screenshot under each view, then restores the device.
-- **D9. A step can name a persona's other device** ("on Sam's phone"). That persona gets a second session with that
-  profile and its own cookies. A scenario that names devices pins them and is not expanded.
-- **D10. A session proves its shape before its first step.** It checks the viewport and the `(hover)` and
-  `(pointer)` media answers against the profile. A mismatch fails the session with `attest.device.profile_mismatch`.
+- **D8. A view changes only how a page looks: it is captured, never run.** Views are built in, as profiles are.
+- **At each step** the web executor re-captures the screenshot under each view (a wide page, a dark scheme), then
+  restores the profile.
+- **D9. One persona can use two devices in one scenario.** A step that names a persona's other device ("on Sam's
+  phone") gets that persona a second session with that profile and its own cookies.
+- **A scenario that names devices pins them** and is not expanded. Today `browser.devices` gives a persona one
+  device for the whole suite.
 
-**The rule between D2 and D8:** a variation that changes *how you use the page* is a device and gets its own run. A
-variation that only changes *how it looks* is a view and gets a screenshot.
+**The rule between D2 and D8:** a variation that changes *how you use the page* is a profile and gets its own run.
+A variation that only changes *how it looks* is a view and gets a screenshot.
 
 ## Consequences
 
 ### Positive
 
-- **Write once, run everywhere:** no one has to remember to cover the phone. A new scenario gets every device.
+- **Write once, run everywhere:** no one has to remember to cover the phone. A new scenario gets every profile.
+- **Built on 0.2.0's profiles:** no new device shapes and no raw viewport, so a profile's facts still agree.
 - **The divergence is a finding,** not a guess: the report names the step where the experiences split.
 - **A phone-only field that nothing tests fails the run** instead of shipping untested.
 - **Journeys across devices are real:** two browsers, one person, separate cookies.
@@ -161,28 +184,35 @@ variation that only changes *how it looks* is a view and gets a screenshot.
   executor package (ADR-008) satisfies the same profile.
 - **Every web step writes an inventory,** which adds to evidence volume.
 - **Drivers grow per-device paths** where the product differs. That is the honest cost of a product that differs.
+- **Identity is a heuristic:** a page whose ids don't look like ids, or a name built from scenario data, reads as a
+  different control. That reports a false gap, never hides a real one.
 
 ### Constraints
 
-- With two or more devices declared, a web scenario MUST run on every device unless a declared device tag with a
-  non-empty reason limits it.
+- With `runOn` set, a web scenario MUST run on every listed profile unless a declared limit with a non-empty reason
+  limits it.
+- A persona pinned in `browser.devices` MUST keep its device in every instance. `runOn` and `device` MUST NOT both
+  be set.
 - A per-device verb MUST NOT run another device's path when its own key is missing.
+- A use MUST count only for a control with the same identity; controls sharing an identity on one page MUST count
+  as unused.
 - An inventory MUST NOT hold field values or body values, and MUST pass through the run's redaction first.
 - New journal events and report fields MUST be additive, so readers of today's documents keep working.
 - A filtered run MUST NOT fail on `uncovered_control`.
-- A session whose shape does not match its profile MUST fail before its first step.
 
 ## Alternatives Considered
 
 | Alternative | Why not |
 |---|---|
+| Keep one device per persona (0.2.0 as is) | Covers journeys between people's devices, but each scenario still walks one experience |
 | Opt-in device tags (`@phone`) | Coverage depends on someone remembering; that is the failure this ADR exists to remove |
 | One run, each step re-rendered at every width (Percy-style) | Shows every page at every size but never presses the other device's controls, and pages a server picks by user agent never change. Kept as D8 for look-only variations |
 | Comparing devices by pixel diff | Layouts differ by design, so every page would differ; inventories compare cleanly |
-| A device column in each Scenario Outline | Works today, but it is opt-in and scatters the device list across every feature |
+| Usage matched by role and name alone | A `Save` on one page would cover a different `Save` on another, so the gate would miss real gaps |
 | Running each device only on some runs | A phone regression could hide for days; the gaps move between runs |
 
 ## References
 
+- [Choose the device a persona's browser presents as](../guides/web-actions.md#choose-the-device-a-personas-browser-presents-as) (0.2.0)
 - Playwright, [Projects](https://playwright.dev/docs/test-projects) and [Emulation](https://playwright.dev/docs/emulation)
 - Chromatic, [Modes](https://www.chromatic.com/docs/modes/)
