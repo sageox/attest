@@ -93,7 +93,7 @@ A scenario is a web scenario when any of its steps calls the `web` surface.
 
 - **D4. A verb sees its device, and a per-device verb never falls back.** `ctx.device` carries the profile name. A
   verb is a function (one path for every device) or an object keyed by profile name.
-- **A missing key fails the step** with `attest.device.no_path`. A desktop path that happens to pass on a phone
+- **A missing key fails the step** with `attest.device.no-path`. A desktop path that happens to pass on a phone
   would hide the phone's own path.
 
 ```ts
@@ -117,7 +117,7 @@ export const verbs = {
 - **D6. The report compares devices step by step.** Each device runs the same step text, so steps align. A scenario
   is `uniform`, or it `splits at step N` with the difference named.
 - **D7. A control that some device lacks must be used on every device that shows it.** Otherwise a full run fails
-  with `attest.device.uncovered_control`, naming the device. A filtered run reports it but does not fail.
+  with `attest.device.uncovered-control`, naming the device. A filtered run reports it but does not fail.
 
 | A control inventory holds | Never |
 |---|---|
@@ -129,15 +129,21 @@ export const verbs = {
 |---|---|
 | The same inventory at every step | `uniform`: one verb path serves every device, and every device still runs |
 | A difference from step N | `splits at step N`: the phone has the `Reason` field, the desktop does not |
-| A control some device lacks, never used on a device that shows it | `uncovered_control`, naming the control, the device and the step that first showed it |
+| A control some device lacks, never used on a device that shows it | `uncovered-control`, naming the control, the device and the step that first showed it |
 
 <details>
 <summary>How a control is matched, and how a project adopts the gate</summary>
 
 **A control's identity** is its page, its container, its role and its accessible name. The page is the URL path
-without query or fragment, with id-like segments (UUIDs, long hex or digit runs) replaced by `*`.
+without query or fragment, with id-like segments templated as `:id`, exactly as the run map templates routes
+(`/lists/:id`, `team_:id`).
 
-**The container** is the nearest form, by its action, or else the nearest landmark, by its role and name.
+**The container** is the nearest of: a form, by its action path; a named `dialog` or `alertdialog`; a `menu`,
+`menubar` or `listbox`; the nearest landmark, by its role and name; else none.
+
+**Page chrome is shared:** a control inside `banner`, `navigation` or `contentinfo` belongs to every page. D6 lists
+chrome differences apart and never splits a scenario on them; D7 still gates chrome, so a phone menu must be opened
+once somewhere in the run.
 
 **A use counts only for the same identity:** an action's target must have that identity when it acts. A `Save`
 pressed on `/settings` never covers a phone-only `Save` on `/profile`.
@@ -148,23 +154,37 @@ toward reporting a gap, never toward missing one.
 **A control differs** when at least one other device lacks it at the same step. With three profiles, a field on the
 phone and a tablet but not the desktop must be used on the phone and on the tablet.
 
-**Only a full run can judge,** since coverage spans the whole corpus. A run filtered by tag or path reports what it
-found and never fails on it.
+**Only a full run can judge,** since coverage spans the whole corpus. A run is judged when it has no scope
+operands, `--tag`, `--scenario`, `--rerun` or non-default `--suite`, is not a dry run, uses a real browser, and every
+scenario instance passed. Any other run reports what it found as warnings and never fails on it.
+
+**A failed gate fails the run:** a judged run that would pass becomes `failed` (exit 4).
 
 **Adoption:** a project's first full run may find many gaps. A checked-in baseline of known gaps is part of the
-corpus. A new gap fails the run; the baseline may only shrink.
+corpus. A new gap fails the run. An entry the run no longer finds also fails it (`attest.device.baseline-stale`), so
+a fixed gap leaves the file. `attest baseline` writes every gap only when no file exists; after that it can only
+shrink it.
 
 </details>
 
 ### Look-only views and journeys across devices (D8, D9)
 
 - **D8. A view changes only how a page looks: it is captured, never run.** Views are built in, as profiles are.
-- **At each step** the web executor re-captures the screenshot under each view (a wide page, a dark scheme), then
-  restores the profile.
+- **Once per distinct screen in a session,** the web executor re-captures the screenshot under each view (a wide
+  page, a dark scheme), then restores the profile. On a phone, `wide` means landscape.
 - **D9. One persona can use two devices in one scenario.** A step that names a persona's other device ("on Sam's
   phone") gets that persona a second session with that profile and its own cookies.
 - **A scenario that names devices pins them** and is not expanded. Today `browser.devices` gives a persona one
   device for the whole suite.
+
+<details>
+<summary>Which device a D9 persona starts on, and how its run is exported</summary>
+
+- **Home device:** the persona's pin, else `browser.device`, else the first of `runOn`.
+- **Export:** one outcome per device the instance used, each with the scenario's verdict; the failure sits on the
+  device whose step failed.
+
+</details>
 
 **The rule between D2 and D8:** a variation that changes *how you use the page* is a profile and gets its own run.
 A variation that only changes *how it looks* is a view and gets a screenshot.
@@ -173,7 +193,8 @@ A variation that only changes *how it looks* is a view and gets a screenshot.
 
 - **D10. The export names each outcome's device.** With `runOn`, a `run.json` outcome carries `instance.device`, and
   each `screens.json` capture and step carries `device`. Outcome identity is the instance plus its device.
-- **Without `runOn`, nothing changes:** the export stays byte-identical.
+- **Without `runOn`, nothing changes:** the export stays byte-identical, unless one instance used two devices
+  (D9), which writes devices the same way.
 - **One run, one device extension or many devices, never both.** A run with per-outcome devices omits the
   `attest.device` run extension, which names one device for a whole run.
 - **Viewers keep devices apart.** A page holds one screen group per device, a journey is one instance on one device,
@@ -195,7 +216,8 @@ A variation that only changes *how it looks* is a view and gets a screenshot.
   within the existing capacity limits.
 - **Emulation is Chromium.** The Safari engine, real keyboards and OS share sheets stay untested until a real-device
   executor package (ADR-008) satisfies the same profile.
-- **Every web step writes an inventory,** which adds to evidence volume.
+- **Every web step writes an inventory,** which adds to evidence volume. It is stored in the journal and beside the
+  evidence, under fixed caps per step.
 - **Drivers grow per-device paths** where the product differs. That is the honest cost of a product that differs.
 - **Identity is a heuristic:** a page whose ids don't look like ids, or a name built from scenario data, reads as a
   different control. That reports a false gap, never hides a real one.
@@ -211,7 +233,7 @@ A variation that only changes *how it looks* is a view and gets a screenshot.
   as unused.
 - An inventory MUST NOT hold field values or body values, and MUST pass through the run's redaction first.
 - New journal events and report fields MUST be additive, so readers of today's documents keep working.
-- A filtered run MUST NOT fail on `uncovered_control`.
+- A run that is not judged MUST NOT fail on `uncovered-control` or `baseline-stale`.
 
 ## Alternatives Considered
 
