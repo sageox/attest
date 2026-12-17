@@ -94,6 +94,59 @@ facts have to agree with each other.
 
 A profile covers the browser the session launches, which `--dry-run` does not.
 
+### Run every scenario on each device
+
+Name the devices once and each scenario that drives the browser runs once per
+device. Reports and the exported run show one result per device.
+
+```ts
+app.registerExecutor(webExecutor, {
+  model: "anthropic/claude-sonnet-5",
+  browser: {
+    runOn: ["desktop", "phone"],
+    limits: {
+      "@desktop-only": { runOn: ["desktop"], reason: "needs a file picker" },
+    },
+  },
+});
+```
+
+| Setting | Effect |
+|---|---|
+| `runOn` | Devices every web scenario runs on. Cannot be combined with `device`. |
+| `limits` | A scenario tag narrows its scenarios to the listed devices. A reason is required. |
+| `devices` | A persona pinned here keeps its device and does not multiply the run. |
+
+An instance id gets a `-d-<device>` suffix, such as `features-signup-i0-d-phone`.
+`attest compile --strict` fails a limit whose tag matches no scenario, a limit
+with an empty reason, and a limit naming a device outside `runOn`.
+
+`ctx.device` is the profile the running session's browser presents as. Write a
+verb as an object to give each device its own path:
+
+```ts
+export const verbs = {
+  remove: {
+    desktop: async () => ({ path: "menu" }),
+    phone: async () => ({ path: "sheet" }),
+  },
+};
+```
+
+A verb with no entry for the running device fails with
+`attest.device.no-path`, naming the verb, device and scenario. There is no
+fallback to another device, so a desktop path never passes silently on a phone.
+
+<details>
+<summary>What the export carries</summary>
+
+With `runOn` set, each outcome in `run.json` and each capture and step in
+`screens.json` carries its `device`. Without it, the export is byte-identical to
+before. The run-wide `attest.device` extension is never written, and an export
+that passes it alongside per-device outcomes is refused.
+
+</details>
+
 ## Navigate, act and extract
 
 `goto` opens a URL. The browser gets `path` exactly as written, never joined

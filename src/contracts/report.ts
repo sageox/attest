@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { deviceProfileNameSchema } from "./device-profile.js";
 import { diagnosticSchema, evidenceRefSchema } from "./diagnostic.js";
 import {
   jsonObjectSchema,
@@ -219,6 +220,11 @@ export const scenarioReportSchema = z.strictObject({
   scenario: z.string().min(1),
   /** Enclosing Gherkin Rule name; null when the scenario sits under none. */
   rule: z.string().min(1).nullable(),
+  /**
+   * The device profile this instance ran on. Present only for a scenario the
+   * suite expanded per device (`browser.runOn`); absent otherwise.
+   */
+  device: deviceProfileNameSchema.optional(),
   outcome: scenarioOutcomeSchema,
   sessionStatus: runtimeEnvelopeStatusSchema,
   startedAt: z.iso.datetime(),

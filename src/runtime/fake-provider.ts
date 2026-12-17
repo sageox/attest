@@ -7,6 +7,9 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+// The guest's own resolution (host device first, then the persona's pin, then
+// the session-wide one), reused so the fake agrees with Shuru by construction.
+import { resolveSessionDevice } from "../backends/shuru/guest/stagehand-launch.js";
 import type { ProjectBundleManifest } from "../contracts/project-bundle-manifest.js";
 import type { BundleModules } from "./bundle-modules.js";
 import { loadBundle, readBundleManifest } from "./bundle.js";
@@ -107,12 +110,15 @@ export function createFakeSessionProvider(
 
   async function provisionSession(spec: SessionSpec): Promise<ProvisionedSession> {
     const { manifest, modules } = await loadOnce(spec.files);
+    const device = resolveSessionDevice(spec, manifest);
     const client = await createDaemonSession({
       sessionId: spec.sessionId,
       manifest,
       modules,
       artifactsDir: sessionArtifactsDir(options.artifactsRoot, spec),
       baseUrl: spec.baseUrl,
+      ...(device !== undefined ? { device } : {}),
+      ...(spec.scenarioName !== undefined ? { scenarioName: spec.scenarioName } : {}),
       ...(spec.env !== undefined ? { env: spec.env } : {}),
       ...(spec.secretNames !== undefined ? { secretNames: spec.secretNames } : {}),
       resolveSecret,

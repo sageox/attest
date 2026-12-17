@@ -12,6 +12,31 @@ export const deviceProfileNameSchema = z.enum(DEVICE_PROFILE_NAMES);
 
 export type DeviceProfileName = z.infer<typeof deviceProfileNameSchema>;
 
+/**
+ * The devices a suite runs on. Unique because a repeated name would expand
+ * every scenario into two identical instances with colliding outcome identity.
+ */
+export const deviceRunOnSchema = z
+  .array(deviceProfileNameSchema)
+  .min(1, "runOn must name at least one device")
+  .refine((names) => new Set(names).size === names.length, {
+    error: "runOn must not repeat a device",
+  });
+
+/**
+ * A scenario tag that narrows where its scenarios run. The reason is required
+ * so a skipped device is a written decision, never a silent omission.
+ */
+export const deviceLimitSchema = z.strictObject({
+  runOn: deviceRunOnSchema,
+  reason: z
+    .string()
+    .trim()
+    .min(1, "a limit needs a reason: say why these scenarios skip the other devices"),
+});
+
+export type DeviceLimit = z.infer<typeof deviceLimitSchema>;
+
 export interface DeviceProfile {
   viewport: { width: number; height: number };
   userAgent: string;

@@ -95,6 +95,18 @@ describe("resolveDriverRegistration", () => {
     expect(diagnostics).toEqual([]);
   });
 
+  it("registers a verb keyed by device profile and refuses a typo'd or empty one", async () => {
+    const { drivers, diagnostics } = await resolveDriverRegistration(
+      reg({ surface: surface("dv"), root: root("device-verbs/") }),
+    );
+    expect(drivers.map((d) => Object.keys(d.verbs))).toEqual([["remove"]]);
+    expect(codes(diagnostics)).toEqual([
+      "attest.drivers.invalid-verb-value",
+      "attest.drivers.invalid-verb-value",
+    ]);
+    expect(diagnostics.map((d) => d.detail?.verb)).toEqual(["empty", "typo"]);
+  });
+
   it("registers valid verbs but diagnoses non-function verbs entries (partial drop)", async () => {
     const { drivers, diagnostics } = await resolveDriverRegistration(
       reg({ surface: surface("pv"), root: root("partial-verbs/") }),

@@ -67,6 +67,8 @@ function withoutConditionals(value: JSONValue): JSONValue {
   return result;
 }
 
+// The instance without its device: the corpus enumerates these, and a device
+// only multiplies the outcomes one of them may carry.
 function instanceKey(instance: JSONObject): string {
   const scenario = instance.scenario_key as string;
   const block = instance.examples_block_ordinal;
@@ -119,11 +121,21 @@ export function validateRunSemantics(run: JSONObject): string | undefined {
       }
     }
   }
-  const seen = new Set<string>();
+  // Per instance: either one outcome with no device, or outcomes that all carry
+  // a device, each device at most once.
+  const devicesByInstance = new Map<string, Set<string | undefined>>();
   for (const outcome of run.outcomes as JSONObject[]) {
-    const key = instanceKey(outcome.instance as JSONObject);
+    const instance = outcome.instance as JSONObject;
+    const key = instanceKey(instance);
+    const device = instance.device as string | undefined;
     if (!expected.has(key)) return `unknown outcome ${key}`;
-    if (seen.has(key)) return `duplicate outcome ${key}`;
+    const devices = devicesByInstance.get(key) ?? new Set<string | undefined>();
+    if (devices.has(device))
+      return `duplicate outcome ${device === undefined ? key : `${key} on ${device}`}`;
+    if (devices.size > 0 && (device === undefined || devices.has(undefined)))
+      return `mixed device and device-less outcomes for ${key}`;
+    devices.add(device);
+    devicesByInstance.set(key, devices);
     // The status rules, C1 controls, and the failure byte bound come from the
     // publication server's outcome validation;
     // the schema states none of them.
@@ -146,9 +158,15 @@ export function validateRunSemantics(run: JSONObject): string | undefined {
       outcome.reason === undefined
     )
       return `${String(outcome.status)} outcome ${key} has no reason`;
-    seen.add(key);
   }
-  for (const key of expected) if (!seen.has(key)) return `missing outcome ${key}`;
+  for (const key of expected) if (!devicesByInstance.has(key)) return `missing outcome ${key}`;
+  // One device per run (the run extension) contradicts per-outcome devices.
+  const extensions = run.extensions as JSONObject;
+  if (
+    Object.hasOwn(extensions, "attest.device") &&
+    [...devicesByInstance.values()].some((devices) => !devices.has(undefined))
+  )
+    return "attest.device conflicts with per-outcome devices";
   return undefined;
 }
 

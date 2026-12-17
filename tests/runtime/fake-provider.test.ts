@@ -2,10 +2,11 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import type { SessionFile, SessionSpec } from "../../src/index.js";
+import { type SessionFile, type SessionSpec, generateBundle } from "../../src/index.js";
 // By source path: the fake provider is excluded from the package root and
 // from the published build (ADR-004 decision 11).
 import { createFakeSessionProvider } from "../../src/runtime/fake-provider.js";
+import { resolveBundleSessionFiles } from "../../src/runtime/index.js";
 import {
   type ContractBundleShape,
   contractBundleFiles,
@@ -208,5 +209,75 @@ describe("the fake adapter masks what it resolved before its throw leaves it", (
     expect(message).not.toContain(FAKE_SECRET);
     expect(message).toContain("<redacted-secret>");
     expect((failure as Error).stack ?? "").not.toContain(FAKE_SECRET);
+  });
+});
+
+// A bundle whose web executor pins casey to a phone in `browser.devices`, with
+// a per-device verb: the shape of a suite whose personas are all pinned, where
+// the compiler expands nothing and the session spec carries no device.
+describe("the fake provider resolves a pinned persona's device like the guest", () => {
+  function pinnedFiles(): SessionFile[] {
+    const bundleDir = freshDir("attest-fake-pinned-");
+    generateBundle({
+      bundleDir,
+      acceptanceRoot: "acceptance",
+      envAllowlist: [],
+      networkAllowlist: [],
+      drivers: [
+        {
+          surface: "web",
+          module: "list",
+          sourceUrl: new URL("../fixtures/driver-cases/device-verbs/list.ts", import.meta.url),
+        },
+      ],
+      executors: [
+        {
+          id: "web",
+          exportName: "createRuntimeWebStub",
+          config: { browser: { devices: { casey: "phone" }, device: "desktop" } },
+          evidence: {},
+          sourceUrl: new URL(
+            "../fixtures/runtime-bundle-app/executors/runtime-web-stub.ts",
+            import.meta.url,
+          ),
+        },
+      ],
+    });
+    return resolveBundleSessionFiles(bundleDir);
+  }
+
+  async function removePath(spec: Partial<SessionSpec>, persona: string) {
+    const provider = createFakeSessionProvider({
+      artifactsRoot: freshDir("attest-fake-pinned-art-"),
+    });
+    const session = await provider.provision({
+      sessionId: `pinned-${persona}`,
+      persona,
+      baseUrl: "http://sut.example.com",
+      allowHosts: [],
+      files: pinnedFiles(),
+      ...spec,
+    });
+    try {
+      return await session.client.invoke({ surface: "web", module: "list", verb: "remove" });
+    } finally {
+      await session.teardown();
+    }
+  }
+
+  it("usesThePinnedDeviceWhenTheSpecCarriesNone", async () => {
+    const envelope = await removePath({}, "casey");
+    expect(envelope.status).toBe("completed");
+    expect(envelope.data).toEqual({ path: "sheet" });
+  });
+
+  it("theSpecsDeviceWinsOverThePin", async () => {
+    const envelope = await removePath({ device: "desktop" }, "casey");
+    expect(envelope.data).toEqual({ path: "menu" });
+  });
+
+  it("fallsBackToTheSessionWideDeviceForAnUnpinnedPersona", async () => {
+    const envelope = await removePath({}, "drew");
+    expect(envelope.data).toEqual({ path: "menu" });
   });
 });

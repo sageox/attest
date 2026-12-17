@@ -1,7 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { corpusInstanceId } from "../compiler/devices.js";
 import { type CorpusSnapshot, parseCorpusSnapshot } from "../contracts/corpus-snapshot.js";
+import type { DeviceProfileName } from "../contracts/device-profile.js";
 import { type RunReport, parseRunReport } from "../contracts/report.js";
 import { CORPUS_SNAPSHOT_FILENAME } from "../events/corpus-snapshot-file.js";
 import { RUN_EVENTS_FILENAME, readRunJournalTolerant } from "../events/journal.js";
@@ -18,6 +20,8 @@ export interface FrozenRunRecord {
   durationMs: number;
   scenarios: ScenarioResult[];
   unfinished: ReadonlySet<string>;
+  /** Device of each per-device instance, finished or not; absent for a device-less one. */
+  deviceById: ReadonlyMap<string, DeviceProfileName>;
   evidence: { scenarioInstanceId: string; refs: ScenarioResult["report"]["pulledEvidence"] }[];
   incomplete: boolean;
   filename: string;
@@ -36,6 +40,13 @@ export function readFrozenRunRecord(runDir: string, allowIncomplete = false): Fr
       snapshot,
       ...report,
       unfinished: new Set(),
+      deviceById: new Map(
+        report.scenarios.flatMap((scenario) =>
+          scenario.report.device === undefined
+            ? []
+            : [[scenario.scenarioInstanceId, scenario.report.device] as const],
+        ),
+      ),
       evidence: report.scenarios.map((scenario) => ({
         scenarioInstanceId: scenario.scenarioInstanceId,
         refs: scenario.report.pulledEvidence,
@@ -71,6 +82,13 @@ export function readFrozenRunRecord(runDir: string, allowIncomplete = false): Fr
       durationMs: Math.max(0, Date.parse(last.ts) - Date.parse(started.ts)),
       scenarios,
       unfinished,
+      deviceById: new Map(
+        fold.scenarios.flatMap((scenario) =>
+          scenario.device === undefined
+            ? []
+            : [[scenario.scenarioInstanceId, scenario.device] as const],
+        ),
+      ),
       evidence: fold.scenarios.map((scenario) => ({
         scenarioInstanceId: scenario.scenarioInstanceId,
         refs: scenario.pulledRefs,
@@ -99,7 +117,10 @@ export function readFrozenRunRecord(runDir: string, allowIncomplete = false): Fr
       ),
     );
     for (const scenario of fold.scenarios) {
-      const authored = instances.get(scenario.scenarioInstanceId);
+      // The corpus snapshot mints device-less ids; a device suffix is the runner's.
+      const authored = instances.get(
+        corpusInstanceId(scenario.scenarioInstanceId, scenario.device),
+      );
       if (
         authored === undefined ||
         authored.feature !== scenario.feature ||

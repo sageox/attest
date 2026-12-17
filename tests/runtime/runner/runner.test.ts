@@ -2528,3 +2528,61 @@ describe("bounded scenario submission preserves the corpus and session lifecycle
     expect(provider.clients.size).toBe(2);
   });
 });
+
+describe("per-device scenario instances", () => {
+  function devicePlans(): ExpandedRunPlan[] {
+    return (["desktop", "phone"] as const).map((device) => ({
+      ...xplan({
+        persona: "sam",
+        feature: "features/lists.feature",
+        scenario: "Delete the list",
+        instanceId: `lists-delete-the-list-i0-1a2b3c4d-d-${device}`,
+        planId: `delete-the-list-i0-s0-d-${device}`,
+        steps: [{ call: { surface: "web", module: "list", verb: "remove" } }],
+      }),
+      device,
+    }));
+  }
+
+  it("carriesTheDeviceFromThePlanToTheSessionRequestTheJournalAndTheReport", async () => {
+    const { orch, provider } = makeOrch();
+    provider.onProvision = (client) => {
+      client.invokeImpl = async () => completedEnvelope({ ok: true });
+    };
+    const events: RunEvent[] = [];
+    const { report } = await runPlans(
+      devicePlans(),
+      baseOpts(orch, { onEvent: (e) => events.push(e) }),
+    );
+
+    expect(provider.provisionedSpecs.map((spec) => spec.device).sort()).toEqual([
+      "desktop",
+      "phone",
+    ]);
+    const started = events.flatMap((e) => (e.kind === "scenario-started" ? [e] : []));
+    expect(started.map((e) => [e.scenarioInstanceId, e.device]).sort()).toEqual([
+      ["lists-delete-the-list-i0-1a2b3c4d-d-desktop", "desktop"],
+      ["lists-delete-the-list-i0-1a2b3c4d-d-phone", "phone"],
+    ]);
+    expect(report.scenarios.map((s) => [s.scenarioInstanceId, s.report.device]).sort()).toEqual([
+      ["lists-delete-the-list-i0-1a2b3c4d-d-desktop", "desktop"],
+      ["lists-delete-the-list-i0-1a2b3c4d-d-phone", "phone"],
+    ]);
+    // the report round-trips its own strict schema with the new field
+    expect(parseRunReport(JSON.parse(JSON.stringify(report))).scenarios).toHaveLength(2);
+  });
+
+  it("writesNoDeviceKeyAnywhereForAPlanWithoutOne", async () => {
+    const { orch, provider } = makeOrch();
+    provider.onProvision = (client) => {
+      client.invokeImpl = async () => completedEnvelope({ ok: true });
+    };
+    const events: RunEvent[] = [];
+    const [first] = devicePlans();
+    const { device: _device, ...bare } = first as ExpandedRunPlan;
+    const { report } = await runPlans([bare], baseOpts(orch, { onEvent: (e) => events.push(e) }));
+    expect(provider.provisionedSpecs.every((spec) => !("device" in spec))).toBe(true);
+    expect(events.every((e) => !("device" in e))).toBe(true);
+    expect(report.scenarios.every((s) => !("device" in s.report))).toBe(true);
+  });
+});

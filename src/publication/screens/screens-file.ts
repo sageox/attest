@@ -29,6 +29,7 @@ const MAX_VIEWPORT = 16384;
 const PERSONA_SLUG = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const SURFACE_SLUG = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const ORIGIN_SLUG = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const DEVICE_SLUG = /^[a-z0-9-]{1,32}$/;
 const STRUCT_HASH = /^(?:[0-9a-f]{16})?$/;
 
 /** run.json's instance reference for one executable scenario instance. */
@@ -36,6 +37,8 @@ export interface ScreensInstance {
   scenario_key: string;
   examples_block_ordinal?: number;
   row_ordinal?: number;
+  /** Present only when the run configured `browser.runOn`. */
+  device?: string;
 }
 
 export interface ScreenCapture extends ScreensInstance {
@@ -384,6 +387,7 @@ export async function buildScreensDocument(opts: {
                     row_ordinal: instance.row_ordinal,
                   }
                 : {}),
+              ...(instance.device !== undefined ? { device: instance.device } : {}),
               // Manifest slugs are lowercase; a runner persona outside that
               // alphabet (such as a leading `_`) is represented as unnamed.
               persona: PERSONA_SLUG.test(persona) ? persona : "",
@@ -501,6 +505,7 @@ function instanceFields(instance: ScreensInstance): ScreensInstance {
           row_ordinal: instance.row_ordinal,
         }
       : {}),
+    ...(instance.device !== undefined ? { device: instance.device } : {}),
   };
 }
 
@@ -583,9 +588,11 @@ function finalizeScreensDocument(
     withIds.map((capture, index) => {
       // One route on two sites is two pages (the server rejects a mixed group).
       const site = siteKeys[index] ?? capture.origin;
+      const located = site === undefined ? capture.route : `${site}\n${capture.route}`;
       return {
         surface: capture.surface,
-        route: site === undefined ? capture.route : `${site}\n${capture.route}`,
+        // Groups never mix devices; a device-less capture keeps its old key.
+        route: capture.device === undefined ? located : `${capture.device}\n${located}`,
         dhash: capture.dhash,
         structHash: capture.struct_hash,
       };
@@ -634,6 +641,7 @@ const instanceSchema = z
     scenario_key: z.string().regex(/^[0-9a-f]{64}$/),
     examples_block_ordinal: ordinal.optional(),
     row_ordinal: ordinal.optional(),
+    device: z.string().regex(DEVICE_SLUG).optional(),
   })
   .refine(
     (instance) =>
@@ -644,6 +652,7 @@ const captureInputSchema: z.ZodType<ScreenCaptureInput> = z
     scenario_key: z.string().regex(/^[0-9a-f]{64}$/),
     examples_block_ordinal: ordinal.optional(),
     row_ordinal: ordinal.optional(),
+    device: z.string().regex(DEVICE_SLUG).optional(),
     persona: z.string().refine((value) => value === "" || PERSONA_SLUG.test(value)),
     seq: ordinal,
     step_ordinal: ordinal,
@@ -666,7 +675,7 @@ const captureInputSchema: z.ZodType<ScreenCaptureInput> = z
   .refine((capture) => capture.origin === undefined || capture.surface === "web");
 
 function instanceKey(instance: ScreensInstance): string {
-  return `${instance.scenario_key}/${instance.examples_block_ordinal ?? -1}/${instance.row_ordinal ?? -1}`;
+  return `${instance.scenario_key}/${instance.examples_block_ordinal ?? -1}/${instance.row_ordinal ?? -1}/${instance.device ?? ""}`;
 }
 
 /**

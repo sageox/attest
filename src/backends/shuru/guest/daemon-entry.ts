@@ -33,7 +33,11 @@ import { protectFixtureDirectories } from "./fixture-access.js";
 import { gateRequest } from "./request-gate.js";
 import { handleScreencastRequest } from "./screencast-route.js";
 import { createScreencastManager } from "./screencast.js";
-import { launchStagehandBrowser, resolveBrowserLaunchConfig } from "./stagehand-launch.js";
+import {
+  launchStagehandBrowser,
+  resolveBrowserLaunchConfig,
+  resolveSessionDevice,
+} from "./stagehand-launch.js";
 
 async function readJson<T>(path: string): Promise<T> {
   return JSON.parse(await readFile(path, "utf8")) as T;
@@ -112,6 +116,7 @@ async function main(): Promise<void> {
   // browser eagerly), so the hello is never answered and the host reports a
   // session provisioning failure (ADR-002 amendment).
   const launchConfig = resolveBrowserLaunchConfig(descriptor, manifest);
+  const sessionDevice = resolveSessionDevice(descriptor, manifest);
   const screencast = createScreencastManager();
   // Whether this session can ever produce a frame. A manager with nothing
   // attached is silent, not closed, so the streaming route needs this to refuse
@@ -140,6 +145,8 @@ async function main(): Promise<void> {
     env: descriptor.env,
     secretNames: descriptor.secretNames,
     ...(descriptor.baseUrl !== undefined ? { baseUrl: descriptor.baseUrl } : {}),
+    ...(sessionDevice !== undefined ? { device: sessionDevice } : {}),
+    ...(descriptor.scenarioName !== undefined ? { scenarioName: descriptor.scenarioName } : {}),
     ...(launchBrowser !== undefined ? { launchBrowser } : {}),
     // No resolveSecret override: the daemon reads the session's own
     // environment, where `shuru --secret` put the per-run placeholder token.

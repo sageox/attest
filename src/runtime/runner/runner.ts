@@ -583,6 +583,7 @@ async function runScenarioInstance(ctx: ScenarioContext): Promise<void> {
     scenario: scenarioName,
     rule: first.rule,
     personas: personaOrder,
+    ...(first.device !== undefined ? { device: first.device } : {}),
   });
 
   // Each admitted sid is recorded as its own request settles, so a signal that
@@ -598,6 +599,10 @@ async function runScenarioInstance(ctx: ScenarioContext): Promise<void> {
           scenarioInstanceId: gangKey,
           scenarioName,
           feature,
+          // Host resolves the session's device: a pinned persona keeps its pin.
+          ...(sessionDeviceOf(groupPlans, persona) !== undefined
+            ? { device: sessionDeviceOf(groupPlans, persona) }
+            : {}),
           signal: ctx.abortSignal,
           ...(ctx.env !== undefined ? { env: ctx.env } : {}),
           ...(ctx.secretNames !== undefined ? { secretNames: ctx.secretNames } : {}),
@@ -1265,4 +1270,12 @@ function defaultRegisterSignalHandler(cleanup: () => Promise<void>): () => void 
     process.off("SIGINT", handler);
     process.off("SIGTERM", handler);
   };
+}
+
+function sessionDeviceOf(
+  plans: readonly Pick<ExpandedRunPlan, "persona" | "device" | "sessionDevice">[],
+  persona: string,
+): ExpandedRunPlan["device"] {
+  const own = plans.find((plan) => plan.persona === persona);
+  return own?.sessionDevice ?? own?.device ?? plans[0]?.device;
 }

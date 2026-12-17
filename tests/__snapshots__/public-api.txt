@@ -1,4 +1,4 @@
-# @sageox/attest (306)
+# @sageox/attest (308)
 type  ActionConstructor
 type  ActionConstructors
 type  AliasCorpus
@@ -67,12 +67,14 @@ value DEFAULT_POLICY
 value defineExecutor
 value defineSurface
 type  DefineSurfaceInput
+type  DeviceVerbs
 type  Diagnostic
 type  DriverBundleModule
 type  DriverBundleSource
 type  DriverModule
 type  DriverRegistration
 type  DriverVariant
+type  DriverVerb
 type  EmailScreen
 value ENGINE_NAME
 value evaluateComparison

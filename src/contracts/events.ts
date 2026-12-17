@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { deviceProfileNameSchema } from "./device-profile.js";
 import { diagnosticSchema } from "./diagnostic.js";
 import {
   ForbiddenKeyError,
@@ -63,6 +64,11 @@ export const scenarioStartedEventSchema = z.strictObject({
   rule: z.string().min(1).nullable(),
   /** Distinct personas of the gang, in first-appearance (fan-out) order. */
   personas: z.array(pathSegmentSchema).min(1),
+  /**
+   * The device this instance ran on. Present only when the suite expanded its
+   * scenarios per device, so a journal without `browser.runOn` is unchanged.
+   */
+  device: deviceProfileNameSchema.optional(),
 });
 
 export const sessionReadyEventSchema = z.strictObject({

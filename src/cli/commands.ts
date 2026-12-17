@@ -6,6 +6,12 @@ import { dirname, join, resolve, win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { SuiteConfig } from "../app/index.js";
 import {
+  DEVICE_PROFILE_NAMES,
+  type DevicePlan,
+  corpusInstanceId,
+  devicePlanFromWebConfig,
+} from "../compiler/index.js";
+import {
   type CorpusArtifact,
   type CorpusRead,
   type CorpusTree,
@@ -224,6 +230,7 @@ export async function compileCommand(opts: CommandOptions): Promise<number> {
     const result = emitCorpus(loaded.registry.config, loaded.registry.drivers, {
       strict: opts.strict,
       onWarn: (message) => opts.stderr(`${message}\n`),
+      ...deviceOptionsOf(loaded.registry),
     });
     for (const artifact of result.artifacts) opts.stdout(`compiled ${artifact.path}\n`);
     opts.stdout(`manifest ${result.manifestPath}\n`);
@@ -535,7 +542,8 @@ export async function execCommand(cliOpts: CommandOptions): Promise<number> {
       // Matched by stable identity against the whole compiled corpus, not the
       // narrowed selection: a scenario another selector leaves out is narrowed,
       // while one that is gone from the corpus would silently never rerun.
-      const { gone, changed } = checkRerunTargets(read.all, rerun.targets);
+      const targets = foldRerunDeviceTargets(read.all, rerun.targets);
+      const { gone, changed } = checkRerunTargets(read.all, targets);
       const listed = (targets: readonly RerunTarget[]): string =>
         targets
           .map((target) => `  ${target.outcome} ${target.feature} › ${target.name}\n`)
@@ -556,11 +564,11 @@ export async function execCommand(cliOpts: CommandOptions): Promise<number> {
         );
       }
       if (gone.length > 0 || changed.length > 0) return EXIT.INFRA;
-      const wanted = new Set(rerun.targets.map(instanceKey));
+      const wanted = new Set(targets.map(instanceKey));
       selected = selected.filter((instance) => wanted.has(instanceKey(instance)));
       if (selected.length === 0) {
         opts.stderr(
-          `attest exec: --rerun ${rerun.runId}: none of its ${rerun.targets.length} ${outcomeWords(rerunOutcomes)} scenario(s) is in the selection the other selectors make — nothing to run.\n`,
+          `attest exec: --rerun ${rerun.runId}: none of its ${targets.length} ${outcomeWords(rerunOutcomes)} scenario(s) is in the selection the other selectors make — nothing to run.\n`,
         );
         return EXIT.INFRA;
       }
@@ -569,7 +577,7 @@ export async function execCommand(cliOpts: CommandOptions): Promise<number> {
       );
     }
 
-    plans = projectInstances(selected, opts.vars);
+    plans = projectInstances(selected, opts.vars, devicePlanFromWebConfig(webConfigOf(registry)));
   } catch (err) {
     // Past the gate, the only throw left is a projection that fails the RunPlan
     // contract — an authoring/compiler defect, never staleness.
@@ -1509,6 +1517,55 @@ function warmupFailureReason(report: RunReport): string {
     return fault === undefined ? first.message : `${first.message} (${fault.message})`;
   }
   return `run verdict ${report.finalizeStatus} with no failed step — session lifecycle/teardown fault (infrastructure)`;
+}
+
+function webConfigOf(registry: FinalizedRegistry): unknown {
+  return registry.executors.find((e) => e.id === "web")?.config;
+}
+
+/**
+ * A run with `browser.runOn` reports device-suffixed instance ids
+ * (`<id>-d-phone`), but the corpus holds the device-less instance. Folds each
+ * target onto its corpus id and deduplicates, so one scenario that failed on
+ * two devices is one target, not two.
+ *
+ * It reruns the instance on every device its current plan expands to, not only
+ * the failed pair: the run report keeps the device only on the full report,
+ * which `readRerunSource` (selection by instance id) does not read, and a
+ * rerun that is green on one device but never re-proved on the other is the
+ * weaker answer to "did it get fixed". A target whose id is in the corpus as
+ * recorded is left alone, so an id that merely ends in `-d-phone` is never
+ * mangled.
+ */
+export function foldRerunDeviceTargets(
+  corpus: readonly CorpusArtifact[],
+  targets: readonly RerunTarget[],
+): RerunTarget[] {
+  const known = new Set(scenarioInstances(corpus).map(instanceKey));
+  const folded = new Map<string, RerunTarget>();
+  for (const target of targets) {
+    let scenarioInstanceId = target.scenarioInstanceId;
+    if (!known.has(instanceKey(target))) {
+      for (const device of DEVICE_PROFILE_NAMES) {
+        const candidate = corpusInstanceId(target.scenarioInstanceId, device);
+        if (
+          candidate !== target.scenarioInstanceId &&
+          known.has(instanceKey({ ...target, scenarioInstanceId: candidate }))
+        ) {
+          scenarioInstanceId = candidate;
+          break;
+        }
+      }
+    }
+    const next = { ...target, scenarioInstanceId };
+    if (!folded.has(instanceKey(next))) folded.set(instanceKey(next), next);
+  }
+  return [...folded.values()];
+}
+
+function deviceOptionsOf(registry: FinalizedRegistry): { devices?: DevicePlan } {
+  const devices = devicePlanFromWebConfig(webConfigOf(registry));
+  return devices === undefined ? {} : { devices };
 }
 
 function webExecutorRegistered(registry: FinalizedRegistry): boolean {
