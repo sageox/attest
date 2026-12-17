@@ -20,6 +20,7 @@ See the [executor catalog](runner-catalog.md) for the full overview of the built
 |---|---|---|
 | [Web actions](web-actions.md) | `web` | Every browser action (`goto`, `click`, `fill`, `press`, `waitFor`, `waitForURL`, `setInputFiles`, `inspect`, `highlight`, plus opt-in AI `act` and `extract`) |
 | [What `web.*` actions guarantee](web-guarantees.md) | `web` | What a completed browser action proves, when it fails loudly, and known limits |
+| [Run on every device](devices.md) | `web` | Compare phone and desktop, the uncovered-control gate, the baseline, and one persona on two devices |
 | [CLI commands that keep running](live-cli-processes.md) | `cli` | Interactive, long-lived subprocesses (`start`, `waitFor`, `write`, `waitForExit`, `stop`) alongside browser steps |
 | [Multiple authenticated REST origins](rest-targets.md) | `rest-api` | Named REST targets, credential scopes, and `sensitiveResponse` |
 | [Session files as REST bodies](rest-file-bodies.md) | `rest-api` | Uploading declared session fixtures over HTTP without reading bytes into driver code |

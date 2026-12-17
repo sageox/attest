@@ -10,6 +10,7 @@
 
 import { randomBytes } from "node:crypto";
 import { AttestError, offense } from "../../app/errors.js";
+import type { DeviceProfileName } from "../../contracts/device-profile.js";
 import type { Diagnostic } from "../../contracts/diagnostic.js";
 import type { JsonObject } from "../../contracts/json.js";
 import type { ScenarioOutcome } from "../../contracts/report.js";
@@ -180,6 +181,8 @@ export interface RequestSessionOptions {
   scenarioInstanceId?: string;
   scenarioName?: string;
   feature?: string;
+  /** The device profile this session's scenario instance runs on (`browser.runOn`). */
+  device?: DeviceProfileName;
   /** Plain (non-sensitive) env values forwarded to the session. */
   env?: Record<string, string>;
   /** Approved secret names; the adapter resolves them (ADR-004 decision 5). */
@@ -1080,6 +1083,7 @@ export class Orchestrator {
     if (record.scenarioInstanceId !== undefined)
       spec.scenarioInstanceId = record.scenarioInstanceId;
     if (record.scenarioName !== undefined) spec.scenarioName = record.scenarioName;
+    if (opts.device !== undefined) spec.device = opts.device;
     if (opts.env !== undefined) spec.env = opts.env;
     if (opts.secretNames !== undefined) spec.secretNames = opts.secretNames;
     if (opts.allowAllHosts === true) spec.allowAllHosts = true;

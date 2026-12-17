@@ -13,11 +13,18 @@ import type { FixtureMetadata } from "../contracts/session-fixture.js";
 
 import type { AttestConfig, WarmupPlan } from "../app/config.js";
 import type { ResolvedDriver } from "../app/drivers.js";
+import type { DeviceProfileName } from "../contracts/device-profile.js";
 import { RUN_PLAN_VERSION, type RunPlanV1, parseRunPlanV1 } from "../contracts/run-plan.js";
 import { RUN_SPEC_VERSION } from "../contracts/run-spec.js";
 import type { ContentHash } from "../contracts/selection-manifest.js";
 
 import { artifactRelPath } from "./compile-corpus.js";
+import {
+  type DevicePlan,
+  deviceInstanceId,
+  devicesForScenario,
+  resolveJourneyDevices,
+} from "./devices.js";
 import { type CorpusDirs, corpusDirsFromConfig, relPosix, walkByExt } from "./discover.js";
 import { committedSelectionManifestHash } from "./manifest.js";
 import type { StepPhase } from "./parse.js";
@@ -89,6 +96,12 @@ export interface ExpandOptions {
    * RunPlans only. Keys are $VAR names (UPPERCASE).
    */
   vars?: Record<string, string>;
+  /**
+   * The web executor's device declaration. With it, each scenario instance that
+   * drives the web executor becomes one instance per device it runs on; without
+   * it nothing expands and ids are unchanged.
+   */
+  devices?: DevicePlan;
 }
 
 /**
@@ -114,6 +127,22 @@ export interface ExpandedRunPlan {
    * different feature files do not collide.
    */
   scenarioInstanceId: string;
+  /**
+   * The device this instance runs on. Present only for an instance the compiler
+   * expanded per device, whose id then ends `-d-<device>`.
+   */
+  device?: DeviceProfileName;
+  /**
+   * The device this step's persona's session launches with, when it differs
+   * from `device`: a persona pinned in `browser.devices` keeps its own.
+   */
+  sessionDevice?: DeviceProfileName;
+  /**
+   * The device this step's seat launches with, for a journey scenario (D9):
+   * the step's own phrase, else what its persona last named, else its home
+   * device. Wins over `sessionDevice` and `device`. Absent outside journeys.
+   */
+  seatDevice?: DeviceProfileName;
   /** The Gherkin step, Examples-row substituted. Report-only. */
   stepText: string;
   plan: RunPlanV1;
@@ -212,9 +241,15 @@ function slugSegment(text: string): string {
   return /^[a-z]/.test(s) ? s : `s-${s}`;
 }
 
-function planIdFor(scenario: PlanArtifactScenario, rowIdx: number | null, stepIdx: number): string {
+function planIdFor(
+  scenario: PlanArtifactScenario,
+  rowIdx: number | null,
+  stepIdx: number,
+  device?: DeviceProfileName,
+): string {
   const row = rowIdx === null ? "" : `-r${rowIdx}`;
-  return `${slugSegment(scenario.name)}-i${scenario.index}${row}-s${stepIdx}`;
+  const suffix = device === undefined ? "" : `-d-${device}`;
+  return `${slugSegment(scenario.name)}-i${scenario.index}${row}-s${stepIdx}${suffix}`;
 }
 
 // The whole acceptance-relative path, not the basename, so `auth/login.feature`
@@ -255,12 +290,24 @@ export function projectScenario(
   artifact: PlanArtifact,
   opts: ExpandOptions = {},
 ): ExpandedRunPlan[] {
-  const buildPlans = (row: Record<string, string> | null, rowIdx: number | null) =>
+  const devices =
+    opts.devices === undefined ? undefined : devicesForScenario(opts.devices, scenario);
+  if (devices?.length === 0) {
+    throw new ExpandError(
+      `scenario "${scenario.name}" in ${artifact.feature} runs on no device: its limit tags share no device with browser.runOn`,
+    );
+  }
+  const journeyDevices = resolveJourneyDevices(opts.devices, scenario);
+  const buildPlansOn = (
+    row: Record<string, string> | null,
+    rowIdx: number | null,
+    device: DeviceProfileName | undefined,
+  ) =>
     scenario.steps.map((step, stepIdx) => {
       const params = mergeParams(step.params, row, opts.vars);
       const rawPlan = {
         version: RUN_PLAN_VERSION,
-        planId: planIdFor(scenario, rowIdx, stepIdx),
+        planId: planIdFor(scenario, rowIdx, stepIdx, device),
         // The raw name is the `<header>` template; substituted so the report can
         // tell Outline rows apart.
         scenario: row ? substituteHeaders(scenario.name, row) : scenario.name,
@@ -277,17 +324,31 @@ export function projectScenario(
           `expanded RunPlan for "${scenario.name}" step "${step.stepText}" fails the RunPlan v1 contract: ${err instanceof Error ? err.message : String(err)}`,
         );
       }
+      const instanceId = scenarioInstanceIdFor(artifact.feature, scenario, rowIdx);
       return {
         persona: step.persona,
         feature: artifact.feature,
         phase: step.phase,
         rule: scenario.rule,
         l2File: step.source.l2File,
-        scenarioInstanceId: scenarioInstanceIdFor(artifact.feature, scenario, rowIdx),
+        scenarioInstanceId:
+          device === undefined ? instanceId : deviceInstanceId(instanceId, device),
+        ...(device !== undefined ? { device } : {}),
+        ...(device !== undefined &&
+        opts.devices !== undefined &&
+        Object.hasOwn(opts.devices.pinned, step.persona) &&
+        opts.devices.pinned[step.persona] !== device
+          ? { sessionDevice: opts.devices.pinned[step.persona] }
+          : {}),
+        ...(journeyDevices?.[stepIdx] !== undefined ? { seatDevice: journeyDevices[stepIdx] } : {}),
         stepText: row ? substituteHeaders(step.stepText, row) : step.stepText,
         plan,
       };
     });
+  // One instance per device, devices outermost within a row so each device's
+  // steps stay contiguous for the runner's per-instance grouping.
+  const buildPlans = (row: Record<string, string> | null, rowIdx: number | null) =>
+    (devices ?? [undefined]).flatMap((device) => buildPlansOn(row, rowIdx, device));
 
   // `row` applies to Outlines only; a mixed selection can include plain scenarios.
   if (scenario.rows === null) return buildPlans(null, null);

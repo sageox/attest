@@ -766,6 +766,8 @@ async function provisionSession(
       secretNames: [...(spec.secretNames ?? [])],
       baseUrl: spec.baseUrl,
       persona: spec.persona,
+      ...(spec.device !== undefined ? { device: spec.device } : {}),
+      ...(spec.scenarioName !== undefined ? { scenarioName: spec.scenarioName } : {}),
       ...(spec.browser !== undefined ? { browser: spec.browser } : {}),
       ...(config.perInvocationTimeoutMs !== undefined
         ? { perInvocationTimeoutMs: config.perInvocationTimeoutMs }

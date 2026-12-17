@@ -14,6 +14,7 @@ import {
   type PhaseBucketMap,
   compileParsedFeature,
 } from "./compile.js";
+import { type DevicePlan, devicePlanProblems } from "./devices.js";
 import { corpusDirsFromConfig, relPosix, walkByExt } from "./discover.js";
 import { type DriverVariant, loadAliases } from "./match.js";
 import { parseFeatureFile } from "./parse.js";
@@ -42,6 +43,11 @@ export interface CompileCorpusOptions {
   strict?: boolean;
   /** Warning sink; defaults to console.warn. Warnings are also returned as data. */
   onWarn?: (message: string) => void;
+  /**
+   * The web executor's device declaration, so compile can judge `browser.limits`
+   * against the scenarios it compiled. Absent means the suite declares none.
+   */
+  devices?: DevicePlan;
 }
 
 // Only these buckets drive the phase filter; any other value would silently
@@ -138,6 +144,23 @@ export function compileCorpus(
     policy.onWarn?.(
       `attest(compile): WARNING: ${diagnostic}\n  use attest compile --strict to reject unmatched exclusions`,
     );
+  }
+
+  if (options.devices !== undefined) {
+    const problems = devicePlanProblems(
+      options.devices,
+      features.flatMap(({ feature, artifact }) =>
+        artifact.scenarios.map((scenario) => ({ ...scenario, feature })),
+      ),
+    );
+    if (problems.length > 0) {
+      const diagnostic = `browser.runOn / browser.limits do not match the corpus:\n${problems.map((p) => `  ${p.message}`).join("\n")}`;
+      // Before emitCorpus writes anything, for the reason the unmatched check gives.
+      if (options.strict) throw new CompileError(`strict compilation failed: ${diagnostic}`);
+      policy.onWarn?.(
+        `attest(compile): WARNING: ${diagnostic}\n  use attest compile --strict to reject these`,
+      );
+    }
   }
 
   return { features, warnings };

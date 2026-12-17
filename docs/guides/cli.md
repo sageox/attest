@@ -17,6 +17,7 @@ npx --no-install attest --help      # usage: commands, options and exit codes
 | [`exec`](#attest-exec) | Check freshness, then run scenarios and write a run report |
 | [`report [run]`](#attest-report) | Build the static HTML report for `[run]` (newest by default) and open it |
 | [`export <run>`](#attest-export) | Write a run as a publication package under `--out <dir>` |
+| [`baseline [run]`](#attest-baseline) | Record a device run's uncovered controls as the accepted baseline |
 | [`prune`](#attest-prune) | Remove sandboxes left behind by interrupted runs |
 
 Also: [How the CLI finds your app](#how-the-cli-finds-your-app) · [Rerun what failed](#rerun-what-failed) · [In CI](#in-ci) · [Where a run's files go](#where-a-runs-files-go) · [Options](#options) · [Exit codes](#exit-codes)
@@ -366,6 +367,19 @@ Writes a run as a publication package: `run.json`, the static report and the run
 - **`--allow-incomplete`** exports a run that never wrote `run-report.json`, from its journal. Only use it once nothing is still writing to that run.
 - **Exit 0** when the package is written; **exit 2** with the reason otherwise.
 
+## `attest baseline`
+
+```bash
+npx --no-install attest baseline [run]
+```
+
+Writes `uncovered-controls.baseline.json` from a judged [device run](devices.md#the-uncovered-control-gate). `[run]` defaults to the newest.
+
+- **Only shrinks.** Gaps already listed stay only if the run still finds them. A gap the file lacks is never added.
+- **First time:** no file yet, so every gap is adopted.
+- **Exit 0** when written. **Exit 1** when the run found gaps the file lacks; they are printed to stderr.
+- **Exit 2** when the run was not judged (filtered, dry-run, simulated or not all passed) or has no device gate.
+
 ## `attest prune`
 
 ```bash
@@ -431,6 +445,7 @@ A custom backend may also write its own captured output wherever its configurati
 | `--open` | `exec`, `report` | `exec`: open the dashboard in a browser; implies `--serve`. `report`: open the page even when stdout is piped |
 | `--report` | `exec` | Build and open the [static HTML report](#attest-report) when the run ends |
 | `--no-html` | `report` | Print the [summary](#summary-only), write no page |
+| `--runs-root <dir>` | `baseline` | Where to find `[run]`, as for `exec` |
 | `--out <dir>` | `export` | Where the package goes; must be empty or absent |
 | `--allow-incomplete` | `export` | Export a run that never wrote its report |
 | `-v`, `--version` | | Print the installed version |
@@ -446,7 +461,7 @@ Exit codes are stable and distinct, so a wrapper can branch on them.
 | `1`  | usage error: unknown command or option |
 | `2`  | infrastructure fault: app load, compile, backend or I/O failure, `compile --strict` rejecting a scenario with an unmatched step, an `exec` run that did not pass although no scenario failed (a session teardown fault), a system under test that never became ready, a failed `export`, or `init` refusing to overwrite an existing project |
 | `3`  | stale artifacts: `verify` found drift, or `exec` refused to run on stale plans |
-| `4`  | scenario failure: `exec` ran and at least one scenario failed |
+| `4`  | scenario failure: `exec` ran and at least one scenario failed, or the [device gate](devices.md#the-uncovered-control-gate) failed a run whose scenarios all passed |
 
 **In CI, gate on `exec`, not `report`.**
 

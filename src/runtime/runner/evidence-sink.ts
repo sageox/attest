@@ -1,7 +1,9 @@
 /**
  * Host-side evidence pull (ADR-004 decision 9): evidence travels over the
  * daemon connection, never a shared filesystem. Each session's artifacts land
- * in `<runsRoot>/<runId>/scenarios/<scenarioInstanceId>/<persona>/<artifactId>`.
+ * in `<runsRoot>/<runId>/scenarios/<scenarioInstanceId>/<seat>/<artifactId>`, where the seat is the
+ * persona, or `persona@device` for a persona on two devices (ADR-009 D9); the
+ * sink treats the key as an opaque path segment.
  * Refs resolve per session because identical relative paths
  * (`web/001-goto.png`) recur across sessions, scenarios and personas.
  *
@@ -75,10 +77,10 @@ export interface PullScenarioEvidenceOptions {
   runsRoot: string;
   runId: string;
   scenarioInstanceId: string;
-  /** persona → sessionId for every admitted session of this scenario instance. */
+  /** seat → sessionId for every admitted session of this scenario instance. */
   sessions: ReadonlyMap<string, string>;
   /**
-   * persona → the EvidenceRef paths this scenario's step outcomes recorded.
+   * seat → the EvidenceRef paths this scenario's step outcomes recorded.
    * Cross-checked after the pull because a backend's artifact listing can be
    * stale, and a recorded ref it omits needs a diagnostic.
    */
@@ -91,7 +93,7 @@ export interface PullScenarioEvidenceResult {
   /** One per file that is not under the run directory. */
   diagnostics: Diagnostic[];
   /**
-   * persona → the artifact ids whose bytes are on disk when the pull returns.
+   * seat → the artifact ids whose bytes are on disk when the pull returns.
    * This can differ from the expected refs, so callers announce this set.
    */
   landed: Map<string, Set<string>>;

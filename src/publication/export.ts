@@ -5,10 +5,12 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
 import { z } from "zod";
 
+import { corpusInstanceId } from "../compiler/devices.js";
 import type { CorpusSnapshotScenario } from "../contracts/corpus-snapshot.js";
 import type { Diagnostic } from "../contracts/diagnostic.js";
 import type { parseRunReport } from "../contracts/report.js";
 import { renderStaticReport, writeStaticReport } from "../dashboard/report-build.js";
+import { evidenceDirOf, stepDeviceOf } from "../devices/inventory.js";
 import { CORPUS_SNAPSHOT_FILENAME } from "../events/corpus-snapshot-file.js";
 import { ATTEST_VERSION, ENGINE_NAME } from "../version.js";
 import {
@@ -227,12 +229,16 @@ function outcomeFor(
   reportByInstance?: ReadonlyMap<string, ReturnType<typeof parseRunReport>["scenarios"][number]>,
   pageByInstance?: ReadonlyMap<string, string>,
   unfinished?: ReadonlySet<string>,
+  device?: string,
+  // Set for one outcome of a journey (D9): the device whose step failed.
+  failedOn?: string,
 ): Record<string, unknown> {
   const instance: Record<string, unknown> = { scenario_key: "" };
   if (examplesBlockOrdinal !== undefined && rowOrdinal !== undefined) {
     instance.examples_block_ordinal = examplesBlockOrdinal;
     instance.row_ordinal = rowOrdinal;
   }
+  if (device !== undefined) instance.device = device;
   const terminal = reportByInstance?.get(instanceId);
   const error = terminal === undefined ? undefined : firstError(terminal.report);
   const pendingReason = reasonFor(scenario);
@@ -265,13 +271,34 @@ function outcomeFor(
       error === undefined
         ? undefined
         : label(error, FAILURE_SUMMARY_MAX_BYTES - FAILURE_ENVELOPE_BYTES, serializedBytes);
+    // Every outcome of a journey carries the scenario's one verdict, and the
+    // contract requires a `failure` on any failed outcome. The device whose
+    // step failed gets the error; the other points at it.
     result.failure = {
-      message: message ?? "runner reported a failed scenario without an error diagnostic",
+      message:
+        failedOn !== undefined && device !== undefined && device !== failedOn
+          ? `scenario failed on ${failedOn}`
+          : (message ?? "runner reported a failed scenario without an error diagnostic"),
     };
   }
   const entrypoint = pageByInstance?.get(instanceId);
   if (entrypoint !== undefined) result.evidence_entrypoint = entrypoint;
   return result;
+}
+
+/**
+ * The devices a journey instance's steps ran on, in order of first use, and the
+ * device whose step failed. Fewer than two devices is not a journey (D9, S10):
+ * the instance keeps its single device-less outcome.
+ */
+function journeyOf(
+  report: ReturnType<typeof parseRunReport>["scenarios"][number] | undefined,
+): { devices: string[]; failedOn: string | undefined } | undefined {
+  if (report === undefined || report.report.device !== undefined) return undefined;
+  const devices = [...new Set(report.report.steps.flatMap((step) => stepDeviceOf(step) ?? []))];
+  if (devices.length < 2) return undefined;
+  const failed = report.report.steps.find((step) => step.status === "failed");
+  return { devices, failedOn: failed === undefined ? undefined : stepDeviceOf(failed) };
 }
 
 /** Reads admitted files only, never the checkout. */
@@ -319,6 +346,16 @@ function adaptFrozenRunWithInstances(
     snapshot.features.map((feature) => feature.capability).filter((key) => key.length > 0),
   );
 
+  // Runner ids of per-device instances, by the corpus snapshot's device-less id,
+  // in the order the run recorded them (deterministic).
+  const devicesByCorpusId = new Map<string, { id: string; device: string }[]>();
+  for (const [id, device] of report.deviceById) {
+    const base = corpusInstanceId(id, device);
+    const list = devicesByCorpusId.get(base) ?? [];
+    list.push({ id, device });
+    devicesByCorpusId.set(base, list);
+  }
+
   for (const feature of snapshot.features) {
     const fallback = feature.capability.length === 0;
     const capabilityKey = fallback
@@ -344,6 +381,47 @@ function adaptFrozenRunWithInstances(
       rules: [],
     };
     (capability.features as unknown[]).push(featureOut);
+    // One outcome per device the instance ran on, or one device-less outcome.
+    const emit = (
+      scenario: CorpusSnapshotScenario,
+      corpusId: string,
+      key: string,
+      ordinals: { examples_block_ordinal?: number; row_ordinal?: number },
+    ) => {
+      const journey = devicesByCorpusId.has(corpusId)
+        ? undefined
+        : journeyOf(terminal.get(corpusId));
+      const variants: { id: string; device: string | undefined; failedOn?: string | undefined }[] =
+        devicesByCorpusId.get(corpusId) ??
+          journey?.devices.map((device) => ({
+            id: corpusId,
+            device,
+            failedOn: journey.failedOn,
+          })) ?? [{ id: corpusId, device: undefined }];
+      for (const variant of variants) {
+        const value = outcomeFor(
+          variant.id,
+          scenario,
+          ordinals.examples_block_ordinal,
+          ordinals.row_ordinal,
+          terminal,
+          pageByInstance,
+          report.unfinished,
+          variant.device,
+          variant.failedOn,
+        );
+        (value.instance as Record<string, unknown>).scenario_key = key;
+        outcomes.push(value);
+        // A journey shares one runner id across its devices; the first device
+        // stands for it here, and per-step devices come from the report's steps.
+        if (instances.has(variant.id)) continue;
+        instances.set(variant.id, {
+          scenario_key: key,
+          ...ordinals,
+          ...(variant.device !== undefined ? { device: variant.device } : {}),
+        });
+      }
+    };
     const append = (scenario: CorpusSnapshotScenario, destination: unknown[]) => {
       const key = scenarioKey(
         admission.corpusKey,
@@ -380,37 +458,14 @@ function adaptFrozenRunWithInstances(
         examples,
       });
       if (scenario.kind === "scenario" && scenario.scenarioInstanceId !== null) {
-        const value = outcomeFor(
-          scenario.scenarioInstanceId,
-          scenario,
-          undefined,
-          undefined,
-          terminal,
-          pageByInstance,
-          report.unfinished,
-        );
-        (value.instance as Record<string, unknown>).scenario_key = key;
-        outcomes.push(value);
-        instances.set(scenario.scenarioInstanceId, { scenario_key: key });
+        emit(scenario, scenario.scenarioInstanceId, key, {});
       }
       if (scenario.kind === "outline") {
         for (const row of scenario.rows) {
           const ordinal = scenario.rows
             .filter((item) => item.examplesIndex === row.examplesIndex)
             .indexOf(row);
-          const value = outcomeFor(
-            row.scenarioInstanceId,
-            scenario,
-            row.examplesIndex,
-            ordinal,
-            terminal,
-            pageByInstance,
-            report.unfinished,
-          );
-          (value.instance as Record<string, unknown>).scenario_key = key;
-          outcomes.push(value);
-          instances.set(row.scenarioInstanceId, {
-            scenario_key: key,
+          emit(scenario, row.scenarioInstanceId, key, {
             examples_block_ordinal: row.examplesIndex,
             row_ordinal: ordinal,
           });
@@ -492,6 +547,8 @@ function safeCopySource(
   }
 }
 
+const DEVICE_EXTENSION_KEY = "attest.device";
+
 export interface FrozenRunExport {
   run: PublicationRun;
   directory: string;
@@ -550,7 +607,16 @@ export async function exportFrozenRun(opts: {
     throw new Error("publication output directory must be empty; choose a new output path");
   // Fails on inconsistent persisted facts before anything is staged.
   const report = readFrozenRunRecord(runDir, opts.allowIncomplete);
-  const { admission } = adaptFrozenRunWithInstances(runDir, undefined, report);
+  const { admission, run: draft } = adaptFrozenRunWithInstances(runDir, undefined, report);
+  // One device per run contradicts per-outcome devices, so the engine never
+  // writes this key and a caller cannot smuggle it in beside them.
+  if (
+    DEVICE_EXTENSION_KEY in extensions &&
+    draft.outcomes.some((outcome) => (outcome.instance as { device?: string }).device !== undefined)
+  )
+    throw new Error(
+      `extension ${DEVICE_EXTENSION_KEY} conflicts with per-device outcomes: this run recorded devices per outcome, so drop the extension`,
+    );
   const combinedExtensions = withFirstParent(
     { ...extensions, [PUBLICATION_CORPUS_HASH_EXTENSION]: report.snapshot.corpusHash },
     admission.git.firstParent,
@@ -570,13 +636,19 @@ export async function exportFrozenRun(opts: {
       scenario.refs
         .map((evidence) =>
           safeCopySource(
-            join(runDir, "scenarios", scenario.scenarioInstanceId, evidence.persona, evidence.path),
+            join(
+              runDir,
+              "scenarios",
+              scenario.scenarioInstanceId,
+              evidenceDirOf(evidence),
+              evidence.path,
+            ),
             runDir,
             join(
               directory,
               "scenarios",
               scenario.scenarioInstanceId,
-              evidence.persona,
+              evidenceDirOf(evidence),
               evidence.path,
             ),
           ),

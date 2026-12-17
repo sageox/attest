@@ -1,5 +1,7 @@
 import { z } from "zod";
+import { deviceProfileNameSchema } from "./device-profile.js";
 import { diagnosticSchema, evidenceRefSchema } from "./diagnostic.js";
+import { controlInventorySchema, runDevicesSchema, seatSchema } from "./inventory.js";
 import {
   jsonObjectSchema,
   jsonValueSchema,
@@ -114,6 +116,12 @@ export const gherkinStepSchema = z.strictObject({
   startedAt: z.iso.datetime(),
   durationMs: z.number().int().nonnegative(),
   operations: z.array(operationSchema),
+  /** The device this step's seat ran on (ADR-009 D9); absent unless named. */
+  device: deviceProfileNameSchema.optional(),
+  /** The seat when it differs from `persona` (`persona@device`); evidence lives under `seat ?? persona`. */
+  seat: seatSchema.optional(),
+  /** Controls the step's page offered, used and sent (ADR-009 D5); only with `browser.runOn`. */
+  inventory: controlInventorySchema.optional(),
 });
 
 export type GherkinStep = z.infer<typeof gherkinStepSchema>;
@@ -125,6 +133,8 @@ export const scenarioSessionSchema = z.strictObject({
   persona: pathSegmentSchema,
   sessionId: z.string().min(1),
   baseRelease: z.string().min(1).nullable(),
+  device: deviceProfileNameSchema.optional(),
+  seat: seatSchema.optional(),
 });
 
 export type ScenarioSession = z.infer<typeof scenarioSessionSchema>;
@@ -137,6 +147,9 @@ export type ScenarioSession = z.infer<typeof scenarioSessionSchema>;
 export const pulledEvidenceRefSchema = z.strictObject({
   persona: pathSegmentSchema,
   path: relativePathSchema,
+  /** Set when the ref sits under a seat folder other than the persona's (ADR-009 D9). */
+  seat: seatSchema.optional(),
+  device: deviceProfileNameSchema.optional(),
 });
 
 export type PulledEvidenceRef = z.infer<typeof pulledEvidenceRefSchema>;
@@ -219,6 +232,11 @@ export const scenarioReportSchema = z.strictObject({
   scenario: z.string().min(1),
   /** Enclosing Gherkin Rule name; null when the scenario sits under none. */
   rule: z.string().min(1).nullable(),
+  /**
+   * The device profile this instance ran on. Present only for a scenario the
+   * suite expanded per device (`browser.runOn`); absent otherwise.
+   */
+  device: deviceProfileNameSchema.optional(),
   outcome: scenarioOutcomeSchema,
   sessionStatus: runtimeEnvelopeStatusSchema,
   startedAt: z.iso.datetime(),
@@ -409,6 +427,8 @@ export const runReportSchema = z.strictObject({
   network: runNetworkRestrictionSchema,
   /** Present iff the run's plans carry web-surface steps. */
   browser: runBrowserModeSchema.optional(),
+  /** Step comparisons and the uncovered-control gate (ADR-009 D6, D7); only when judged. */
+  devices: runDevicesSchema.optional(),
   /**
    * Run-level diagnostics: faults of the run's own recording machinery that
    * charge no scenario and flip no verdict, e.g.

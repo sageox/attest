@@ -24,10 +24,13 @@ import {
   deviceProfileNameSchema,
   resolveDeviceProfileName,
 } from "../../../contracts/device-profile.js";
+import type { ViewName } from "../../../contracts/inventory.js";
 import type {
   ExecutorManifestEntry,
   ProjectBundleManifest,
 } from "../../../contracts/project-bundle-manifest.js";
+import { type RawActivity, createUseRecorder } from "../../../executors/web-controls.js";
+import { COLOR_SCHEME_EXPRESSION, viewCommands } from "../../../executors/web-views.js";
 // Sharing the type makes a Stagehand rename of the counters fail typecheck
 // at the launch call instead of zeroing every usage record.
 import type { StagehandTotalsSnapshot } from "../../../executors/web.js";
@@ -269,6 +272,12 @@ export interface StagehandLaunchConfig {
   renderOnly?: true;
   /** Absent means Stagehand's defaults, exactly as before profiles existed. */
   device?: DeviceProfileName;
+  /**
+   * Record which controls the driver acts on and what its submits send (ADR-009
+   * D5). Set only when the suite runs per device (`browser.runOn`): a run that
+   * does not opt in gets no recorder, no binding and no injected script.
+   */
+  inventory?: true;
 }
 
 function unconfiguredModelMessage(action: "web.act" | "web.extract" | "web"): string {
@@ -311,7 +320,7 @@ function unconfiguredLlmClient(): StagehandLlmClient {
  * host refuses the mismatch via the hello handshake.
  */
 export function resolveBrowserLaunchConfig(
-  descriptor: Pick<SessionDescriptor, "browser" | "baseUrl" | "persona">,
+  descriptor: Pick<SessionDescriptor, "browser" | "baseUrl" | "persona" | "device">,
   manifest: Pick<ProjectBundleManifest, "executors">,
 ): StagehandLaunchConfig | undefined {
   if (descriptor.browser === undefined) return undefined;
@@ -334,13 +343,38 @@ export function resolveBrowserLaunchConfig(
     !Array.isArray(browserConfig) &&
     browserConfig.headless === false
   );
-  const device = resolveDeviceProfileName(descriptor.persona, rawDeviceSelection(browserConfig));
+  const device = resolveSessionDevice(descriptor, manifest);
+  const perDevice =
+    typeof browserConfig === "object" &&
+    browserConfig !== null &&
+    !Array.isArray(browserConfig) &&
+    Array.isArray(browserConfig.runOn) &&
+    browserConfig.runOn.length > 0;
   return {
     ...(model !== undefined ? { model } : {}),
     headless,
     ...(descriptor.baseUrl !== undefined ? { baseUrl: descriptor.baseUrl } : {}),
     ...(device !== undefined ? { device } : {}),
+    ...(perDevice && device !== undefined ? { inventory: true as const } : {}),
   };
+}
+
+/**
+ * The profile this session's browser presents as, which is also `ctx.device`.
+ * The host resolves it and sends it as the descriptor's `device`, which wins
+ * outright. Only when it is absent does the guest look the persona up in
+ * `browser.devices`, then fall back to the session-wide `browser.device`.
+ * Independent of whether a browser launches, so a dry run still reports it.
+ */
+export function resolveSessionDevice(
+  descriptor: Pick<SessionDescriptor, "persona" | "device">,
+  manifest: Pick<ProjectBundleManifest, "executors">,
+): DeviceProfileName | undefined {
+  // The descriptor is untrusted JSON to the guest, like the manifest.
+  const sent = deviceProfileNameSchema.safeParse(descriptor.device);
+  if (sent.success) return sent.data;
+  const web: ExecutorManifestEntry | undefined = manifest.executors.find((e) => e.id === "web");
+  return resolveDeviceProfileName(descriptor.persona, rawDeviceSelection(web?.config.browser));
 }
 
 /**
@@ -924,14 +958,15 @@ function notReady(reason: string): Promise<void> {
 export function driverHandleFor(
   stagehand: StagehandActExtract,
   page: StagehandActivePage,
-  options?: { modelConfigured?: boolean },
+  options?: { modelConfigured?: boolean; device?: DeviceProfileName; inventory?: boolean },
 ) {
   const modelConfigured = options?.modelConfigured ?? true;
+  const device = options?.device;
   // The same object, as the type Stagehand's options name. Launch always hands
   // over Stagehand's own page (narrowed to the members used here).
   const pinned = page as unknown as StagehandPage;
   const ring = createConsoleRing();
-  const network = createNetworkRecorder();
+  const network = createNetworkRecorder({ trackSent: options?.inventory === true });
   const responses = createResponseWatch();
   const session = mainFrameSessionOf(page);
   attachConsoleCapture(page, ring, session);
@@ -940,6 +975,13 @@ export function driverHandleFor(
   const resyncNetworkTargets = capture.resync;
   const dialogRecorder = session?.send ? createDialogRecorder(session) : undefined;
   const browserLog = session?.send ? createBrowserLog(session) : undefined;
+  // Only for a suite that runs per device: the recorder installs a CDP binding
+  // and a script in every document, which an unrelated run must not carry.
+  const uses =
+    options?.inventory === true && device !== undefined && session?.send
+      ? createUseRecorder(session)
+      : undefined;
+  let scheme: "light" | "dark" | undefined;
   const crashed = session?.send ? new AbortController() : undefined;
   let crashReady: Promise<void> = Promise.resolve();
   let disposeCrashObserver = () => {};
@@ -1015,6 +1057,40 @@ export function driverHandleFor(
                 // A key can navigate (Enter on a link), which creates frames.
                 if (!signal.aborted) resyncNetworkTargets();
               }
+            },
+          }
+        : {}),
+      // The inventory's rings, read between an action's start and its end. Only
+      // under `browser.runOn` (see `uses` above), so absence means "not asked".
+      ...(uses !== undefined && device !== undefined
+        ? {
+            controls: {
+              device,
+              mark: () => ({ use: uses.mark(), request: network.requestCursor() }),
+              since: (mark: { use: number; request: number }): RawActivity => {
+                const recorded = uses.since(mark.use);
+                const requested = network.requestsSince(mark.request);
+                return {
+                  messages: recorded.messages,
+                  requests: requested.requests,
+                  lost: recorded.lost || requested.lost,
+                };
+              },
+            },
+          }
+        : {}),
+      // Present for any profiled session; the executor decides whether the suite asked for views.
+      ...(device !== undefined && session?.send
+        ? {
+            emulateView: async (view: ViewName | null) => {
+              // Read once, before any view has changed it, so a restore can pin it.
+              if (view !== null && scheme === undefined)
+                scheme =
+                  (await page.evaluate<unknown>(COLOR_SCHEME_EXPRESSION)) === true
+                    ? "dark"
+                    : "light";
+              for (const command of viewCommands(view, device, scheme))
+                await session.send?.(command.method, command.params);
             },
           }
         : {}),
@@ -1144,8 +1220,11 @@ export function driverHandleFor(
     },
     /** The one resolved CDP session, for the daemon's live screencast. `null` when the page exposes none. */
     cdpSession: session,
-    ready: crashReady,
-    dispose: () => disposeCrashObserver(),
+    ready: uses === undefined ? crashReady : crashReady.then(() => uses.ready),
+    dispose: () => {
+      disposeCrashObserver();
+      uses?.dispose();
+    },
   };
 }
 
@@ -1204,6 +1283,8 @@ export async function launchStagehandBrowser(config: StagehandLaunchConfig): Pro
 
   const handle = driverHandleFor(stagehand, page as unknown as StagehandActivePage, {
     modelConfigured: config.model !== undefined,
+    ...(config.device !== undefined ? { device: config.device } : {}),
+    inventory: config.inventory === true,
   });
   // Finish liveness setup before a matching first read can precede a rejected
   // Inspector.enable; the signal carries failures without exposing CDP errors.

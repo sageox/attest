@@ -178,6 +178,16 @@ export interface NetworkRecorder {
    * before an evidence screenshot so a capture does not land mid-fetch.
    */
   quietMs(): number;
+  /**
+   * The count of document, XHR and fetch requests seen so far. Never reset, so
+   * two reads bracket the requests one action caused ({@link requestsSince}).
+   */
+  requestCursor(): number;
+  /**
+   * The requests seen since `cursor`, oldest first, from memory only: nothing
+   * here reaches the log or the disk. `lost` says the ring evicted some.
+   */
+  requestsSince(cursor: number): { requests: SentRequest[]; lost: boolean };
   /** A snapshot, not a drain: markers first, then requests oldest first. */
   records(): NetworkRecord[];
   /**
@@ -294,10 +304,77 @@ function postDataByteLength(postData: string): number {
   return Buffer.byteLength(postData, "utf8");
 }
 
+/**
+ * What one action's requests said they sent: the verb, where, and the NAMES of
+ * the body's top-level fields (D5). Never a value, and never a query string,
+ * which is where apps park tokens.
+ */
+export interface SentRequest {
+  method: string;
+  /** Scheme, host and path: no query, fragment or userinfo. */
+  url: string;
+  keys: string[];
+}
+
+/** Request kinds that carry something the app sent (not images, scripts or styles). */
+const SENT_RESOURCE_TYPES: ReadonlySet<string> = new Set(["Document", "XHR", "Fetch"]);
+
+/**
+ * Bound on the in-memory request ring. Between two reads sit one action's
+ * requests, which is tens; this only has to outlast a chatty page.
+ */
+export const SENT_RING_CAPACITY = 512;
+const MAX_BODY_KEYS = 64;
+const MAX_BODY_KEY_CHARS = 64;
+/** A body past this is not parsed: its keys are not worth an unbounded parse. */
+const MAX_BODY_PARSE_BYTES = 256 * 1024;
+
+/**
+ * The top-level field names of a request body, by its declared type: JSON
+ * object keys, urlencoded names, multipart part names. Values are never read
+ * out of the parse. Absent, unparseable and oversized bodies name nothing.
+ */
+export function bodyKeysOf(postData: string, contentType: string | undefined): string[] {
+  if (postData === "" || postData.length > MAX_BODY_PARSE_BYTES) return [];
+  const type = (contentType ?? "").toLowerCase();
+  const keys: string[] = [];
+  try {
+    if (type.includes("multipart/form-data")) {
+      for (const m of postData.matchAll(
+        /content-disposition:\s*form-data;[^\r\n]*?\bname="([^"]*)"/gi,
+      ))
+        keys.push(m[1] ?? "");
+    } else if (type.includes("json") || (type === "" && postData.trimStart().startsWith("{"))) {
+      const parsed: unknown = JSON.parse(postData);
+      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed))
+        keys.push(...Object.keys(parsed));
+    } else if (type.includes("x-www-form-urlencoded") || (type === "" && postData.includes("="))) {
+      for (const name of new URLSearchParams(postData).keys()) keys.push(name);
+    }
+  } catch {
+    return [];
+  }
+  return [...new Set(keys.filter((k) => k !== "").map((k) => k.slice(0, MAX_BODY_KEY_CHARS)))]
+    .sort()
+    .slice(0, MAX_BODY_KEYS);
+}
+
+function headerOf(headers: unknown, name: string): string | undefined {
+  if (typeof headers !== "object" || headers === null) return undefined;
+  for (const [key, value] of Object.entries(headers))
+    if (key.toLowerCase() === name && typeof value === "string") return value;
+  return undefined;
+}
+
 export interface NetworkRecorderOptions {
   cap?: number;
   /** Clock seam for tests. */
   now?: () => number;
+  /**
+   * Keep the sent-request ring (body-key parsing, 512 entries). Only the
+   * control inventory reads it, so a suite without `browser.runOn` leaves it off.
+   */
+  trackSent?: boolean;
 }
 
 /** Builds the session's network recorder. Pure: no I/O, no CDP, no listeners. */
@@ -326,6 +403,33 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
   const childrenSubscribed = new Set<string>();
   const childrenWithSpans = new Set<string>();
   const childrenSeen = new Set<string>();
+  const sentRing: SentRequest[] = [];
+  let sentTotal = 0;
+
+  const noteSent = (
+    method: string | undefined,
+    rawUrl: string,
+    type: unknown,
+    request: unknown,
+  ) => {
+    if (opts.trackSent !== true) return;
+    if (typeof type !== "string" || !SENT_RESOURCE_TYPES.has(type) || method === undefined) return;
+    let url: URL;
+    try {
+      url = new URL(rawUrl);
+    } catch {
+      return;
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") return;
+    const r = request as { postData?: unknown; headers?: unknown };
+    const keys =
+      typeof r.postData === "string"
+        ? bodyKeysOf(r.postData, headerOf(r.headers, "content-type"))
+        : [];
+    sentRing.push({ method: method.toUpperCase(), url: `${url.origin}${url.pathname}`, keys });
+    sentTotal++;
+    if (sentRing.length > SENT_RING_CAPACITY) sentRing.shift();
+  };
 
   /** Called only after the span landed, so a handler that threw mid-parse
    *  cannot leave a "spans present" fact with no span. */
@@ -510,7 +614,7 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
       try {
         const p = params as {
           requestId?: unknown;
-          request?: { method?: unknown; url?: unknown; postData?: unknown };
+          request?: { method?: unknown; url?: unknown; postData?: unknown; headers?: unknown };
           type?: unknown;
           redirectResponse?: unknown;
         };
@@ -520,6 +624,7 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
         const key = keyOf(source, requestId);
         if (evicted.has(key)) return;
         const method = typeof request.method === "string" ? request.method : undefined;
+        if (typeof request.url === "string") noteSent(method, request.url, p.type, request);
         const url = typeof request.url === "string" ? redactCapturedUrl(request.url) : "";
         lastActivityMs = now();
         startedMs.set(key, lastActivityMs);
@@ -663,6 +768,17 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
         if (at - started < IN_FLIGHT_HORIZON_MS) return 0;
       }
       return Math.max(0, at - lastActivityMs);
+    },
+
+    requestCursor: () => sentTotal,
+
+    requestsSince(cursor) {
+      const oldest = sentTotal - sentRing.length;
+      const from = Math.max(cursor, oldest);
+      return {
+        requests: sentRing.slice(from - oldest).map((r) => ({ ...r, keys: [...r.keys] })),
+        lost: cursor < oldest,
+      };
     },
 
     records: snapshot,

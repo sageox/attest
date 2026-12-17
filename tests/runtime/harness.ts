@@ -2,6 +2,7 @@ import { parseProjectBundleManifest } from "../../src/contracts/index.js";
 import type {
   AnyInteractionAction,
   BundleModules,
+  DriverVerb,
   ExecutorOutcome,
   InteractionExecutor,
   InteractionExecutorFactory,
@@ -11,7 +12,6 @@ import type {
   RawOf,
   RuntimeScheduler,
   SessionResources,
-  VerbFn,
 } from "../../src/index.js";
 import type { AnyExecutorFactory } from "../../src/runtime/bundle-modules.js";
 
@@ -119,7 +119,7 @@ export function makeUsageExecutor(
 
 export function makeModules(
   executorFactories: Record<string, AnyExecutorFactory>,
-  driver: { surface: string; module: string; verbs: Record<string, VerbFn> },
+  driver: { surface: string; module: string; verbs: Record<string, DriverVerb> },
 ): BundleModules {
   return {
     executorFactories: new Map(Object.entries(executorFactories)),

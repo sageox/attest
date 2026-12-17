@@ -94,6 +94,59 @@ facts have to agree with each other.
 
 A profile covers the browser the session launches, which `--dry-run` does not.
 
+### Run every scenario on each device
+
+Name the devices once and each scenario that drives the browser runs once per
+device. Reports and the exported run show one result per device.
+
+```ts
+app.registerExecutor(webExecutor, {
+  model: "anthropic/claude-sonnet-5",
+  browser: {
+    runOn: ["desktop", "phone"],
+    limits: {
+      "@desktop-only": { runOn: ["desktop"], reason: "needs a file picker" },
+    },
+  },
+});
+```
+
+| Setting | Effect |
+|---|---|
+| `runOn` | Devices every web scenario runs on. Cannot be combined with `device`. |
+| `limits` | A scenario tag narrows its scenarios to the listed devices. A reason is required. |
+| `devices` | A persona pinned here keeps its device and does not multiply the run. |
+
+An instance id gets a `-d-<device>` suffix, such as `features-signup-i0-d-phone`.
+`attest compile --strict` fails a limit whose tag matches no scenario, a limit
+with an empty reason, and a limit naming a device outside `runOn`.
+
+`ctx.device` is the profile the running session's browser presents as. Write a
+verb as an object to give each device its own path:
+
+```ts
+export const verbs = {
+  remove: {
+    desktop: async () => ({ path: "menu" }),
+    phone: async () => ({ path: "sheet" }),
+  },
+};
+```
+
+A verb with no entry for the running device fails with
+`attest.device.no-path`, naming the verb, device and scenario. There is no
+fallback to another device, so a desktop path never passes silently on a phone.
+
+<details>
+<summary>What the export carries</summary>
+
+With `runOn` set, each outcome in `run.json` and each capture and step in
+`screens.json` carries its `device`. Without it, the export is byte-identical to
+before. The run-wide `attest.device` extension is never written, and an export
+that passes it alongside per-device outcomes is refused.
+
+</details>
+
 ## Navigate, act and extract
 
 `goto` opens a URL. The browser gets `path` exactly as written, never joined
@@ -1108,3 +1161,40 @@ Fields are top-level keys of a JSON body, and only the named ones are kept. A fi
 is absent, not a string, number, boolean or null, or longer than 1 KiB is left out, as
 are all of them when the body is not a JSON object or is over 64 KiB, so assert on the value rather than
 on the click completing. Values land in the run record, so a name that looks like a credential, such as `password` or `access_token`, is refused.
+
+## Control inventory and views (per-device suites)
+
+Two optional extras, both off unless the suite opts in. A run without them writes the
+same `run.json` and `screens.json` as before.
+
+| Config | Turns on | What each web action then records |
+|---|---|---|
+| `browser.runOn` | Control inventory | The controls the page offers, the controls the driver used, and what a submit sent |
+| `browser.views` (`["dark", "wide"]`) | Extra screenshots | The same screen in another view, once per distinct screen per session |
+
+`views` needs a profile to restore to, so it requires `runOn`, `device` or `devices`.
+
+### What the inventory holds
+
+- **Offered:** each shown, enabled control as `page`, `container`, `role` and accessible `name`.
+  Ids in paths become `:id`. Controls in a banner, navigation or footer use page `*`, because
+  responsive chrome is shared across pages. Identical controls collapse to one entry with `count`.
+- **Used:** the control's identity read at the moment the driver clicked, typed or submitted.
+  Only trusted events count, so a page script's own `dispatchEvent` is not a use, and `act` fills
+  that go through script events are missed.
+- **Sent:** the method, templated path and field **names** of a submit or same-host request.
+- **Never read:** a field's value, a selected option, checked state, or contenteditable content.
+  Names that would need one (a label wrapping a select, a referenced textbox) are skipped.
+
+The offered read takes at most 1.5 s per action and is silently absent on failure. It is
+absent on a failed or aborted action, which still report `used` and `sent` from memory.
+
+### Views
+
+`dark` sets `prefers-color-scheme: dark`. `wide` is 1920x1080 on a desktop and landscape
+844x390 on a phone. Each view is restored afterwards, always, and the page is read again:
+if its structure or viewport changed, the action warns `attest.web.view-restore-drift`
+(a resize handler that closes a menu does this). Prefer `dark` where either would do,
+since it moves no layout box. A view failure warns `attest.web.view-capture-failed` and never
+changes a verdict. View screenshots are kind `view-screenshot` and appear in `screens.json`
+under a top-level `views` array linked to the capture they show.

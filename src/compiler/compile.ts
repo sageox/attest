@@ -19,6 +19,7 @@ import {
   collectSpecExportNames,
   collectSpecVarRefs,
 } from "./classify.js";
+import { splitDeviceClause } from "./devices.js";
 import { relPosix } from "./discover.js";
 import { type RunSpec, extractRunspec } from "./extract-runspec.js";
 import { fingerprintInputs } from "./fingerprint.js";
@@ -303,8 +304,17 @@ function compileScenario(
 
   const outline = outlineInfo(scenario);
 
+  // Per step, the device its "on <Persona>'s <device>" phrase names (D9).
+  const clauses: (ReturnType<typeof splitDeviceClause> | undefined)[] = [];
+
   for (const step of scenario.steps) {
-    const outcome = matchStepTotal(step.text, phaseBucket(step.phase, policy.phaseBuckets), corpus);
+    // Stripped before matching and binding: aliases and the actor scan must not
+    // see the phrase, or "Riley ... on Sam's phone" would bind to Sam. The
+    // artifact keeps the authored text.
+    const clause = splitDeviceClause(step.text);
+    clauses.push(clause);
+    const matchText = clause?.text ?? step.text;
+    const outcome = matchStepTotal(matchText, phaseBucket(step.phase, policy.phaseBuckets), corpus);
 
     let resolved: ResolvedMatch;
     if (outcome.outcome === "ambiguous") {
@@ -317,7 +327,7 @@ function compileScenario(
         );
       }
       // See CompilePolicy.ambiguity for why the first claimant wins.
-      resolved = resolveAmbiguityFirst(step.text, outcome.claimants);
+      resolved = resolveAmbiguityFirst(matchText, outcome.claimants);
       (policy.onWarn ?? console.warn)(
         `attest(compile): AMBIGUOUS step "${step.text}" in scenario "${scenario.name}" claimed by ${files.join(" vs ")}; ambiguity:warn picked ${relative(acceptanceRoot, resolved.entry.file)} (first in corpus-walk order) — remove or reword the matching alias (the \`aliases:\` front matter) in all but one of these files to silence this`,
       );
@@ -342,13 +352,21 @@ function compileScenario(
     builds.push(build);
     bindSteps.push({
       capturedPersona: resolved.params.persona,
-      stepText: step.text,
+      stepText: matchText,
     });
   }
 
   const { actors } = bindPersonas(bindSteps, personaKeys, personasRel);
   builds.forEach((b, i) => {
     b.step.persona = actors[i];
+    const clause = clauses[i];
+    if (clause === undefined) return;
+    if (clause.persona !== undefined && clause.persona !== actors[i]) {
+      throw new CompileError(
+        `step "${scenario.steps[i]?.text}" in scenario "${scenario.name}" names ${clause.persona}'s ${clause.device}, but the step's actor is ${actors[i]}: a step can only use its own actor's device`,
+      );
+    }
+    b.step.device = clause.device;
   });
 
   const inputs = assembleInputs(scenario, builds, outline.columns);

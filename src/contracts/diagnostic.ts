@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { viewNameSchema } from "./inventory.js";
 import { jsonObjectSchema, relativePathSchema } from "./json.js";
 
 export const DIAGNOSTIC_SEVERITIES = ["info", "warning", "error"] as const;
@@ -25,6 +26,8 @@ export const evidenceRefSchema = z.strictObject({
    * scenario root: gang scenarios repeat identical relative paths per persona. */
   path: relativePathSchema,
   label: z.string().min(1).optional(),
+  /** Set on a `view-screenshot` ref: the emulated view (ADR-009 D8) it shows. */
+  view: viewNameSchema.optional(),
 });
 
 export type EvidenceRef = z.infer<typeof evidenceRefSchema>;

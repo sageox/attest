@@ -138,7 +138,7 @@ const PREFIXED = /^([a-z][a-z0-9]{0,11})_([a-z0-9][a-z0-9-]{5,})$/;
  * (`team_:id`), which lets a consumer of the map recognize the same type's
  * ids that have no digit.
  */
-function templateSegment(segment: string): string {
+export function templateSegment(segment: string): string {
   const prefixed = PREFIXED.exec(decodeSegment(segment));
   if (prefixed !== null && /\d/.test(prefixed[2])) return `${prefixed[1]}_:id`;
   return idLike(segment) ? ":id" : segment;

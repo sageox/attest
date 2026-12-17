@@ -17,8 +17,10 @@
 
 import { setMaxListeners } from "node:events";
 import type { ExpandedRunPlan } from "../../compiler/expand.js";
+import type { DeviceProfileName } from "../../contracts/device-profile.js";
 import type { Diagnostic } from "../../contracts/diagnostic.js";
 import type { RunEvent, RunEventBody } from "../../contracts/events.js";
+import type { RunDevices } from "../../contracts/inventory.js";
 import { pathSegmentSchema, relativePathSchema } from "../../contracts/json.js";
 import type { JsonObject, JsonValue } from "../../contracts/json.js";
 import {
@@ -26,6 +28,7 @@ import {
   type Operation,
   type RunFinalizeStatus,
   type RunReport,
+  type RunScenarioResult,
   type ScenarioOutcome,
   stepPhaseSchema,
 } from "../../contracts/report.js";
@@ -33,9 +36,10 @@ import { parseRunPlanV1 } from "../../contracts/run-plan.js";
 import type { CallAddress, ExportSource, RunSpecAssertion } from "../../contracts/run-spec.js";
 import type { RuntimeEnvelope, RuntimeEnvelopeStatus } from "../../contracts/runtime-envelope.js";
 import { type ContentHash, contentHashSchema } from "../../contracts/selection-manifest.js";
+import { mergeInventory } from "../../devices/inventory.js";
 import { RunEventEmitter, type RunEventObserver } from "../../events/emitter.js";
 import { RunJournalWriter, runEventsPath } from "../../events/journal.js";
-import { buildRunReport, foldRunEvents } from "../../events/reducer.js";
+import { buildRunReport, buildScenarioReport, foldRunEvents } from "../../events/reducer.js";
 import { writeRunReportFile } from "../../events/report-file.js";
 import { assertRunIdSegment } from "../../events/run-dir.js";
 // The leaf version module, not the root barrel, which re-exports this file.
@@ -135,6 +139,14 @@ export interface RunnerOptions {
    * change the journal or the report.
    */
   onEvent?: RunEventObserver;
+  /**
+   * Judges the devices of a finished run (ADR-009 D6, D7): called once, after
+   * every scenario finished and before `run-finished`, with each scenario's
+   * report. Its `devices` ride the terminal event, its `diagnostics` join the
+   * run's, and `fail` turns a `passed` verdict into `failed` so the report,
+   * the exit code and the export agree. Absent means no judging.
+   */
+  judgeDevices?: (scenarios: RunScenarioResult[]) => DeviceJudgement | Promise<DeviceJudgement>;
   clock?: RunnerClock;
   /** Install SIGINT/SIGTERM handlers that tear down live sessions. Default false. */
   installSignalHandlers?: boolean;
@@ -144,6 +156,15 @@ export interface RunnerOptions {
    * `installSignalHandlers` is true.
    */
   registerSignalHandler?: (cleanup: () => Promise<void>) => () => void;
+}
+
+/** What {@link RunnerOptions.judgeDevices} answers. */
+export interface DeviceJudgement {
+  devices: RunDevices;
+  /** Run-level diagnostics (the gate's findings). */
+  diagnostics: Diagnostic[];
+  /** The gate failed: a `passed` run becomes `failed`. */
+  fail: boolean;
 }
 
 export interface RunnerResult {
@@ -365,7 +386,7 @@ export async function runPlans(
   // Each queued persona adds one listener; raise this signal's budget to avoid
   // false leak warnings on large runs.
   const sessionCount = [...groups.values()].reduce(
-    (count, group) => count + new Set(group.map((plan) => plan.persona)).size,
+    (count, group) => count + seatsOf(group).seats.length,
     0,
   );
   if (sessionCount > 0) setMaxListeners(sessionCount, abortBootstrap.signal);
@@ -421,7 +442,7 @@ export async function runPlans(
       for (const [instanceId, groupPlans] of groups) {
         // An oversized gang reserves nothing, so the pool's too_large fast
         // failure cannot block valid followers.
-        const gangSize = new Set(groupPlans.map((plan) => plan.persona)).size;
+        const gangSize = seatsOf(groupPlans).seats.length;
         const weight = gangSize > cap ? 0 : gangSize;
         while (reserved + weight > cap) await Promise.race(active);
         if (unexpectedFailure !== undefined) break;
@@ -467,9 +488,29 @@ export async function runPlans(
     }
 
     const finalize = orch.finalizeRun(run.runId);
-    const finalizeStatus: RunFinalizeStatus = finalize.ok
+    let finalizeStatus: RunFinalizeStatus = finalize.ok
       ? (finalize.run.finalizeStatus ?? "failed")
       : (orch.getRun(run.runId)?.finalizeStatus ?? "aborted");
+
+    // The fold so far holds every finished scenario; the judge sees them as
+    // the report will.
+    let judgement: DeviceJudgement | undefined;
+    if (opts.judgeDevices !== undefined) {
+      const folded = foldRunEvents(emitter.events);
+      judgement = await opts.judgeDevices(
+        folded.scenarios.map((scenario) => ({
+          scenarioInstanceId: scenario.scenarioInstanceId,
+          feature: scenario.feature,
+          report: buildScenarioReport(scenario),
+        })),
+      );
+      // Only a pass is downgraded: failed, mixed and aborted already say so.
+      if (judgement.fail && finalizeStatus === "passed") finalizeStatus = "failed";
+    }
+    const runDiagnostics = [
+      ...(journalFailure !== undefined ? [journalFailure] : []),
+      ...(judgement?.diagnostics ?? []),
+    ];
 
     // Stamped from what each session reported at provision, not from the
     // request, and only when the plans carry web steps. "real" requires every
@@ -494,7 +535,8 @@ export async function runPlans(
       finalizeStatus,
       durationMs: Math.max(0, Math.round(clock.now() - startedAtMs)),
       ...(hasWebSteps ? { browser: { mode: browserMode } } : {}),
-      ...(journalFailure !== undefined ? { diagnostics: [journalFailure] } : {}),
+      ...(judgement !== undefined ? { devices: judgement.devices } : {}),
+      ...(runDiagnostics.length > 0 ? { diagnostics: runDiagnostics } : {}),
     });
 
     // The strict contract parse inside buildRunReport makes any event-plane bug
@@ -571,9 +613,10 @@ async function runScenarioInstance(ctx: ScenarioContext): Promise<void> {
 
   // The gang key includes the runId so two runs executing the same
   // deterministic instanceId concurrently do not share a rendezvous.
+  const { seats, seatOf } = seatsOf(groupPlans);
   const personaOrder: string[] = [];
   for (const p of groupPlans) if (!personaOrder.includes(p.persona)) personaOrder.push(p.persona);
-  const gangSize = personaOrder.length;
+  const gangSize = seats.length;
   const gangKey = `${runId}:${instanceId}`;
 
   ctx.emit({
@@ -583,21 +626,25 @@ async function runScenarioInstance(ctx: ScenarioContext): Promise<void> {
     scenario: scenarioName,
     rule: first.rule,
     personas: personaOrder,
+    ...(first.device !== undefined ? { device: first.device } : {}),
   });
 
   // Each admitted sid is recorded as its own request settles, so a signal that
   // fires while a sibling is still bootstrapping finds it in `liveSessionIds`.
   const settled = await Promise.allSettled(
-    personaOrder.map(async (persona) => {
+    seats.map(async (seat) => {
       try {
         const outcome = await orch.requestSession({
-          persona,
+          persona: seat.persona,
           baseUrl: ctx.baseUrl,
           runId,
           gangSize,
           scenarioInstanceId: gangKey,
           scenarioName,
           feature,
+          // Host resolves the session's device: a step-named device beats a pin
+          // (D9), and a pinned persona otherwise keeps its pin.
+          ...(seat.device !== undefined ? { device: seat.device } : {}),
           signal: ctx.abortSignal,
           ...(ctx.env !== undefined ? { env: ctx.env } : {}),
           ...(ctx.secretNames !== undefined ? { secretNames: ctx.secretNames } : {}),
@@ -622,25 +669,28 @@ async function runScenarioInstance(ctx: ScenarioContext): Promise<void> {
     return result.value;
   });
 
+  // Keyed by seat key, which is also the evidence folder: the persona itself
+  // unless it uses two devices in this instance (`persona@device`).
   const sidByPersona = new Map<string, string>();
-  for (let i = 0; i < personaOrder.length; i++) {
+  for (let i = 0; i < seats.length; i++) {
     const outcome = outcomes[i];
-    const persona = personaOrder[i];
-    if (outcome?.ok && persona !== undefined) {
-      sidByPersona.set(persona, outcome.sessionId);
+    const seat = seats[i];
+    if (outcome?.ok && seat !== undefined) {
+      sidByPersona.set(seat.key, outcome.sessionId);
     }
   }
 
   // Members that came up are announced even when a sibling failed.
-  for (const persona of personaOrder) {
-    const sid = sidByPersona.get(persona);
+  for (const seat of seats) {
+    const sid = sidByPersona.get(seat.key);
     if (sid === undefined) continue;
     const reported = orch.getSession(sid)?.baseRelease;
     ctx.emit({
       kind: "session-ready",
       scenarioInstanceId: instanceId,
-      persona,
+      persona: seat.persona,
       sessionId: sid,
+      ...seatFields(seat),
       // The report's field is `string | null`, never "".
       baseRelease: reported !== undefined && reported !== null && reported !== "" ? reported : null,
     });
@@ -651,7 +701,7 @@ async function runScenarioInstance(ctx: ScenarioContext): Promise<void> {
   const bootstrapFailure = outcomes.find((o) => !o.ok);
   if (bootstrapFailure && !bootstrapFailure.ok) {
     for (const plan of groupPlans) {
-      emitStepStarted(ctx, plan);
+      emitStepStarted(ctx, plan, seatOf(plan));
       for (const op of plan.plan.steps) {
         ctx.emit({
           kind: "operation-finished",
@@ -708,7 +758,8 @@ async function runScenarioInstance(ctx: ScenarioContext): Promise<void> {
   let firstFailureReason: string | undefined;
 
   for (const plan of groupPlans) {
-    const sid = sidByPersona.get(plan.persona);
+    const seat = seatOf(plan);
+    const sid = sidByPersona.get(seat.key);
     if (sid === undefined) {
       // Unreachable given the bootstrap check above.
       blocking = true;
@@ -724,7 +775,7 @@ async function runScenarioInstance(ctx: ScenarioContext): Promise<void> {
     // Fail-fast: a failed operation blocks the rest of this step and every
     // later step.
     const stepStartedMs = ctx.clock.now();
-    emitStepStarted(ctx, plan);
+    emitStepStarted(ctx, plan, seat);
     const stepOperations: Operation[] = [];
     for (const op of plan.plan.steps) {
       let operation: Operation;
@@ -758,10 +809,21 @@ async function runScenarioInstance(ctx: ScenarioContext): Promise<void> {
       // Failed operations included: their envelope carries whatever was
       // captured before failing.
       if (operation.evidence.length > 0) {
-        const refs = expectedRefs.get(plan.persona) ?? new Set<string>();
+        const refs = expectedRefs.get(seat.key) ?? new Set<string>();
         for (const ref of operation.evidence) refs.add(ref.path);
-        expectedRefs.set(plan.persona, refs);
+        expectedRefs.set(seat.key, refs);
       }
+    }
+    // The step's browser actions each carry their own capture; one merged
+    // event per step, and none when no action carried controls (no runOn).
+    const inventory = mergeInventory(
+      plan.persona,
+      stepOperations.flatMap((o) =>
+        (o.envelope?.subActions ?? []).flatMap((row) => (row.controls ? [row.controls] : [])),
+      ),
+    );
+    if (inventory !== undefined) {
+      ctx.emit({ kind: "step-inventory", scenarioInstanceId: instanceId, inventory });
     }
     const stepStatus = stepOperations.some((o) => o.status === "failed")
       ? "failed"
@@ -811,13 +873,14 @@ async function runScenarioInstance(ctx: ScenarioContext): Promise<void> {
   });
 }
 
-function emitStepStarted(ctx: ScenarioContext, plan: ExpandedRunPlan): void {
+function emitStepStarted(ctx: ScenarioContext, plan: ExpandedRunPlan, seat: Seat): void {
   ctx.emit({
     kind: "step-started",
     scenarioInstanceId: ctx.instanceId,
     stepText: plan.stepText,
     phase: plan.phase,
     persona: plan.persona,
+    ...seatFields(seat),
     source: { l2File: plan.l2File, kind: plan.plan.spec.source.kind },
   });
 }
@@ -886,9 +949,14 @@ async function pullEvidence(
  * nothing landed, because an empty event still reads as "a pull happened".
  */
 function emitEvidencePulled(ctx: ScenarioContext, landed: Map<string, Set<string>>): void {
-  const refs = [...landed.entries()].flatMap(([persona, paths]) =>
-    [...paths].map((path) => ({ persona, path })),
-  );
+  const refs = [...landed.entries()].flatMap(([seatKey, paths]) => {
+    const seat = seatsOf(ctx.groupPlans).seats.find((candidate) => candidate.key === seatKey);
+    return [...paths].map((path) => ({
+      persona: seat?.persona ?? seatKey,
+      path,
+      ...(seat === undefined ? {} : seatFields(seat)),
+    }));
+  });
   if (refs.length === 0) return;
   ctx.emit({ kind: "evidence-pulled", scenarioInstanceId: ctx.instanceId, refs });
 }
@@ -1264,5 +1332,63 @@ function defaultRegisterSignalHandler(cleanup: () => Promise<void>): () => void 
   return () => {
     process.off("SIGINT", handler);
     process.off("SIGTERM", handler);
+  };
+}
+
+/**
+ * One browser session of a scenario instance (ADR-009 D9). A persona on one
+ * device is a single seat named after itself, so journals and evidence folders
+ * of every run without journeys are unchanged. A persona that uses two devices
+ * gets a seat per device, `persona@device`: separate browsers, separate cookies.
+ */
+interface Seat {
+  /** The evidence folder and the key of the session maps. */
+  key: string;
+  persona: string;
+  device: DeviceProfileName | undefined;
+}
+
+/** A step-named device beats a pin (S9, ADR-009 section 0); a pin beats the instance device. */
+function planDeviceOf(
+  plan: Pick<ExpandedRunPlan, "seatDevice" | "sessionDevice" | "device">,
+): DeviceProfileName | undefined {
+  return plan.seatDevice ?? plan.sessionDevice ?? plan.device;
+}
+
+function seatsOf(plans: readonly ExpandedRunPlan[]): {
+  seats: Seat[];
+  seatOf: (plan: ExpandedRunPlan) => Seat;
+} {
+  const devicesByPersona = new Map<string, Set<DeviceProfileName | undefined>>();
+  for (const plan of plans) {
+    const devices = devicesByPersona.get(plan.persona) ?? new Set();
+    devices.add(planDeviceOf(plan));
+    devicesByPersona.set(plan.persona, devices);
+  }
+  const seatKey = (persona: string, device: DeviceProfileName | undefined): string =>
+    (devicesByPersona.get(persona)?.size ?? 1) > 1 && device !== undefined
+      ? `${persona}@${device}`
+      : persona;
+  const byKey = new Map<string, Seat>();
+  for (const plan of plans) {
+    const device = planDeviceOf(plan);
+    const key = seatKey(plan.persona, device);
+    if (!byKey.has(key)) byKey.set(key, { key, persona: plan.persona, device });
+  }
+  return {
+    seats: [...byKey.values()],
+    seatOf: (plan) => {
+      const seat = byKey.get(seatKey(plan.persona, planDeviceOf(plan)));
+      if (seat === undefined) throw new Error(`no seat for plan "${plan.plan.planId}"`);
+      return seat;
+    },
+  };
+}
+
+/** `device` and `seat` ride events only when a device is in play; `seat` only when it differs from the persona. */
+function seatFields(seat: Seat): { device?: DeviceProfileName; seat?: string } {
+  return {
+    ...(seat.device !== undefined ? { device: seat.device } : {}),
+    ...(seat.key !== seat.persona ? { seat: seat.key } : {}),
   };
 }

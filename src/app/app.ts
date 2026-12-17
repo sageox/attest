@@ -22,8 +22,8 @@ import type {
 import { type AttestConfig, parseAttestConfig } from "./config.js";
 import {
   type DriverRegistration,
+  type DriverVerb,
   type ResolvedDriver,
-  type VerbFn,
   resolveDriverRegistration,
 } from "./drivers.js";
 import { AttestError, offense } from "./errors.js";
@@ -74,7 +74,7 @@ export interface FinalizedRegistry {
   /** Non-error diagnostics from finalize; error-severity ones throw instead. */
   diagnostics: readonly Diagnostic[];
   /** Throws an AttestError naming the address when it does not resolve. */
-  resolveVerb(address: CallAddress): VerbFn;
+  resolveVerb(address: CallAddress): DriverVerb;
 }
 
 export interface AttestApp {
@@ -636,7 +636,7 @@ export function createAttestApp(rawConfig: unknown): AttestApp {
             : 1,
       );
 
-      const verbIndex = new Map<string, VerbFn>();
+      const verbIndex = new Map<string, DriverVerb>();
       for (const driver of drivers) {
         for (const [verb, fn] of Object.entries(driver.verbs)) {
           verbIndex.set(addressKey(driver.surface, driver.moduleId, verb), fn);
@@ -650,7 +650,7 @@ export function createAttestApp(rawConfig: unknown): AttestApp {
         executors,
         sessionProvider,
         diagnostics: warnings,
-        resolveVerb(address: CallAddress): VerbFn {
+        resolveVerb(address: CallAddress): DriverVerb {
           const fn = verbIndex.get(addressKey(address.surface, address.module, address.verb));
           if (fn === undefined) {
             throw AttestError.of(

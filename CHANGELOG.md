@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-17
+
+### Added
+
+- **A run fails when a device hides a control nothing tests.** With
+  `browser.runOn`, each web action records the controls a page offers and the
+  ones the driver used (names and roles, never values). `attest exec` compares
+  devices step by step, reports where they split, and fails a full run with
+  `attest.device.uncovered-control` (exit 4) when a control shown on one device
+  is never used there. `attest baseline` accepts today's gaps so the gate only
+  shrinks. See the [devices guide](docs/guides/devices.md).
+- **One persona on two devices.** A step ending `on Sam's phone` runs on that
+  device: one browser per persona and device, evidence under `sam@desktop/` and
+  `sam@phone/`, and one exported outcome per device used. See
+  [journeys](docs/guides/devices.md#one-persona-on-two-devices-journeys).
+- **Look-only views.** `browser.views: ["dark", "wide"]` adds a screenshot of
+  each distinct screen in that view, listed under `views` in `screens.json`. A
+  view never changes a verdict. See the
+  [web actions guide](docs/guides/web-actions.md#control-inventory-and-views-per-device-suites).
+
+## [0.5.0] - 2026-12-17
+
+### Added
+
+- **Run every web scenario on each device.** `browser.runOn` expands each web
+  scenario into one instance per device (`-d-<device>` id suffix), `browser.limits`
+  narrows a scenario tag to some devices with a required reason, `ctx.device`
+  names the session's device, and a verb may be an object keyed by device. A verb
+  with no path for the running device fails with `attest.device.no-path`. With
+  `runOn` set, `run.json` outcomes and `screens.json` captures and steps carry
+  `device`; without it, exports are unchanged. See the
+  [web actions guide](docs/guides/web-actions.md).
+
 ## [0.4.0] - 2026-12-10
 
 ### Added
@@ -164,6 +197,8 @@ Initial public release of Attest (`@sageox/attest`).
 - **Exports for other tools**: `exportFrozenRun` freezes a run directory with `run.json` and `screens.json`.
 - **Platforms**: Node.js 22.15 or newer, on Apple Silicon macOS or ARM64 Linux with `/dev/kvm`.
 
+[0.5.1]: https://github.com/sageox/attest/releases/tag/v0.5.1
+[0.5.0]: https://github.com/sageox/attest/releases/tag/v0.5.0
 [0.4.0]: https://github.com/sageox/attest/releases/tag/v0.4.0
 [0.3.0]: https://github.com/sageox/attest/releases/tag/v0.3.0
 [0.2.0]: https://github.com/sageox/attest/releases/tag/v0.2.0

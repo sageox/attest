@@ -4,6 +4,7 @@
 
 import { z } from "zod";
 import { AttestError } from "../../app/errors.js";
+import type { DeviceProfileName } from "../../contracts/device-profile.js";
 import { type Diagnostic, diagnosticSchema } from "../../contracts/diagnostic.js";
 import type { JsonObject } from "../../contracts/json.js";
 import type { RuntimeEnvelope } from "../../contracts/runtime-envelope.js";
@@ -31,6 +32,12 @@ export interface SessionSpec {
   /** Shared across the co-running sessions of one multi-persona scenario. */
   scenarioInstanceId?: string;
   scenarioName?: string;
+  /**
+   * The device profile this session's scenario instance runs on, set only when
+   * the suite runs scenarios per device (`browser.runOn`). A persona the web
+   * executor pins in `browser.devices` keeps its own device over this one.
+   */
+  device?: DeviceProfileName;
   /**
    * Plain environment values resolved by the core. The daemon redacts these
    * values from captured evidence but not from verb results: a low-entropy

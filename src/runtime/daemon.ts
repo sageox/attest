@@ -22,9 +22,11 @@ import {
   createSubActionSink,
   createVerbContext,
 } from "../app/dispatch.js";
-import type { VerbFn } from "../app/drivers.js";
+import type { DriverVerb, VerbFn } from "../app/drivers.js";
 import { AttestError, offense } from "../app/errors.js";
+import type { DeviceProfileName } from "../contracts/device-profile.js";
 import type { Diagnostic, EvidenceRef } from "../contracts/diagnostic.js";
+import type { ControlCapture, ControlIdentity } from "../contracts/inventory.js";
 import {
   FORBIDDEN_JSON_KEYS,
   type JsonObject,
@@ -247,6 +249,13 @@ export interface CreateDaemonSessionOptions {
   /** The system-under-test origin, exposed read-only to verbs as `ctx.session.baseUrl`. */
   baseUrl?: string;
   /**
+   * The device profile this session presents as, exposed to verbs as
+   * `ctx.device` and used to pick a per-device verb's path.
+   */
+  device?: DeviceProfileName;
+  /** Names the scenario in an `attest.device.no-path` diagnostic. */
+  scenarioName?: string;
+  /**
    * Session-local directory artifacts are written to. The host is never
    * assumed to be able to read it (ADR-004 decision 9).
    */
@@ -294,6 +303,18 @@ export interface CreateDaemonSessionOptions {
 
 // Surface, module and verb are slugs that cannot contain a space, so the
 // joined key is unambiguous.
+/**
+ * `Object.hasOwn` so a device can never read an inherited property of the
+ * verb's object. Undefined means the verb has no path for this device.
+ */
+function verbForDevice(
+  verb: DriverVerb,
+  device: DeviceProfileName | undefined,
+): VerbFn | undefined {
+  if (typeof verb === "function") return verb;
+  return device !== undefined && Object.hasOwn(verb, device) ? verb[device] : undefined;
+}
+
 function addressKey(surface: string, module: string, verb: string): string {
   return `${surface} ${module} ${verb}`;
 }
@@ -380,6 +401,44 @@ function redactPageRoute(route: string, redact: (s: string) => string): string {
     .join("/");
 }
 
+/**
+ * The free-text leaves of a control capture take the pass: an accessible name,
+ * a container label and a request key can all quote a secret an app rendered.
+ * `page` and `sent.path` are URL paths, so they get the per-segment route pass.
+ * Values are never collected, so this is the second layer, not the first. Keys
+ * are re-sorted and re-deduped because masking can make two of them equal.
+ */
+export function redactControls(
+  controls: ControlCapture,
+  redact: (s: string) => string,
+): ControlCapture {
+  const identity = <T extends ControlIdentity>(control: T): T => ({
+    ...control,
+    page: control.page === "*" ? control.page : redactPageRoute(control.page, redact),
+    container: redact(control.container),
+    name: redact(control.name),
+  });
+  return {
+    ...controls,
+    ...(controls.offered === undefined
+      ? {}
+      : {
+          offered: controls.offered.map((control) => {
+            const masked = identity(control);
+            return control.field?.key === undefined
+              ? masked
+              : { ...masked, field: { ...control.field, key: redact(control.field.key) } };
+          }),
+        }),
+    used: controls.used.map(identity),
+    sent: controls.sent.map((sent) => ({
+      ...sent,
+      path: redactPageRoute(sent.path, redact),
+      keys: [...new Set(sent.keys.map(redact))].sort(),
+    })),
+  };
+}
+
 // Selectors take the pass too: they carry element text fragments.
 // `executor`, `kind` and `cacheStatus` are framework vocabulary.
 function redactSubAction(record: SubActionRecord, redact: (s: string) => string): SubActionRecord {
@@ -419,6 +478,7 @@ function redactSubAction(record: SubActionRecord, redact: (s: string) => string)
             title: redact(record.page.title),
           },
         }),
+    ...(record.controls === undefined ? {} : { controls: redactControls(record.controls, redact) }),
     // Authored, but an attribute selector can quote a test value verbatim.
     ...(record.highlight === undefined
       ? {}
@@ -651,7 +711,7 @@ export async function createDaemonSession(
       instances.set(entry.id, instance);
     }
 
-    const verbIndex = new Map<string, VerbFn>();
+    const verbIndex = new Map<string, DriverVerb>();
     // From the driver's `verbsMeta[verb].title`, keyed like verbIndex.
     const verbTitles = new Map<string, string>();
     const inventory: VerbInventoryEntry[] = [];
@@ -829,8 +889,29 @@ export async function createDaemonSession(
         }
       }
       const invocationKey = addressKey(address.surface, address.module, address.verb);
-      const verb = verbIndex.get(invocationKey);
+      const declared = verbIndex.get(invocationKey);
       const verbTitle = verbTitles.get(invocationKey);
+      const verb = declared === undefined ? undefined : verbForDevice(declared, options.device);
+      if (declared !== undefined && verb === undefined) {
+        const where = `${address.surface}/${address.module}/${address.verb}`;
+        const paths = Object.keys(declared).join(", ");
+        // No fallback to another device's path: a desktop path that happens to
+        // pass on a phone would hide that the phone has none of its own.
+        return {
+          envelope: buildEnvelope(
+            "failed",
+            null,
+            [
+              offense(
+                "attest.device.no-path",
+                `verb ${where} has no path for ${options.device === undefined ? "a session with no device" : `device "${options.device}"`}${options.scenarioName === undefined ? "" : ` in scenario "${options.scenarioName}"`}; it declares paths for: ${paths}. ${options.device === undefined ? "A per-device verb needs a device: set browser.runOn or browser.device." : `Add a ${options.device} key to the verb, or limit the scenario's devices with browser.limits.`}`,
+                where,
+              ),
+            ],
+            startedAtMs,
+          ),
+        };
+      }
       if (verb === undefined) {
         return {
           envelope: buildEnvelope(
@@ -877,6 +958,7 @@ export async function createDaemonSession(
         ctx,
         state: sessionState,
         sessionInfo: verbSessionInfo,
+        ...(options.device !== undefined ? { device: options.device } : {}),
         evidence: evidenceSink,
         diagnostics: diagnosticSink,
         llm: llmSink,

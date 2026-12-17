@@ -1,10 +1,17 @@
 // A command's return value is the process exit code (see EXIT).
 
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve, win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { SuiteConfig } from "../app/index.js";
+import {
+  DEVICE_PROFILE_NAMES,
+  type DevicePlan,
+  corpusInstanceId,
+  devicePlanFromWebConfig,
+  journeyDevicePlanFromWebConfig,
+} from "../compiler/index.js";
 import {
   type CorpusArtifact,
   type CorpusRead,
@@ -22,7 +29,7 @@ import {
   resolveFeatureScopes,
   verifySelection,
 } from "../compiler/index.js";
-import type { RunEvent } from "../contracts/index.js";
+import { type RunEvent, parseRunReport } from "../contracts/index.js";
 import type { DashboardServer, StaticReportPage } from "../dashboard/index.js";
 import {
   RunRecordError,
@@ -34,6 +41,17 @@ import {
   startDashboardServer,
   writeStaticReport,
 } from "../dashboard/index.js";
+import {
+  BASELINE_FILENAME,
+  BaselineError,
+  type BaselineFile,
+  baselinePathIn,
+  judgeDevices,
+  notJudgedReason,
+  readBaseline,
+  shrinkBaseline,
+  writeBaseline,
+} from "../devices/index.js";
 import {
   RUN_EVENTS_FILENAME,
   RUN_REPORT_FILENAME,
@@ -74,7 +92,12 @@ import {
 } from "../runtime/index.js";
 import { SHURU_PLATFORM_LIMIT } from "./backend-wording.js";
 import { bundleProject, relativeAcceptanceRoot } from "./bundle-project.js";
-import { buildExecSummary, createProgressObserver, summaryLines } from "./exec-summary.js";
+import {
+  buildExecSummary,
+  createProgressObserver,
+  deviceLines,
+  summaryLines,
+} from "./exec-summary.js";
 import { type LoadedApp, loadApp, resolveAppPath } from "./load-app.js";
 import {
   DEFAULT_RERUN_OUTCOMES,
@@ -224,6 +247,7 @@ export async function compileCommand(opts: CommandOptions): Promise<number> {
     const result = emitCorpus(loaded.registry.config, loaded.registry.drivers, {
       strict: opts.strict,
       onWarn: (message) => opts.stderr(`${message}\n`),
+      ...deviceOptionsOf(loaded.registry),
     });
     for (const artifact of result.artifacts) opts.stdout(`compiled ${artifact.path}\n`);
     opts.stdout(`manifest ${result.manifestPath}\n`);
@@ -535,7 +559,8 @@ export async function execCommand(cliOpts: CommandOptions): Promise<number> {
       // Matched by stable identity against the whole compiled corpus, not the
       // narrowed selection: a scenario another selector leaves out is narrowed,
       // while one that is gone from the corpus would silently never rerun.
-      const { gone, changed } = checkRerunTargets(read.all, rerun.targets);
+      const targets = foldRerunDeviceTargets(read.all, rerun.targets);
+      const { gone, changed } = checkRerunTargets(read.all, targets);
       const listed = (targets: readonly RerunTarget[]): string =>
         targets
           .map((target) => `  ${target.outcome} ${target.feature} › ${target.name}\n`)
@@ -556,11 +581,11 @@ export async function execCommand(cliOpts: CommandOptions): Promise<number> {
         );
       }
       if (gone.length > 0 || changed.length > 0) return EXIT.INFRA;
-      const wanted = new Set(rerun.targets.map(instanceKey));
+      const wanted = new Set(targets.map(instanceKey));
       selected = selected.filter((instance) => wanted.has(instanceKey(instance)));
       if (selected.length === 0) {
         opts.stderr(
-          `attest exec: --rerun ${rerun.runId}: none of its ${rerun.targets.length} ${outcomeWords(rerunOutcomes)} scenario(s) is in the selection the other selectors make — nothing to run.\n`,
+          `attest exec: --rerun ${rerun.runId}: none of its ${targets.length} ${outcomeWords(rerunOutcomes)} scenario(s) is in the selection the other selectors make — nothing to run.\n`,
         );
         return EXIT.INFRA;
       }
@@ -569,7 +594,11 @@ export async function execCommand(cliOpts: CommandOptions): Promise<number> {
       );
     }
 
-    plans = projectInstances(selected, opts.vars);
+    plans = projectInstances(
+      selected,
+      opts.vars,
+      journeyDevicePlanFromWebConfig(webConfigOf(registry)),
+    );
   } catch (err) {
     // Past the gate, the only throw left is a projection that fails the RunPlan
     // contract — an authoring/compiler defect, never staleness.
@@ -740,6 +769,26 @@ export async function execCommand(cliOpts: CommandOptions): Promise<number> {
     manifestHash: read.manifestHash,
   };
 
+  // Devices are judged only when the suite runs scenarios per device. The
+  // baseline is read here, once, so a malformed file stops the run before any
+  // session starts rather than after it (ADR-009 D7).
+  const judgeDeviceRun = (devicePlanFromWebConfig(webConfigOf(registry))?.runOn.length ?? 0) > 0;
+  let deviceBaseline: BaselineFile | undefined;
+  let deviceBaselinePath: string | null = null;
+  if (judgeDeviceRun) {
+    const absolute = baselinePathIn(resolve(fileURLToPath(appDir), corpusIdentity.root));
+    try {
+      deviceBaseline = readBaseline(absolute);
+    } catch (err) {
+      if (!(err instanceof BaselineError)) throw err;
+      opts.stderr(`attest exec: ${err.message}\n`);
+      return EXIT.INFRA;
+    }
+    if (deviceBaseline !== undefined) {
+      deviceBaselinePath = `${corpusIdentity.root}/${BASELINE_FILENAME}`;
+    }
+  }
+
   // The declared network posture (a restrictive list or the allow-all grant)
   // must be enforceable by the backend (ADR-004 decision 6). Refused once
   // here rather than per scenario by the orchestrator.
@@ -879,6 +928,25 @@ export async function execCommand(cliOpts: CommandOptions): Promise<number> {
     };
 
     let result: Awaited<ReturnType<typeof runPlans>>;
+    let startedRunId: string | undefined;
+    // A run that speaks for the whole suite may fail on a device gap; a narrowed
+    // one only warns. Any --suite counts as narrowing, even one with no selectors.
+    const filtered =
+      (opts.scopes?.length ?? 0) > 0 ||
+      tags.length > 0 ||
+      scenarios.length > 0 ||
+      opts.rerun !== undefined ||
+      opts.suite !== undefined;
+    // What the sessions actually stood up, as the runner stamps `browser.mode`:
+    // the request alone would credit a backend that quietly simulated.
+    const browserWasReal = (): boolean => {
+      const stoodUp = (orchestrator.getRun(startedRunId ?? "")?.sessionIds ?? []).map(
+        (id) => orchestrator.getSession(id)?.browser?.mode,
+      );
+      return stoodUp.length > 0
+        ? stoodUp.every((mode) => mode === "real")
+        : browser?.mode === "real";
+    };
     // This timestamp and Git probe happen before dispatch, so exporting later
     // cannot silently substitute the publisher's then-current checkout state.
     const admissionStartedAt = new Date().toISOString();
@@ -895,6 +963,7 @@ export async function execCommand(cliOpts: CommandOptions): Promise<number> {
         // Stamped with the same manifest hash the report states. A write failure
         // propagates to the catch below as a harness fault.
         onRunCreated: ({ runId }) => {
+          startedRunId = runId;
           // First, so a wrapper (or a person watching a long run) learns the id
           // before any scenario runs and can find the run directory early.
           opts.stdout(`run ${runId}: started\n`);
@@ -924,6 +993,22 @@ export async function execCommand(cliOpts: CommandOptions): Promise<number> {
         installSignalHandlers: true,
         registerSignalHandler: signals.register,
         ...(observers.length > 0 ? { onEvent } : {}),
+        ...(judgeDeviceRun
+          ? {
+              judgeDevices: (finished) =>
+                judgeDevices({
+                  scenarios: finished,
+                  baseline: deviceBaseline,
+                  baselinePath: deviceBaselinePath,
+                  notJudged: notJudgedReason({
+                    filtered,
+                    dryRun: opts.dryRun,
+                    browserReal: browserWasReal(),
+                    scenarios: finished,
+                  }),
+                }),
+            }
+          : {}),
       });
     } catch (err) {
       // runPlans never throws for a walkable plan set; a throw here is a genuine
@@ -957,7 +1042,9 @@ export async function execCommand(cliOpts: CommandOptions): Promise<number> {
     }
 
     const summary = buildExecSummary({ report: result.report, reportPath, exitCode });
-    for (const line of summaryLines(summary)) opts.stdout(`${line}\n`);
+    for (const line of [...summaryLines(summary), ...deviceLines(result.report)]) {
+      opts.stdout(`${line}\n`);
+    }
     jsonOut?.(`${terminalSafeJson(JSON.stringify(summary))}\n`);
     return exitCode;
   } finally {
@@ -976,6 +1063,15 @@ function runExitCode(
   stderr: (text: string) => void,
 ): 0 | 2 | 4 {
   if (report.finalizeStatus === "passed") return EXIT.OK;
+
+  // The device gate fails only a judged run whose scenarios all passed, so
+  // nothing below (no failed scenario, no bootstrap fault) can explain it.
+  if (report.devices?.gate?.status === "failed") {
+    stderr(
+      `attest exec: every scenario passed, but the device gate failed — see the device gate in ${reportPath}\n`,
+    );
+    return EXIT.RUN_FAILED;
+  }
 
   // A non-passing run is a scenario failure (exit 4) unless the non-pass is
   // attributable to infrastructure (exit 2). The infra shapes follow.
@@ -1178,6 +1274,78 @@ export async function exportCommand(opts: CommandOptions): Promise<number> {
     );
   }
   return EXIT.OK;
+}
+
+/**
+ * `attest baseline [<run>]`: records the uncovered controls of a judged run
+ * (ADR-009 D7). With no baseline file it adopts every gap. With one it only
+ * ever shrinks it, dropping entries the run no longer finds; gaps the file does
+ * not list are printed and never added, and the command exits 1. A baseline
+ * that could grow would let a regression hide behind one command.
+ */
+export async function baselineCommand(opts: CommandOptions): Promise<number> {
+  let loaded: LoadedApp;
+  try {
+    loaded = await loadApp(resolveAppPath(opts.cwd, opts.app));
+  } catch (err) {
+    opts.stderr(`attest baseline: ${(err as Error).message}\n`);
+    return EXIT.INFRA;
+  }
+  const { registry, appDir } = loaded;
+  const runsRoot = resolveRunsRoot(opts, registry.config, appDir);
+  const runDir = runDirectoryOperand(opts) ?? resolveRunDirectoryUnderRoot(opts, runsRoot);
+  if (runDir === undefined) {
+    opts.stderr(
+      opts.run === undefined
+        ? `attest baseline: no runs found under ${runsRoot}\n`
+        : `attest baseline: no run "${opts.run}" — neither ${resolve(opts.cwd, opts.run)} nor ${join(runsRoot, opts.run)} is a run directory\n`,
+    );
+    return EXIT.INFRA;
+  }
+  let report: RunReport;
+  try {
+    report = parseRunReport(JSON.parse(readFileSync(join(runDir, RUN_REPORT_FILENAME), "utf8")));
+  } catch (err) {
+    opts.stderr(
+      `attest baseline: could not read the run report in ${runDir}: ${(err as Error).message}\n`,
+    );
+    return EXIT.INFRA;
+  }
+  const gate = report.devices?.gate;
+  if (gate === undefined || gate.status === "not-judged") {
+    opts.stderr(
+      gate === undefined
+        ? `attest baseline: run ${report.runId} judged no devices (the suite sets no browser.runOn, or the run predates the device gate)\n`
+        : `attest baseline: run ${report.runId} was not judged (${gate.reason ?? "partial run"}); a baseline written from a partial run would drop gaps the rest of the suite still has — run the whole suite on a real browser first\n`,
+    );
+    return EXIT.INFRA;
+  }
+
+  const target = baselinePathIn(fileURLToPath(registry.config.project.acceptanceRoot));
+  let existing: BaselineFile | undefined;
+  try {
+    existing = readBaseline(target);
+  } catch (err) {
+    if (!(err instanceof BaselineError)) throw err;
+    opts.stderr(`attest baseline: ${err.message}\n`);
+    return EXIT.INFRA;
+  }
+  const { file, newGaps } = shrinkBaseline(existing, gate.uncovered);
+  writeBaseline(target, file);
+  const dropped = (existing?.uncovered.length ?? 0) - file.uncovered.length;
+  opts.stdout(
+    `baseline ${target}: ${file.uncovered.length} recorded${existing === undefined ? " (new file)" : `, ${dropped} dropped`}\n`,
+  );
+  if (newGaps.length === 0) return EXIT.OK;
+  opts.stderr(
+    `attest baseline: ${newGaps.length} gap(s) are not in the baseline, and a baseline never grows. Cover each, or add the entry by hand in a reviewed change:\n`,
+  );
+  for (const gap of newGaps) {
+    opts.stderr(
+      `  ${gap.device} ${gap.role} "${gap.name}" (${gap.container || "no container"} on ${gap.page})\n`,
+    );
+  }
+  return EXIT.USAGE;
 }
 
 /**
@@ -1509,6 +1677,55 @@ function warmupFailureReason(report: RunReport): string {
     return fault === undefined ? first.message : `${first.message} (${fault.message})`;
   }
   return `run verdict ${report.finalizeStatus} with no failed step — session lifecycle/teardown fault (infrastructure)`;
+}
+
+function webConfigOf(registry: FinalizedRegistry): unknown {
+  return registry.executors.find((e) => e.id === "web")?.config;
+}
+
+/**
+ * A run with `browser.runOn` reports device-suffixed instance ids
+ * (`<id>-d-phone`), but the corpus holds the device-less instance. Folds each
+ * target onto its corpus id and deduplicates, so one scenario that failed on
+ * two devices is one target, not two.
+ *
+ * It reruns the instance on every device its current plan expands to, not only
+ * the failed pair: the run report keeps the device only on the full report,
+ * which `readRerunSource` (selection by instance id) does not read, and a
+ * rerun that is green on one device but never re-proved on the other is the
+ * weaker answer to "did it get fixed". A target whose id is in the corpus as
+ * recorded is left alone, so an id that merely ends in `-d-phone` is never
+ * mangled.
+ */
+export function foldRerunDeviceTargets(
+  corpus: readonly CorpusArtifact[],
+  targets: readonly RerunTarget[],
+): RerunTarget[] {
+  const known = new Set(scenarioInstances(corpus).map(instanceKey));
+  const folded = new Map<string, RerunTarget>();
+  for (const target of targets) {
+    let scenarioInstanceId = target.scenarioInstanceId;
+    if (!known.has(instanceKey(target))) {
+      for (const device of DEVICE_PROFILE_NAMES) {
+        const candidate = corpusInstanceId(target.scenarioInstanceId, device);
+        if (
+          candidate !== target.scenarioInstanceId &&
+          known.has(instanceKey({ ...target, scenarioInstanceId: candidate }))
+        ) {
+          scenarioInstanceId = candidate;
+          break;
+        }
+      }
+    }
+    const next = { ...target, scenarioInstanceId };
+    if (!folded.has(instanceKey(next))) folded.set(instanceKey(next), next);
+  }
+  return [...folded.values()];
+}
+
+function deviceOptionsOf(registry: FinalizedRegistry): { devices?: DevicePlan } {
+  const devices = devicePlanFromWebConfig(webConfigOf(registry));
+  return devices === undefined ? {} : { devices };
 }
 
 function webExecutorRegistered(registry: FinalizedRegistry): boolean {

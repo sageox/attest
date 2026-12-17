@@ -5,12 +5,15 @@
  * all time comes from event fields, so the same events fold to the same state.
  */
 
+import type { DeviceProfileName } from "../contracts/device-profile.js";
 import type { Diagnostic } from "../contracts/diagnostic.js";
 import type { RunEvent, ScenarioFinishedEvent, ScenarioStartedEvent } from "../contracts/events.js";
+import type { ControlInventory, RunDevices } from "../contracts/inventory.js";
 import {
   type GherkinStep,
   type LlmRollup,
   type Operation,
+  type PulledEvidenceRef,
   RUN_REPORT_VERSION,
   type RunBrowserMode,
   type RunEngine,
@@ -47,6 +50,10 @@ export interface GherkinStepFold {
   /** The step-started event's ts. */
   startedAt: string;
   operations: Operation[];
+  /** Merged controls of the step's page; set by a step-inventory event. */
+  inventory?: ControlInventory;
+  device?: DeviceProfileName;
+  seat?: string;
   closed?: { status: StepStatus; durationMs: number };
 }
 
@@ -56,12 +63,13 @@ export interface ScenarioFold {
   scenario: string;
   rule: string | null;
   personas: readonly string[];
+  device?: DeviceProfileName;
   /** The scenario-started event's ts. */
   startedAt: string;
   sessions: ScenarioSession[];
   steps: GherkinStepFold[];
   /** Evidence refs whose bytes have landed in the run directory. */
-  pulledRefs: { persona: string; path: string }[];
+  pulledRefs: PulledEvidenceRef[];
   finished?: Omit<ScenarioFinishedEvent, "kind" | "seq" | "scenarioInstanceId"> & { ts: string };
 }
 
@@ -82,6 +90,7 @@ export interface RunFold {
     finalizeStatus: RunFinalizeStatus;
     durationMs: number;
     browser?: RunBrowserMode;
+    devices?: RunDevices;
     /** Run-level diagnostics off the run-finished event. */
     diagnostics: Diagnostic[];
     ts: string;
@@ -162,6 +171,7 @@ function startScenario(fold: RunFold, event: ScenarioStartedEvent): void {
     scenario: event.scenario,
     rule: event.rule,
     personas: event.personas,
+    ...(event.device !== undefined ? { device: event.device } : {}),
     startedAt: event.ts,
     sessions: [],
     steps: [],
@@ -208,6 +218,8 @@ export function applyRunEvent(fold: RunFold, event: RunEvent): RunFold {
         persona: event.persona,
         sessionId: event.sessionId,
         baseRelease: event.baseRelease,
+        ...(event.device !== undefined ? { device: event.device } : {}),
+        ...(event.seat !== undefined ? { seat: event.seat } : {}),
       });
       break;
     }
@@ -226,12 +238,25 @@ export function applyRunEvent(fold: RunFold, event: RunEvent): RunFold {
         source: event.source,
         startedAt: event.ts,
         operations: [],
+        ...(event.device !== undefined ? { device: event.device } : {}),
+        ...(event.seat !== undefined ? { seat: event.seat } : {}),
       });
       break;
     }
     case "operation-finished":
       openStepOf(fold, event).operations.push(event.operation);
       break;
+    case "step-inventory": {
+      const step = openStepOf(fold, event);
+      // One merged inventory per step: a second would silently replace the first.
+      if (step.inventory !== undefined) {
+        throw new FoldError(
+          `duplicate step-inventory for step "${step.stepText}" of scenario instance "${event.scenarioInstanceId}"`,
+        );
+      }
+      step.inventory = event.inventory;
+      break;
+    }
     case "step-finished": {
       const step = openStepOf(fold, event);
       // `skipped` denies failure as much as `passed` does. A skipped step with
@@ -301,6 +326,7 @@ export function applyRunEvent(fold: RunFold, event: RunEvent): RunFold {
         finalizeStatus: event.finalizeStatus,
         durationMs: event.durationMs,
         ...(event.browser !== undefined ? { browser: event.browser } : {}),
+        ...(event.devices !== undefined ? { devices: event.devices } : {}),
         diagnostics: [...(event.diagnostics ?? [])],
         ts: event.ts,
       };
@@ -463,6 +489,9 @@ export function buildScenarioReport(scenario: ScenarioFold): ScenarioReport {
       startedAt: step.startedAt,
       durationMs: step.closed.durationMs,
       operations: step.operations,
+      ...(step.device !== undefined ? { device: step.device } : {}),
+      ...(step.seat !== undefined ? { seat: step.seat } : {}),
+      ...(step.inventory !== undefined ? { inventory: step.inventory } : {}),
     };
   });
   // Repeats the event-time refusal: `RunFold` is exported, so a hand-built fold
@@ -480,6 +509,7 @@ export function buildScenarioReport(scenario: ScenarioFold): ScenarioReport {
     version: SCENARIO_REPORT_VERSION,
     scenario: scenario.scenario,
     rule: scenario.rule,
+    ...(scenario.device !== undefined ? { device: scenario.device } : {}),
     outcome: finished.outcome,
     sessionStatus: finished.sessionStatus,
     startedAt: scenario.startedAt,
@@ -539,6 +569,7 @@ export function buildRunReport(fold: RunFold): RunReport {
     scenarios,
     network: fold.started.network,
     ...(fold.finished.browser !== undefined ? { browser: fold.finished.browser } : {}),
+    ...(fold.finished.devices !== undefined ? { devices: fold.finished.devices } : {}),
     diagnostics: fold.finished.diagnostics,
     llmTotals: sumLlmRollups(scenarios.map((s) => s.report.llm)),
   });

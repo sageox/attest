@@ -26,6 +26,8 @@ export {
   type SurfaceId,
   type SurfaceRef,
   type TimelineWriter,
+  type DeviceVerbs,
+  type DriverVerb,
   type VerbContext,
   type VerbFn,
   type VerbMeta,

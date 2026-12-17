@@ -1,3 +1,4 @@
+import type { DevicePlan } from "../compiler/index.js";
 import {
   type CorpusArtifact,
   type ExpandedRunPlan,
@@ -77,12 +78,14 @@ export function instanceKey(scenario: { feature: string; scenarioInstanceId: str
 export function projectInstances(
   instances: readonly ScenarioInstance[],
   vars: Record<string, string> | undefined,
+  devices?: DevicePlan,
 ): ExpandedRunPlan[] {
   return instances.flatMap(({ artifact, scenario, row }) =>
     projectScenario(scenario, artifact, {
       // `row` narrows an Outline to the selected row; a plain scenario has none.
       ...(row !== null ? { row } : {}),
       ...(vars !== undefined ? { vars } : {}),
+      ...(devices !== undefined ? { devices } : {}),
     }),
   );
 }

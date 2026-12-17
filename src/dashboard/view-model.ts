@@ -9,7 +9,11 @@
  * SPA passes none.
  */
 
+import { corpusInstanceId } from "../compiler/devices.js";
 import { processSnapshotSchema } from "../contracts/cli-process.js";
+import type { DeviceProfileName } from "../contracts/device-profile.js";
+import type { DeviceComparison, RunDevices } from "../contracts/inventory.js";
+import { evidenceDirOf } from "../devices/inventory.js";
 
 import type { Diagnostic } from "../contracts/diagnostic.js";
 import type {
@@ -85,6 +89,8 @@ interface NormalizedStep {
   stepText: string;
   phase: "given" | "when" | "then";
   persona: string;
+  /** Evidence folder differs from the persona when a journey seat ran the step (ADR-009 D9). */
+  seat?: string;
   source: { l2File: string; kind: string };
   /** `running` exists only for an open step of a live fold. */
   status: "passed" | "failed" | "skipped" | "running";
@@ -132,6 +138,7 @@ function normalizeFoldScenario(scenario: ScenarioFold): NormalizedScenario {
       stepText: step.stepText,
       phase: step.phase,
       persona: step.persona,
+      ...(step.seat !== undefined ? { seat: step.seat } : {}),
       source: step.source,
       status: step.closed?.status ?? "running",
       startedAt: step.startedAt,
@@ -172,6 +179,7 @@ function normalizeReportScenario(result: RunScenarioResult): NormalizedScenario 
       stepText: step.stepText,
       phase: step.phase,
       persona: step.persona,
+      ...(step.seat !== undefined ? { seat: step.seat } : {}),
       source: step.source,
       status: step.status,
       startedAt: step.startedAt,
@@ -609,7 +617,7 @@ function attributedSubprocPaths(
   if (ordinals.size === 0) return [];
   const paths: string[] = [];
   for (const entry of pulled) {
-    if (entry.persona !== persona) continue;
+    if (evidenceDirOf(entry) !== persona) continue;
     const ordinal = subprocPathOrdinal(entry.path);
     if (ordinal === undefined || !ordinals.has(ordinal)) continue;
     if (!paths.includes(entry.path)) paths.push(entry.path);
@@ -713,7 +721,7 @@ function operationBundle(
     return undefined;
   }
   const landingOf = (path: string): EvidenceLanding =>
-    pulled.some((p) => p.persona === persona && p.path === path)
+    pulled.some((p) => evidenceDirOf(p) === persona && p.path === path)
       ? "landed"
       : pullComplete
         ? "gap"
@@ -904,7 +912,7 @@ function createSessionNetworkSlicer(
   const linesFor = (persona: string): { ts: number; line: string }[] | undefined => {
     if (!cache.has(persona)) {
       const entry = pulled.find(
-        (p) => p.persona === persona && p.path.endsWith(NETWORK_LOG_SUFFIX),
+        (p) => evidenceDirOf(p) === persona && p.path.endsWith(NETWORK_LOG_SUFFIX),
       );
       let parsed: { ts: number; line: string }[] | undefined;
       const content =
@@ -990,19 +998,20 @@ function ambientBundles(
   const recorded = new Set<string>();
   for (const step of scenario.steps) {
     for (const op of step.operations) {
-      for (const ref of op.evidence) recorded.add(key(step.persona, ref.path));
+      for (const ref of op.evidence) recorded.add(key(evidenceDirOf(step), ref.path));
       // Transcripts an operation claimed render under that operation.
-      for (const path of attributedSubprocPaths(op, step.persona, scenario.pulled)) {
-        recorded.add(key(step.persona, path));
+      for (const path of attributedSubprocPaths(op, evidenceDirOf(step), scenario.pulled)) {
+        recorded.add(key(evidenceDirOf(step), path));
       }
     }
   }
   const byPersona = new Map<string, string[]>();
   for (const entry of scenario.pulled) {
-    if (recorded.has(key(entry.persona, entry.path))) continue;
-    const paths = byPersona.get(entry.persona) ?? [];
+    const dir = evidenceDirOf(entry);
+    if (recorded.has(key(dir, entry.path))) continue;
+    const paths = byPersona.get(dir) ?? [];
     if (!paths.includes(entry.path)) paths.push(entry.path);
-    byPersona.set(entry.persona, paths);
+    byPersona.set(dir, paths);
   }
 
   const bundles: ArtifactBundleViewModel[] = [];
@@ -1118,7 +1127,7 @@ function buildScenarioViewModel(
       const networkSlice =
         timing !== undefined && drovePageTraffic(op)
           ? sliceNetwork(
-              step.persona,
+              evidenceDirOf(step),
               Date.parse(timing.startedAt),
               Date.parse(timing.startedAt) + timing.durationMs,
             )
@@ -1126,7 +1135,7 @@ function buildScenarioViewModel(
       const bundle = operationBundle(
         op,
         seq,
-        step.persona,
+        evidenceDirOf(step),
         scenario.pulled,
         scenario.evidencePullComplete,
         opts.evidence,
@@ -1176,4 +1185,63 @@ function buildScenarioViewModel(
     hasGherkin: gherkinSteps.length > 0,
     allVerbCalls,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Devices (ADR-009 D6): what the run page and a scenario page say about one
+// instance's device. Pure: the report builder attaches it, the renderers print it.
+
+export interface ScenarioDeviceView {
+  device: DeviceProfileName;
+  /** Absent when the run recorded no comparison for this scenario's group. */
+  comparison?: DeviceComparison;
+}
+
+/** The comparison of the group this instance belongs to, if the run made one. */
+export function scenarioDeviceView(
+  devices: RunDevices | undefined,
+  instance: { scenarioInstanceId: string; device?: DeviceProfileName | undefined },
+): ScenarioDeviceView | undefined {
+  if (instance.device === undefined) return undefined;
+  const group = corpusInstanceId(instance.scenarioInstanceId, instance.device);
+  const comparison = devices?.comparisons.find((c) => c.group === group);
+  return { device: instance.device, ...(comparison !== undefined ? { comparison } : {}) };
+}
+
+export interface DeviceChip {
+  text: string;
+  kind: "pass" | "warn" | "muted";
+  /** 1-based, for the step anchor. */
+  stepNumber?: number;
+}
+
+/** A split is information, not a failure, so it is amber and never red. */
+export function deviceChipOf(view: ScenarioDeviceView): DeviceChip {
+  const partial = view.comparison?.partial === true ? " (partial)" : "";
+  switch (view.comparison?.verdict) {
+    case "uniform":
+      return { text: `${view.device} · uniform${partial}`, kind: "pass" };
+    case "splits": {
+      const at = (view.comparison.splitAt ?? 0) + 1;
+      return {
+        text: `${view.device} · splits at step ${at}${partial}`,
+        kind: "warn",
+        stepNumber: at,
+      };
+    }
+    default:
+      return { text: `${view.device} · incomparable${partial}`, kind: "muted" };
+  }
+}
+
+/**
+ * Hangs each step's differences on its Gherkin row. Matched by ordinal and
+ * checked against the step text: a model whose rows do not line up with the
+ * report's steps (a journal-only fold) is left alone rather than mislabeled.
+ */
+export function attachDeviceDifferences(model: ScenarioViewModel, view: ScenarioDeviceView): void {
+  for (const step of view.comparison?.steps ?? []) {
+    const row = model.gherkinSteps[step.stepOrdinal];
+    if (row !== undefined && row.stepText === step.stepText) row.deviceDifferences = step;
+  }
 }

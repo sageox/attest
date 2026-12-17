@@ -11,13 +11,13 @@ import {
 import {
   AttestError,
   type CallAddress,
+  type DriverVerb,
   type ExecutorContext,
   type ExecutorOutcome,
   type InteractionExecutor,
   type RawOf,
   type RuntimeEnvelope,
   SCENARIO_REPORT_VERSION,
-  type VerbFn,
   parseScenarioReport,
 } from "../src/index.js";
 import app from "./fixtures/plan-example-app/attest.server.js";
@@ -88,7 +88,7 @@ describe("tracer", () => {
 
     // The resolved verb functions are kept: the dispatch walk below runs these,
     // not freshly looked-up ones.
-    const resolvedVerbs = new Map<string, VerbFn>();
+    const resolvedVerbs = new Map<string, DriverVerb>();
     for (const op of spec.operations) {
       resolvedVerbs.set(addressKey(op.call), registry.resolveVerb(op.call));
     }
@@ -121,7 +121,7 @@ describe("tracer", () => {
     const envelopes: RuntimeEnvelope[] = [];
     for (const step of plan.steps) {
       const verb = resolvedVerbs.get(addressKey(step.call));
-      if (verb === undefined) {
+      if (typeof verb !== "function") {
         throw new Error(`tracer: plan step ${addressKey(step.call)} lost its resolved verb`);
       }
       const result = await verb(verbCtx, step.body);
