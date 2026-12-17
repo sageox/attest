@@ -1,8 +1,8 @@
 # ADR-009: Every web scenario runs on every declared device
 
-**Status:** Proposed
+**Status:** Accepted
 **Date:** 2026-12-17
-**Decision Makers:** Attest maintainers (proposed)
+**Decision Makers:** Attest maintainers
 **Related:** [ADR-003](003-runner-semantics-are-contract-not-configuration.md) (behavior is contract, not a flag), [ADR-004](004-backend-adapters-are-swappable-behind-one-contract.md) (the session request), [ADR-006](006-chromium-ships-in-the-attest-base-image.md) (the browser), [ADR-007](007-the-runner-is-the-single-writer-of-an-event-journal.md) (the journal), [ADR-008](008-executor-package-platform.md) (real devices ship as executor packages)
 
 **In one line:** a project lists the device profiles its suite runs on, every web scenario then runs once on each,
