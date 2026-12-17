@@ -16,10 +16,13 @@ and the report shows the step where the devices' experiences split.
 | A failed full run when a control some device lacks is never used where it shows | D7 |
 | Wide and dark screenshots without extra runs | D8 |
 | One person's computer and phone in one journey, as two real browsers | D9 |
+| Published runs and viewers that keep each device's result and screens apart | D10 |
 
 | Term | Meaning here |
 |---|---|
+| **Device** | What a scenario's browser or app presented as: the run axis. A profile name, or a hardware slug such as `iphone`. |
 | **Device profile** | A built-in shape a persona's browser presents as: `desktop` or `phone`, since 0.2.0. Each runs scenarios. |
+| **Surface** | The kind of screen: `web`, `native`, `tui` or `email`. A web surface runs on several devices. |
 | **View** | A look-only variation, such as a wide page or a dark scheme. Captured as a screenshot, never run. |
 | **Control inventory** | What one web step's page offered and sent, recorded per device (D5). |
 | **Control identity** | The page, container, role and accessible name that say two controls are the same one (D7). |
@@ -165,6 +168,16 @@ corpus. A new gap fails the run; the baseline may only shrink.
 
 **The rule between D2 and D8:** a variation that changes *how you use the page* is a profile and gets its own run.
 A variation that only changes *how it looks* is a view and gets a screenshot.
+
+### A device is part of a published result (D10)
+
+- **D10. The export names each outcome's device.** With `runOn`, a `run.json` outcome carries `instance.device`, and
+  each `screens.json` capture and step carries `device`. Outcome identity is the instance plus its device.
+- **Without `runOn`, nothing changes:** the export stays byte-identical.
+- **One run, one device extension or many devices, never both.** A run with per-outcome devices omits the
+  `attest.device` run extension, which names one device for a whole run.
+- **Viewers keep devices apart.** A page holds one screen group per device, a journey is one instance on one device,
+  and baselines compare like with like.
 
 ## Consequences
 
