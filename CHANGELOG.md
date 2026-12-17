@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Run every web scenario on each device.** `browser.runOn` expands each web
+  scenario into one instance per device (`-d-<device>` id suffix), `browser.limits`
+  narrows a scenario tag to some devices with a required reason, `ctx.device`
+  names the session's device, and a verb may be an object keyed by device. A verb
+  with no path for the running device fails with `attest.device.no-path`. With
+  `runOn` set, `run.json` outcomes and `screens.json` captures and steps carry
+  `device`; without it, exports are unchanged. See the
+  [web actions guide](docs/guides/web-actions.md).
+
 ## [0.4.0] - 2026-12-10
 
 ### Added

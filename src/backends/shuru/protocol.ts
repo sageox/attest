@@ -9,6 +9,7 @@
  * (ADR-004 D6, D9).
  */
 
+import type { DeviceProfileName } from "../../contracts/device-profile.js";
 import type { ScreencastFrame } from "../../runtime/daemon.js";
 
 export type { ScreencastFrame };
@@ -75,6 +76,13 @@ export interface SessionDescriptor {
    * (`[A-Za-z0-9_-]{1,64}`), never a secret.
    */
   persona?: string;
+  /**
+   * The device profile this session's scenario instance runs on (`browser.runOn`).
+   * A persona pinned in `browser.devices` keeps its own over this one.
+   */
+  device?: DeviceProfileName;
+  /** Names the scenario in a per-device verb's `attest.device.no-path` diagnostic. */
+  scenarioName?: string;
   /**
    * Presence means a browser, absence means simulated; `"simulated"` is never
    * serialized. `"render"` (revision 8) launches Chromium only to draw screens:

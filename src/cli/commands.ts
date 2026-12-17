@@ -5,6 +5,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve, win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { SuiteConfig } from "../app/index.js";
+import { type DevicePlan, devicePlanFromWebConfig } from "../compiler/index.js";
 import {
   type CorpusArtifact,
   type CorpusRead,
@@ -224,6 +225,7 @@ export async function compileCommand(opts: CommandOptions): Promise<number> {
     const result = emitCorpus(loaded.registry.config, loaded.registry.drivers, {
       strict: opts.strict,
       onWarn: (message) => opts.stderr(`${message}\n`),
+      ...deviceOptionsOf(loaded.registry),
     });
     for (const artifact of result.artifacts) opts.stdout(`compiled ${artifact.path}\n`);
     opts.stdout(`manifest ${result.manifestPath}\n`);
@@ -569,7 +571,7 @@ export async function execCommand(cliOpts: CommandOptions): Promise<number> {
       );
     }
 
-    plans = projectInstances(selected, opts.vars);
+    plans = projectInstances(selected, opts.vars, devicePlanFromWebConfig(webConfigOf(registry)));
   } catch (err) {
     // Past the gate, the only throw left is a projection that fails the RunPlan
     // contract — an authoring/compiler defect, never staleness.
@@ -1509,6 +1511,15 @@ function warmupFailureReason(report: RunReport): string {
     return fault === undefined ? first.message : `${first.message} (${fault.message})`;
   }
   return `run verdict ${report.finalizeStatus} with no failed step — session lifecycle/teardown fault (infrastructure)`;
+}
+
+function webConfigOf(registry: FinalizedRegistry): unknown {
+  return registry.executors.find((e) => e.id === "web")?.config;
+}
+
+function deviceOptionsOf(registry: FinalizedRegistry): { devices?: DevicePlan } {
+  const devices = devicePlanFromWebConfig(webConfigOf(registry));
+  return devices === undefined ? {} : { devices };
 }
 
 function webExecutorRegistered(registry: FinalizedRegistry): boolean {

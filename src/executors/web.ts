@@ -6,7 +6,11 @@ import { z } from "zod";
 import { AttestError, offense } from "../app/errors.js";
 import { defineSurface } from "../app/surface.js";
 import type { SurfaceDefinition } from "../app/surface.js";
-import { deviceProfileNameSchema } from "../contracts/device-profile.js";
+import {
+  deviceLimitSchema,
+  deviceProfileNameSchema,
+  deviceRunOnSchema,
+} from "../contracts/device-profile.js";
 import type { Diagnostic } from "../contracts/diagnostic.js";
 import type { EvidenceRef } from "../contracts/diagnostic.js";
 import { type JsonObject, type JsonValue, toJsonOnly } from "../contracts/json.js";
@@ -119,6 +123,24 @@ export const webConfigSchema = z.strictObject({
        * between devices is two personas.
        */
       devices: z.record(z.string().min(1), deviceProfileNameSchema).optional(),
+      /**
+       * Every web scenario runs once on each listed device. A persona pinned in
+       * `devices` keeps its device. Exclusive with `device`, which pins all.
+       */
+      runOn: deviceRunOnSchema.optional(),
+      /** Scenario tag to the devices its scenarios may run on, with the reason. */
+      limits: z.record(z.string().min(1), deviceLimitSchema).optional(),
+    })
+    .check((ctx) => {
+      if (ctx.value.runOn !== undefined && ctx.value.device !== undefined) {
+        ctx.issues.push({
+          code: "custom",
+          input: ctx.value,
+          path: ["device"],
+          message:
+            "browser.runOn and browser.device cannot both be set: runOn runs every web scenario on each listed device, device pins every persona to one. To pin one persona, use browser.devices.",
+        });
+      }
     })
     .optional(),
   /**

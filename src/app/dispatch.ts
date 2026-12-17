@@ -1,3 +1,4 @@
+import type { DeviceProfileName } from "../contracts/device-profile.js";
 import type { Diagnostic, EvidenceRef } from "../contracts/diagnostic.js";
 import type { JsonObject, JsonValue } from "../contracts/json.js";
 import { verbIdSchema } from "../contracts/run-spec.js";
@@ -65,6 +66,12 @@ export interface VerbContext {
   timeline: TimelineWriter;
   /** Read-only session configuration (see {@link VerbSessionInfo}). */
   session: VerbSessionInfo;
+  /**
+   * The device profile this session's browser presents as: the scenario
+   * instance's device under `browser.runOn`, or the persona's pinned device.
+   * Undefined when the suite declares no device.
+   */
+  readonly device?: DeviceProfileName;
   /**
    * Hand `value` to a later step, of this persona or another, WITHOUT it
    * entering this verb's result: a RunSpec binds it with
@@ -360,6 +367,7 @@ export function createVerbContext(
     sessionInfo?: VerbSessionInfo;
     /** The daemon's per-invocation sink; unit callers get a local one. */
     privateExports?: PrivateExportSink;
+    device?: DeviceProfileName;
   },
 ): VerbContext {
   const timeline = deps.timeline ?? createTimeline();
@@ -367,6 +375,7 @@ export function createVerbContext(
   return {
     exportPrivate: (key, value) => privateExports.add(key, value),
     session: deps.sessionInfo ?? {},
+    ...(deps.device !== undefined ? { device: deps.device } : {}),
     dispatch: createDispatch({
       executors: deps.executors,
       ctx: deps.ctx,

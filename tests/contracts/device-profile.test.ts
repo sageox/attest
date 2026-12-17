@@ -68,3 +68,63 @@ describe("web executor config: browser.device and browser.devices", () => {
     expect(webConfigSchema.safeParse({ browser: { userAgent: "x" } }).success).toBe(false);
   });
 });
+
+describe("web executor config: browser.runOn and browser.limits", () => {
+  const limit = { runOn: ["desktop"], reason: "Operators work at a desk" };
+
+  it("acceptsRunOnWithLimitsAndAPersonaPin", () => {
+    const parsed = webConfigSchema.parse({
+      browser: {
+        runOn: ["desktop", "phone"],
+        devices: { riley: "phone" },
+        limits: { "desktop-only": limit },
+      },
+    });
+    expect(parsed.browser).toEqual({
+      runOn: ["desktop", "phone"],
+      devices: { riley: "phone" },
+      limits: { "desktop-only": limit },
+    });
+  });
+
+  it("refusesRunOnBesideDeviceBecauseOneNamesEveryDeviceAndTheOtherPinsOne", () => {
+    const parsed = webConfigSchema.safeParse({
+      browser: { runOn: ["desktop", "phone"], device: "desktop" },
+    });
+    expect(parsed.success).toBe(false);
+    expect(parsed.error?.issues.map((issue) => issue.message).join("\n")).toMatch(/runOn.*device/s);
+  });
+
+  it("refusesAnEmptyDuplicatedOrUnknownRunOn", () => {
+    for (const runOn of [[], ["phone", "phone"], ["tablet"], ["Phone"]]) {
+      expect(webConfigSchema.safeParse({ browser: { runOn } }).success).toBe(false);
+    }
+  });
+
+  it("refusesALimitWithoutAReasonOrWithABadRunOn", () => {
+    const bad = [
+      { runOn: ["desktop"], reason: "" },
+      { runOn: ["desktop"], reason: "   " },
+      { runOn: ["desktop"] },
+      { runOn: [], reason: "x" },
+      { runOn: ["tablet"], reason: "x" },
+      { runOn: ["desktop", "desktop"], reason: "x" },
+      { runOn: ["desktop"], reason: "x", extra: true },
+    ];
+    for (const entry of bad) {
+      expect(
+        webConfigSchema.safeParse({ browser: { runOn: ["desktop"], limits: { t: entry } } })
+          .success,
+      ).toBe(false);
+    }
+    expect(
+      webConfigSchema.safeParse({
+        browser: { runOn: ["desktop"], limits: { "": limit } },
+      }).success,
+    ).toBe(false);
+  });
+
+  it("leavesTheDefaultManifestConfigUnchanged", () => {
+    expect(JSON.stringify(webConfigSchema.parse({}))).not.toMatch(/runOn|limits/);
+  });
+});

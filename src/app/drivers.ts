@@ -2,6 +2,7 @@ import { readdirSync, realpathSync, statSync } from "node:fs";
 import { relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { z } from "zod";
+import { DEVICE_PROFILE_NAMES, type DeviceProfileName } from "../contracts/device-profile.js";
 import type { Diagnostic } from "../contracts/diagnostic.js";
 import type { JsonObject } from "../contracts/json.js";
 import { moduleIdSchema, verbIdSchema } from "../contracts/run-spec.js";
@@ -19,6 +20,16 @@ import type { SurfaceId, SurfaceRef } from "./surface.js";
  */
 export type VerbFn = (ctx: VerbContext, body?: JsonObject) => unknown;
 
+/**
+ * One path per device where the product differs. A device with no key fails
+ * the step (`attest.device.no-path`): a desktop path that happens to pass on a
+ * phone would hide the phone's own path.
+ */
+export type DeviceVerbs = { [D in DeviceProfileName]?: VerbFn };
+
+/** A verb is one function for every device, or an object keyed by device profile. */
+export type DriverVerb = VerbFn | DeviceVerbs;
+
 export interface VerbMeta {
   title?: string;
   inputSchema?: z.ZodType;
@@ -28,7 +39,7 @@ export interface VerbMeta {
 }
 
 export interface DriverModule {
-  verbs: Record<string, VerbFn>;
+  verbs: Record<string, DriverVerb>;
   verbsMeta?: Record<string, VerbMeta>;
 }
 
@@ -53,7 +64,7 @@ export interface ResolvedDriver {
    * decision 3).
    */
   sourceUrl: URL;
-  verbs: Record<string, VerbFn>;
+  verbs: Record<string, DriverVerb>;
   verbsMeta?: Record<string, VerbMeta>;
 }
 
@@ -121,22 +132,33 @@ export function deriveModuleId(posixRel: string): string {
   return posixRel.replace(/\.ts$/, "");
 }
 
-function isVerbFn(v: unknown): v is VerbFn {
-  return typeof v === "function";
+function isDriverVerb(v: unknown): v is DriverVerb {
+  if (typeof v === "function") return true;
+  if (v === null || typeof v !== "object" || Array.isArray(v)) return false;
+  const entries = Object.entries(v);
+  // Closed to profile names, so a typo (`phon`) is refused here rather than
+  // surfacing as no-path on a device the author meant to cover.
+  return (
+    entries.length > 0 &&
+    entries.every(
+      ([device, fn]) =>
+        (DEVICE_PROFILE_NAMES as readonly string[]).includes(device) && typeof fn === "function",
+    )
+  );
 }
 
 // invalidKeys lets the caller report a non-function entry
 // (verbs = { list: fn, create: undefined }) instead of dropping it silently.
 function readVerbs(
   mod: Record<string, unknown>,
-): { verbs: Record<string, VerbFn>; invalidKeys: string[] } | undefined {
+): { verbs: Record<string, DriverVerb>; invalidKeys: string[] } | undefined {
   const verbs = mod.verbs;
   if (verbs === null || typeof verbs !== "object") return undefined;
   const all = Object.entries(verbs);
-  const valid = all.filter(([, fn]) => isVerbFn(fn));
-  const invalidKeys = all.filter(([, fn]) => !isVerbFn(fn)).map(([k]) => k);
+  const valid = all.filter(([, fn]) => isDriverVerb(fn));
+  const invalidKeys = all.filter(([, fn]) => !isDriverVerb(fn)).map(([k]) => k);
   if (valid.length === 0 && invalidKeys.length === 0) return undefined;
-  return { verbs: Object.fromEntries(valid) as Record<string, VerbFn>, invalidKeys };
+  return { verbs: Object.fromEntries(valid) as Record<string, DriverVerb>, invalidKeys };
 }
 
 export interface DriverResolution {
@@ -269,7 +291,7 @@ export async function resolveDriverRegistration(
         diagnostics.push(
           offense(
             "attest.drivers.invalid-verb-value",
-            `driver file "${posixRel}" under surface "${surface}" exports \`verbs.${key}\` that is not a function; the entry was ignored`,
+            `driver file "${posixRel}" under surface "${surface}" exports \`verbs.${key}\` that is neither a function nor an object of functions keyed by device profile name (${DEVICE_PROFILE_NAMES.join(", ")}); the entry was ignored`,
             `${surface}/${moduleId}/${key}`,
             { file: posixRel, verb: key },
           ),

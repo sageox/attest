@@ -5,6 +5,7 @@
  * all time comes from event fields, so the same events fold to the same state.
  */
 
+import type { DeviceProfileName } from "../contracts/device-profile.js";
 import type { Diagnostic } from "../contracts/diagnostic.js";
 import type { RunEvent, ScenarioFinishedEvent, ScenarioStartedEvent } from "../contracts/events.js";
 import {
@@ -56,6 +57,7 @@ export interface ScenarioFold {
   scenario: string;
   rule: string | null;
   personas: readonly string[];
+  device?: DeviceProfileName;
   /** The scenario-started event's ts. */
   startedAt: string;
   sessions: ScenarioSession[];
@@ -162,6 +164,7 @@ function startScenario(fold: RunFold, event: ScenarioStartedEvent): void {
     scenario: event.scenario,
     rule: event.rule,
     personas: event.personas,
+    ...(event.device !== undefined ? { device: event.device } : {}),
     startedAt: event.ts,
     sessions: [],
     steps: [],
@@ -480,6 +483,7 @@ export function buildScenarioReport(scenario: ScenarioFold): ScenarioReport {
     version: SCENARIO_REPORT_VERSION,
     scenario: scenario.scenario,
     rule: scenario.rule,
+    ...(scenario.device !== undefined ? { device: scenario.device } : {}),
     outcome: finished.outcome,
     sessionStatus: finished.sessionStatus,
     startedAt: scenario.startedAt,

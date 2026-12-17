@@ -113,6 +113,8 @@ export function createFakeSessionProvider(
       modules,
       artifactsDir: sessionArtifactsDir(options.artifactsRoot, spec),
       baseUrl: spec.baseUrl,
+      ...(spec.device !== undefined ? { device: spec.device } : {}),
+      ...(spec.scenarioName !== undefined ? { scenarioName: spec.scenarioName } : {}),
       ...(spec.env !== undefined ? { env: spec.env } : {}),
       ...(spec.secretNames !== undefined ? { secretNames: spec.secretNames } : {}),
       resolveSecret,

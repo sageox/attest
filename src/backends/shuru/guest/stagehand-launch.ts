@@ -311,7 +311,7 @@ function unconfiguredLlmClient(): StagehandLlmClient {
  * host refuses the mismatch via the hello handshake.
  */
 export function resolveBrowserLaunchConfig(
-  descriptor: Pick<SessionDescriptor, "browser" | "baseUrl" | "persona">,
+  descriptor: Pick<SessionDescriptor, "browser" | "baseUrl" | "persona" | "device">,
   manifest: Pick<ProjectBundleManifest, "executors">,
 ): StagehandLaunchConfig | undefined {
   if (descriptor.browser === undefined) return undefined;
@@ -334,13 +334,31 @@ export function resolveBrowserLaunchConfig(
     !Array.isArray(browserConfig) &&
     browserConfig.headless === false
   );
-  const device = resolveDeviceProfileName(descriptor.persona, rawDeviceSelection(browserConfig));
+  const device = resolveSessionDevice(descriptor, manifest);
   return {
     ...(model !== undefined ? { model } : {}),
     headless,
     ...(descriptor.baseUrl !== undefined ? { baseUrl: descriptor.baseUrl } : {}),
     ...(device !== undefined ? { device } : {}),
   };
+}
+
+/**
+ * The profile this session's browser presents as, which is also `ctx.device`.
+ * The host resolves it and sends it as the descriptor's `device`, which wins
+ * outright. Only when it is absent does the guest look the persona up in
+ * `browser.devices`, then fall back to the session-wide `browser.device`.
+ * Independent of whether a browser launches, so a dry run still reports it.
+ */
+export function resolveSessionDevice(
+  descriptor: Pick<SessionDescriptor, "persona" | "device">,
+  manifest: Pick<ProjectBundleManifest, "executors">,
+): DeviceProfileName | undefined {
+  // The descriptor is untrusted JSON to the guest, like the manifest.
+  const sent = deviceProfileNameSchema.safeParse(descriptor.device);
+  if (sent.success) return sent.data;
+  const web: ExecutorManifestEntry | undefined = manifest.executors.find((e) => e.id === "web");
+  return resolveDeviceProfileName(descriptor.persona, rawDeviceSelection(web?.config.browser));
 }
 
 /**

@@ -24,6 +24,7 @@ import {
   hasTentativeIpv6Address,
   insecureOriginAsSecureArgs,
   resolveBrowserLaunchConfig,
+  resolveSessionDevice,
   stagehandOptionsFor,
 } from "../../../src/backends/shuru/guest/stagehand-launch.js";
 
@@ -313,6 +314,38 @@ describe("device profiles in the guest launch", () => {
     expect(resolveBrowserLaunchConfig(REAL_AS(undefined), manifest(browser))?.device).toBe(
       "desktop",
     );
+  });
+
+  it("launchesExactlyTheDeviceTheHostSentEvenForAPersonaPinnedElsewhere", () => {
+    const browser = { runOn: ["desktop", "phone"], devices: { riley: "desktop" } };
+    const sent = (persona: string, device: "desktop" | "phone") => ({
+      ...REAL_AS(persona),
+      device,
+    });
+    expect(resolveBrowserLaunchConfig(sent("riley", "phone"), manifest(browser))?.device).toBe(
+      "phone",
+    );
+    expect(resolveSessionDevice(sent("riley", "phone"), manifest(browser))).toBe("phone");
+    expect(resolveSessionDevice(sent("sam", "desktop"), manifest(browser))).toBe("desktop");
+  });
+
+  it("looksUpThePinOnlyWhenTheHostSentNoDevice", () => {
+    const browser = { devices: { riley: "phone" }, device: "desktop" };
+    expect(resolveBrowserLaunchConfig(REAL_AS("riley"), manifest(browser))?.device).toBe("phone");
+    expect(resolveSessionDevice({ persona: "sam" }, manifest(browser))).toBe("desktop");
+  });
+
+  it("resolvesTheSessionDeviceWithNoBrowserSoACtxDeviceExistsInDryRuns", () => {
+    // no web executor at all, and no browser requested: the instance's device stands
+    expect(resolveSessionDevice({ device: "phone" }, { executors: [] })).toBe("phone");
+    expect(resolveSessionDevice({}, { executors: [] })).toBeUndefined();
+    expect(resolveSessionDevice({ persona: "sam" }, manifest({ device: "desktop" }))).toBe(
+      "desktop",
+    );
+  });
+
+  it("ignoresAnInstanceDeviceThatIsNotABuiltInProfile", () => {
+    expect(resolveSessionDevice({ device: "tablet" as never }, { executors: [] })).toBeUndefined();
   });
 
   it("addsNoDeviceKeyWithoutAProfile_soTodaysConfigIsByteIdentical", () => {

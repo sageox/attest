@@ -224,3 +224,12 @@ export function emitCorpus(
 
   return { artifacts, manifest, manifestPath, manifestBytes };
 }
+
+export {
+  type DevicePlan,
+  corpusInstanceId,
+  devicePlanFromWebConfig,
+  devicePlanProblems,
+  deviceInstanceId,
+  devicesForScenario,
+} from "./devices.js";

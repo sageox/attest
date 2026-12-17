@@ -242,6 +242,8 @@ const EXPECTED_PATHS = [
   "dist/compiler/manifest.d.ts",
   "dist/compiler/resolve-address.js",
   "dist/compiler/resolve-address.d.ts",
+  "dist/compiler/devices.js",
+  "dist/compiler/devices.d.ts",
   "dist/compiler/discover.js",
   "dist/compiler/discover.d.ts",
   "dist/compiler/verify.js",

@@ -180,6 +180,8 @@ const descriptorSchema = z
     secretNames: z.array(z.string()),
     baseUrl: z.string().optional(),
     persona: z.string().optional(),
+    device: z.enum(["desktop", "phone"]).optional(),
+    scenarioName: z.string().optional(),
     browser: z.strictObject({ mode: z.enum(["real", "render"]) }).optional(),
     perInvocationTimeoutMs: z.number().optional(),
     diagnosticsEnabled: z.boolean().optional(),
@@ -426,6 +428,37 @@ describe("the boot descriptor, as WIRED into provisioning", () => {
     await session.teardown();
     expect(seen.length).toBeGreaterThan(0);
     expect(new Set(seen)).toEqual(new Set(["riley"]));
+  });
+});
+
+describe("the boot descriptor carries the scenario instance's device", () => {
+  it("namesTheDeviceAndScenarioSoTheGuestPicksItsProfileAndNamesNoPathErrors", async () => {
+    const seen: { device?: string; scenarioName?: string }[] = [];
+    const session = await provider({
+      helloFor: (sid) => freshHello(sid),
+      onDescriptor: (d) =>
+        seen.push({
+          ...(d.device !== undefined ? { device: d.device } : {}),
+          ...(d.scenarioName !== undefined ? { scenarioName: d.scenarioName } : {}),
+        }),
+    }).provision(
+      spec("gate-device", { persona: "riley", device: "phone", scenarioName: "Delete the list" }),
+    );
+    await session.teardown();
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((d) => d.device === "phone" && d.scenarioName === "Delete the list")).toBe(
+      true,
+    );
+  });
+
+  it("omitsTheKeysForASessionWithoutADevice", async () => {
+    const seen: string[][] = [];
+    const session = await provider({
+      helloFor: (sid) => freshHello(sid),
+      onDescriptor: (d) => seen.push(Object.keys(d).filter((k) => k === "device")),
+    }).provision(spec("gate-no-device", { persona: "riley" }));
+    await session.teardown();
+    expect(seen.every((keys) => keys.length === 0)).toBe(true);
   });
 });
 

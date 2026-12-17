@@ -35,7 +35,9 @@ export {
   createVerbContext,
 } from "./dispatch.js";
 export {
+  type DeviceVerbs,
   type DriverModule,
+  type DriverVerb,
   type DriverRegistration,
   type ResolvedDriver,
   type VerbFn,
