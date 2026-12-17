@@ -2505,50 +2505,49 @@ function realExecute<A extends WebAction>(
     if (due.length === 0) return;
     const deadline = Date.now() + VIEW_PASS_BUDGET_MS;
     const skipped: ViewName[] = [];
-    let touched = false;
-    try {
-      for (const view of due) {
-        if (ctx.signal.aborted || operations?.invalid) break;
-        if (Date.now() >= deadline) {
-          skipped.push(view);
-          continue;
-        }
-        // Spent even if this view fails: a screen that cannot be drawn this
-        // way once will not be retried at every later step.
-        state.viewsDone.add(viewKey(view, baseline));
-        touched = true;
-        const ref: EvidenceRef = {
-          kind: "view-screenshot",
-          path: `web/${pad3(seq)}-${action.kind}.${view}.png`,
-          label: `${view}: after: ${label}`,
-          view,
-        };
-        try {
-          await withDeadline(
-            emulate.call(driver.page, view),
-            VIEW_EMULATE_TIMEOUT_MS,
-            `${action.kind} ${view} view`,
-          );
-          await settleView(evaluate);
-          if (ctx.signal.aborted) break;
-          const bytes = await withDeadline(
-            driver.page.screenshot({ type: "png" }),
-            EVIDENCE_CAPTURE_TIMEOUT_MS,
-            `${action.kind} ${view} view capture`,
-          );
-          if (ctx.signal.aborted) break;
-          if ((await evidence.write(ref.path, bytes)) === "written") refs.push(ref);
-        } catch (e) {
-          downgrades.push({
-            severity: "warning",
-            code: WEB_VIEW_CAPTURE_FAILED,
-            message: `web ${action.kind} ${view} view could not be captured: ${captureError(e)}`,
-            detail: { view } as JsonObject,
-          });
-        }
+    for (const view of due) {
+      if (ctx.signal.aborted || operations?.invalid) break;
+      if (Date.now() >= deadline) {
+        skipped.push(view);
+        continue;
       }
-    } finally {
-      if (touched) await restoreView(emulate, baseline, downgrades);
+      // Spent even if this view fails: a screen that cannot be drawn this
+      // way once will not be retried at every later step.
+      state.viewsDone.add(viewKey(view, baseline));
+      const ref: EvidenceRef = {
+        kind: "view-screenshot",
+        path: `web/${pad3(seq)}-${action.kind}.${view}.png`,
+        label: `${view}: after: ${label}`,
+        view,
+      };
+      try {
+        await withDeadline(
+          emulate.call(driver.page, view),
+          VIEW_EMULATE_TIMEOUT_MS,
+          `${action.kind} ${view} view`,
+        );
+        await settleView(evaluate);
+        if (ctx.signal.aborted) break;
+        const bytes = await withDeadline(
+          driver.page.screenshot({ type: "png" }),
+          EVIDENCE_CAPTURE_TIMEOUT_MS,
+          `${action.kind} ${view} view capture`,
+        );
+        if (ctx.signal.aborted) break;
+        if ((await evidence.write(ref.path, bytes)) === "written") refs.push(ref);
+      } catch (e) {
+        downgrades.push({
+          severity: "warning",
+          code: WEB_VIEW_CAPTURE_FAILED,
+          message: `web ${action.kind} ${view} view could not be captured: ${captureError(e)}`,
+          detail: { view } as JsonObject,
+        });
+      } finally {
+        // Per view, not once after the loop: the next view must start from the
+        // profile or its image shows the earlier view's change too, and the
+        // output would depend on the order of `views`. Also covers abort.
+        await restoreView(emulate, baseline, downgrades);
+      }
     }
     if (skipped.length > 0) {
       downgrades.push({

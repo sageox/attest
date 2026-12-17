@@ -117,6 +117,38 @@ describe("compareDevices", () => {
     expect(comparison.partial).toBe(true);
   });
 
+  // A step with no `offered` reading (only waitForURL) or a truncated one is
+  // incomplete, not empty: it must never decide a gap.
+  it("anIncompleteReadingIsNotComparableAndNeverMakesFalseGaps", () => {
+    for (const unread of [
+      { offered: [], truncated: ["offered"] as const },
+      { offered: [SAVE], truncated: ["offered"] as const },
+    ]) {
+      const comparison = only(
+        pair([{ ...unread, truncated: [...unread.truncated] }], [{ offered: [SAVE, REASON] }]),
+      );
+      expect(comparison.verdict).toBe("incomparable");
+      expect(comparison.partial).toBe(true);
+      expect(comparison.steps).toEqual([]);
+    }
+  });
+
+  it("keepsTheFirstSplitStepEvenWhenEarlierChromeStepsFillTheCap", () => {
+    const chromeSteps = Array.from({ length: 20 }, () => ({ offered: [SAVE] }));
+    const phoneChrome = Array.from({ length: 20 }, () => ({ offered: [SAVE, MENU] }));
+    const comparison = only(
+      pair([...chromeSteps, { offered: [SAVE, DELETE] }], [...phoneChrome, { offered: [SAVE] }]),
+    );
+    expect(comparison.splitAt).toBe(20);
+    expect(comparison.steps).toHaveLength(20);
+    const last = comparison.steps[comparison.steps.length - 1];
+    expect(last?.stepOrdinal).toBe(20);
+    expect(last?.controls.map((c) => c.control.name)).toEqual(["Delete"]);
+    expect(comparison.steps.map((s) => s.stepOrdinal)).toEqual(
+      [...comparison.steps.map((s) => s.stepOrdinal)].sort((a, b) => a - b),
+    );
+  });
+
   it("comparesFieldFactsOfTheSameControl", () => {
     const comparison = only(
       pair(

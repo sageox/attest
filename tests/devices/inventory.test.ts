@@ -106,6 +106,13 @@ describe("mergeInventory", () => {
     const merged = mergeInventory("sam", [capture({ used: [{ ...SAVE, via: "click" }] })]);
     expect(merged?.offered).toEqual([]);
     expect(merged?.used).toHaveLength(1);
+    // empty because unread, not because the page offered nothing
+    expect(merged?.truncated).toEqual(["offered"]);
+  });
+
+  it("doesNotMarkOfferedIncompleteWhenAnyActionReadIt", () => {
+    const merged = mergeInventory("sam", [capture(), capture({ offered: [] })]);
+    expect(merged?.truncated).toBeUndefined();
   });
 
   it("namesWhateverTheStepCapsCutInTruncated", () => {

@@ -370,6 +370,11 @@ export interface NetworkRecorderOptions {
   cap?: number;
   /** Clock seam for tests. */
   now?: () => number;
+  /**
+   * Keep the sent-request ring (body-key parsing, 512 entries). Only the
+   * control inventory reads it, so a suite without `browser.runOn` leaves it off.
+   */
+  trackSent?: boolean;
 }
 
 /** Builds the session's network recorder. Pure: no I/O, no CDP, no listeners. */
@@ -407,6 +412,7 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
     type: unknown,
     request: unknown,
   ) => {
+    if (opts.trackSent !== true) return;
     if (typeof type !== "string" || !SENT_RESOURCE_TYPES.has(type) || method === undefined) return;
     let url: URL;
     try {

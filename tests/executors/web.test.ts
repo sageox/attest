@@ -421,6 +421,7 @@ type FakeDriver = {
       options?: { state?: "attached" | "visible"; timeout?: number },
     ): Promise<unknown>;
     evaluate?(expression: string): Promise<unknown>;
+    emulateView?(view: string | null): Promise<void>;
   };
   act(
     instruction: string,
@@ -476,6 +477,7 @@ function fakeDriver(
     pageFacts: NonNullable<FakeDriver["page"]["evaluate"]>;
     capture: NonNullable<FakeDriver["page"]["evaluate"]>;
     networkQuietMs: () => number;
+    emulateView: NonNullable<FakeDriver["page"]["emulateView"]>;
   }> = {},
 ): FakeDriver {
   const { evaluate, pageFacts, capture } = overrides;
@@ -489,6 +491,7 @@ function fakeDriver(
       ...(overrides.readBrowserLog ? { readBrowserLog: overrides.readBrowserLog } : {}),
       ...(overrides.watchDocument ? { watchDocument: overrides.watchDocument } : {}),
       ...(overrides.networkReady ? { networkReady: overrides.networkReady } : {}),
+      ...(overrides.emulateView !== undefined ? { emulateView: overrides.emulateView } : {}),
       goto: overrides.goto ?? (async () => undefined),
       url: overrides.urlOf ?? (() => overrides.url ?? "https://app.example/landed"),
       screenshot: overrides.screenshot ?? (async () => SCREENSHOT_BYTES),
@@ -7983,5 +7986,33 @@ describe("web inspect — highlight outlines what the step checked", () => {
     for (const highlight of ["", "   ", [], Array.from({ length: 9 }, (_, i) => `#s${i}`)]) {
       expect(() => inspect(highlight), JSON.stringify(highlight)).toThrow(z.ZodError);
     }
+  });
+});
+
+describe("web executor — views", () => {
+  const FACTS = JSON.stringify({
+    href: "https://app.example/landed",
+    title: "Home",
+    width: 1280,
+    height: 800,
+    alert: false,
+    outline: "main:main(h1:heading)",
+  });
+
+  it("eachViewStartsFromTheDeviceProfileNotFromTheViewBeforeIt", async () => {
+    const calls: Array<string | null> = [];
+    const { exec } = await buildReal(
+      fakeDriver({
+        emulateView: async (view) => {
+          calls.push(view);
+        },
+        pageFacts: async () => FACTS,
+        evaluate: async () => true,
+      }),
+      { browser: { runOn: ["desktop"], views: ["dark", "wide"] } },
+    );
+    await exec.execute(webExecutor.actions.goto("/home"), ctx());
+    // a restore between the views keeps "wide" from inheriting "dark", whatever the array order
+    expect(calls).toEqual(["dark", null, "wide", null]);
   });
 });

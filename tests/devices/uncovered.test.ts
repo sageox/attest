@@ -36,6 +36,13 @@ describe("findUncovered", () => {
     ]);
   });
 
+  it("neverReportsGapsFromAnIncompleteReading", () => {
+    const found = findUncovered(
+      pair([{ offered: [], truncated: ["offered"] }], [{ offered: [SAVE, REASON] }]),
+    );
+    expect(found).toEqual([]);
+  });
+
   it("isCoveredWhenTheDeviceThatShowsItUsesItAnywhereInTheRun", () => {
     const scenarios = [
       ...pair([{ offered: [SAVE] }], [{ offered: [SAVE, REASON] }]),

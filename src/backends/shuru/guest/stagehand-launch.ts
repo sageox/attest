@@ -966,7 +966,7 @@ export function driverHandleFor(
   // over Stagehand's own page (narrowed to the members used here).
   const pinned = page as unknown as StagehandPage;
   const ring = createConsoleRing();
-  const network = createNetworkRecorder();
+  const network = createNetworkRecorder({ trackSent: options?.inventory === true });
   const responses = createResponseWatch();
   const session = mainFrameSessionOf(page);
   attachConsoleCapture(page, ring, session);

@@ -42,6 +42,8 @@ export interface StepSpec {
   offered?: OfferedControl[];
   used?: ControlUse[];
   sent?: Sent[];
+  /** What the reading says it could not hold or never read. */
+  truncated?: NonNullable<ControlInventory["truncated"]>;
   /** The real device when it differs from the instance's (a pinned persona). */
   ranOn?: DeviceProfileName;
 }
@@ -80,6 +82,7 @@ export function instance(input: {
                 offered: step.offered,
                 used: step.used ?? [],
                 sent: step.sent ?? [],
+                ...(step.truncated !== undefined ? { truncated: step.truncated } : {}),
               };
         return {
           stepText: step.text ?? `step ${ordinal + 1}`,

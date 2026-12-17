@@ -69,7 +69,7 @@ export interface StepSlice {
   ordinal: number;
   stepText: string;
   /**
-   * Passed steps with an inventory, by the REAL device the browser ran
+   * Passed steps with a complete `offered` reading, by the REAL device the browser ran
    * (`inventory.device`), so a persona pinned to one device compares as that
    * device in every instance. A failed step's inventory holds no `offered`, so
    * comparing it would report every control as lacking.
@@ -93,6 +93,8 @@ export function stepSlices(group: DeviceGroup): StepSlice[] {
       if (stepText === "") stepText = step.stepText;
       const inventory = step.inventory;
       if (inventory === undefined || step.status !== "passed") continue;
+      // A cut or never-read list would turn its missing controls into false gaps.
+      if (inventory.truncated?.includes("offered")) continue;
       eligible += 1;
       const entries = byDevice.get(inventory.device);
       const entry = { instance, step, inventory };
@@ -248,6 +250,14 @@ function splits(step: StepDifferences): boolean {
   return step.controls.length > 0 || (step.fields?.length ?? 0) > 0 || step.sent.length > 0;
 }
 
+/** The wire cap keeps the head, except the first split's step, which the report links to. */
+function capSteps(steps: StepDifferences[], firstSplit: StepDifferences | undefined) {
+  if (steps.length <= MAX_STEPS || firstSplit === undefined) return steps.slice(0, MAX_STEPS);
+  const head = steps.slice(0, MAX_STEPS);
+  if (head.includes(firstSplit)) return head;
+  return [...head.slice(0, MAX_STEPS - 1), firstSplit];
+}
+
 /**
  * Compares every device group of a run, step by step. Only steps every
  * instance ran and passed are compared, so a failure upstream can never line
@@ -276,7 +286,7 @@ export function compareDevices(scenarios: readonly RunScenarioResult[]): DeviceC
       verdict: compared === 0 ? "incomparable" : firstSplit !== undefined ? "splits" : "uniform",
       ...(firstSplit !== undefined ? { splitAt: firstSplit.stepOrdinal } : {}),
       ...(partial ? { partial: true as const } : {}),
-      steps: steps.slice(0, MAX_STEPS),
+      steps: capSteps(steps, firstSplit),
     };
   });
 }

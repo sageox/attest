@@ -32,7 +32,7 @@ For each scenario, `attest exec` compares the controls each device showed, step 
 | `incomparable` | No step passed on every device, so nothing was compared |
 
 - **Chrome never splits.** Banner, navigation and footer controls are listed apart.
-- **Only passed steps compare.** A failure marks the rest `partial`.
+- **Only passed steps compare.** A failure marks the rest `partial`, as does a step whose offered controls were cut or never read.
 
 <details>
 <summary>How a control is identified</summary>

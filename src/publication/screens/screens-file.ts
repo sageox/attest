@@ -401,7 +401,7 @@ export async function buildScreensDocument(opts: {
               continue;
             }
             const persona = step.persona.toLowerCase();
-            const device = stepDeviceOf(step) ?? instance.device;
+            const device = exportedDeviceOf(instance, step);
             captures.push({
               scenario_key: instance.scenario_key,
               ...(instance.examples_block_ordinal !== undefined &&
@@ -545,6 +545,20 @@ function labelSites(
   return { keys, owned, hostCount: counts.size };
 }
 
+/**
+ * The device a capture or step is keyed to. An ordinary `runOn` instance has
+ * one exported outcome, so a persona pinned to another device must still
+ * point at it; only a journey (the journal names the seat's `device`, D9)
+ * exports one outcome per device used. Without a runner device, the browser's
+ * real one is all there is.
+ */
+function exportedDeviceOf(
+  instance: ScreensInstance,
+  step: Parameters<typeof stepDeviceOf>[0],
+): string | undefined {
+  return step.device ?? instance.device ?? stepDeviceOf(step);
+}
+
 function instanceFields(instance: ScreensInstance, device: string | undefined): ScreensInstance {
   return {
     scenario_key: instance.scenario_key,
@@ -576,7 +590,7 @@ function stepRecord(
     if (operation.envelope?.subActions.some((row) => row.page?.surface === "email")) add("email");
   }
   return {
-    ...instanceFields(instance, stepDeviceOf(step) ?? instance.device),
+    ...instanceFields(instance, exportedDeviceOf(instance, step)),
     step_ordinal: stepOrdinal,
     step_keyword: keywordFor(step.phase),
     // A step whose text is only control characters still needs a name.

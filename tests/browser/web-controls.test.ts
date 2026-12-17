@@ -46,6 +46,10 @@ const PAGES: Record<string, string> = {
         });
       </script>
     </main></body>`,
+  "/nav-menu": `<!doctype html><title>Nav</title><body>
+    <header><nav aria-label="Primary"><div role="menu" aria-label="Account">
+      <button role="menuitem">Sign out</button>
+    </div></nav></header><main><button>Body action</button></main></body>`,
   "/login": `<!doctype html><title>Login</title><body><main>
       <form action="/session" method="post">
         <label>Email <input name="email" type="email"></label>
@@ -183,6 +187,24 @@ describe.skipIf(!enabled)("control inventory — real Stagehand and Chromium", (
       container: 'navigation "Primary"',
       role: "link",
       name: "Home",
+    });
+  }, 30_000);
+
+  it("keepsAMenuNestedInNavAsChromeEvenThoughTheMenuIsItsContainer", async () => {
+    const controls = await controlsOf(
+      withRunOn.execute(webExecutor.actions.goto(`${app.origin}/nav-menu`), ctx()),
+    );
+    expect(controls.offered).toContainEqual({
+      page: "*",
+      container: 'menu "Account"',
+      role: "menuitem",
+      name: "Sign out",
+    });
+    expect(controls.offered).toContainEqual({
+      page: "/nav-menu",
+      container: "main",
+      role: "button",
+      name: "Body action",
     });
   }, 30_000);
 

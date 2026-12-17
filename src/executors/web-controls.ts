@@ -189,6 +189,15 @@ const IDENTITY_SOURCE = String.raw`
     }
     return null;
   }
+  // Separate from containerOf: a menu or form inside a nav is the nearest container,
+  // but the control is still chrome and must not be keyed by page.
+  function inChrome(el) {
+    for (var a = parentOf(el), n = 0; a && n < 64; a = parentOf(a), n++) {
+      var role = landmarkRole(a);
+      if (role === 'banner' || role === 'navigation' || role === 'contentinfo') return true;
+    }
+    return false;
+  }
 `;
 
 /**
@@ -230,7 +239,7 @@ export const CONTROLS_EXPRESSION = `(function () {
       var role = roleOf(el);
       if (role && enabled(el) && shown(el)) {
         if (found.length >= MAX_CONTROLS) { capped = true; return; }
-        found.push({ role: role, name: nameOf(el, role), container: containerOf(el), field: fieldOf(el) });
+        found.push({ role: role, name: nameOf(el, role), container: containerOf(el), chrome: inChrome(el) ? true : undefined, field: fieldOf(el) });
       }
       walk(el);
       if (el.shadowRoot) walk(el.shadowRoot);
@@ -305,7 +314,7 @@ export function useRecorderScript(bindingName: string): string {
       if (!role) return;
       var name = nameOf(el, role);
       var container = containerOf(el);
-      var message = { t: 'use', via: via, role: role, name: name, container: container, href: String(location.href) };
+      var message = { t: 'use', via: via, role: role, name: name, container: container, chrome: inChrome(el) ? true : undefined, href: String(location.href) };
       if (shareIdentity(role, name, JSON.stringify(container))) message.ambiguous = true;
       post(message);
     } catch (e) {}
@@ -367,6 +376,7 @@ const rawUseSchema = z.strictObject({
   role: controlRoleSchema,
   name: z.string().max(512),
   container: rawContainerSchema,
+  chrome: z.literal(true).optional(),
   href: z.string().max(2048),
   ambiguous: z.literal(true).optional(),
 });
@@ -464,6 +474,7 @@ const rawControlSchema = z.strictObject({
   role: controlRoleSchema,
   name: z.string(),
   container: rawContainerSchema,
+  chrome: z.literal(true).optional(),
   field: z
     .strictObject({
       type: z.string(),
@@ -517,10 +528,10 @@ function containerOf(raw: z.infer<typeof rawContainerSchema>): string {
  * keying it by the page it happened to be read on would make the same menu a
  * different control on each page.
  */
-function pageOf(href: string, container: string): string | undefined {
+function pageOf(href: string, container: string, chrome: boolean): string | undefined {
   const route = templateRoute(href);
   if (route === null) return undefined;
-  return CHROME_LANDMARK.test(container) ? CHROME_PAGE : route;
+  return chrome || CHROME_LANDMARK.test(container) ? CHROME_PAGE : route;
 }
 
 function identityOf(
@@ -528,9 +539,10 @@ function identityOf(
   role: ControlRole,
   name: string,
   rawContainer: z.infer<typeof rawContainerSchema>,
+  chrome: boolean,
 ) {
   const container = containerOf(rawContainer);
-  const page = pageOf(href, container);
+  const page = pageOf(href, container, chrome);
   if (page === undefined) return undefined;
   return { page, container, role, name: tidy(name, INVENTORY_LIMITS.nameChars) };
 }
@@ -560,7 +572,13 @@ export function offeredFrom(
   if (!parsed.success) return undefined;
   const byIdentity = new Map<string, OfferedControl>();
   for (const raw of parsed.data.controls) {
-    const identity = identityOf(parsed.data.href, raw.role, raw.name, raw.container);
+    const identity = identityOf(
+      parsed.data.href,
+      raw.role,
+      raw.name,
+      raw.container,
+      raw.chrome === true,
+    );
     if (identity === undefined) return undefined;
     const id = JSON.stringify(identity);
     const seen = byIdentity.get(id);
@@ -625,7 +643,13 @@ export function activityFrom(
   const sent = new Map<string, Sent>();
   for (const message of activity.messages) {
     if (message.t === "use") {
-      const identity = identityOf(message.href, message.role, message.name, message.container);
+      const identity = identityOf(
+        message.href,
+        message.role,
+        message.name,
+        message.container,
+        message.chrome === true,
+      );
       if (identity === undefined) continue;
       const id = JSON.stringify([identity, message.via]);
       const seen = used.get(id);

@@ -58,7 +58,8 @@ function sortedUnion(keys: Iterable<string>): string[] {
  * - `used`: in order, deduped by (identity, via). `ambiguous` is OR-ed: a use
  *   that was ambiguous in any action never counts as coverage.
  * - `sent`: union by (kind, method, path), keys unioned and sorted.
- * - `truncated`: the captures' own, plus whatever the step caps cut here.
+ * - `truncated`: the captures' own, plus whatever the step caps cut here, plus
+ *   `offered` when no action read the list at all (incomplete, not empty).
  *
  * Undefined when no capture was supplied, which keeps the event absent.
  * Captures with no `offered` (a failed or aborted action) still contribute
@@ -76,7 +77,9 @@ export function mergeInventory(
   const used = new Map<string, ControlUse>();
   const sent = new Map<string, Sent>();
 
+  let anyRead = false;
   for (const capture of captures) {
+    if (capture.offered !== undefined) anyRead = true;
     for (const part of capture.truncated ?? []) truncated.add(part);
     for (const control of capture.offered ?? []) {
       const key = controlKey(control);
@@ -106,6 +109,10 @@ export function mergeInventory(
       );
     }
   }
+
+  // No action read the list (waitForURL, a failure): `[]` would look like a page
+  // that offers nothing, so say the reading is incomplete, as a cut one is.
+  if (!anyRead) truncated.add("offered");
 
   const caps = INVENTORY_LIMITS.step;
   let offeredList = [...offered.entries()]
