@@ -91,3 +91,29 @@ export function resolveDeviceProfileName(
   }
   return browser.device;
 }
+
+/**
+ * What each built-in view changes while a screenshot is taken (ADR-009 D8). A
+ * view is emulation only: nothing here is a profile, so the profile's facts
+ * (user agent, input capabilities) stay as they were and only the viewport or
+ * a media feature moves.
+ *
+ *  - `wide`: the viewport a roomy display gives. Desktop gets a 1080p window;
+ *    a phone turns landscape, since "wide" on a phone is the other
+ *    orientation, not a desktop layout the device could never show.
+ *  - `dark`: `prefers-color-scheme: dark` and nothing else. Preferred over
+ *    `wide` where either would do, because it moves no layout box and so
+ *    fires no resize handler in the app.
+ */
+export const VIEWS = {
+  wide: {
+    desktop: { width: 1920, height: 1080, mobile: false },
+    phone: {
+      width: 844,
+      height: 390,
+      mobile: true,
+      orientation: { type: "landscapePrimary", angle: 90 },
+    },
+  },
+  dark: { media: [{ name: "prefers-color-scheme", value: "dark" }] },
+} as const;

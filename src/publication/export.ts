@@ -10,6 +10,7 @@ import type { CorpusSnapshotScenario } from "../contracts/corpus-snapshot.js";
 import type { Diagnostic } from "../contracts/diagnostic.js";
 import type { parseRunReport } from "../contracts/report.js";
 import { renderStaticReport, writeStaticReport } from "../dashboard/report-build.js";
+import { evidenceDirOf, stepDeviceOf } from "../devices/inventory.js";
 import { CORPUS_SNAPSHOT_FILENAME } from "../events/corpus-snapshot-file.js";
 import { ATTEST_VERSION, ENGINE_NAME } from "../version.js";
 import {
@@ -229,6 +230,8 @@ function outcomeFor(
   pageByInstance?: ReadonlyMap<string, string>,
   unfinished?: ReadonlySet<string>,
   device?: string,
+  // Set for one outcome of a journey (D9): the device whose step failed.
+  failedOn?: string,
 ): Record<string, unknown> {
   const instance: Record<string, unknown> = { scenario_key: "" };
   if (examplesBlockOrdinal !== undefined && rowOrdinal !== undefined) {
@@ -268,13 +271,34 @@ function outcomeFor(
       error === undefined
         ? undefined
         : label(error, FAILURE_SUMMARY_MAX_BYTES - FAILURE_ENVELOPE_BYTES, serializedBytes);
+    // Every outcome of a journey carries the scenario's one verdict, and the
+    // contract requires a `failure` on any failed outcome. The device whose
+    // step failed gets the error; the other points at it.
     result.failure = {
-      message: message ?? "runner reported a failed scenario without an error diagnostic",
+      message:
+        failedOn !== undefined && device !== undefined && device !== failedOn
+          ? `scenario failed on ${failedOn}`
+          : (message ?? "runner reported a failed scenario without an error diagnostic"),
     };
   }
   const entrypoint = pageByInstance?.get(instanceId);
   if (entrypoint !== undefined) result.evidence_entrypoint = entrypoint;
   return result;
+}
+
+/**
+ * The devices a journey instance's steps ran on, in order of first use, and the
+ * device whose step failed. Fewer than two devices is not a journey (D9, S10):
+ * the instance keeps its single device-less outcome.
+ */
+function journeyOf(
+  report: ReturnType<typeof parseRunReport>["scenarios"][number] | undefined,
+): { devices: string[]; failedOn: string | undefined } | undefined {
+  if (report === undefined || report.report.device !== undefined) return undefined;
+  const devices = [...new Set(report.report.steps.flatMap((step) => stepDeviceOf(step) ?? []))];
+  if (devices.length < 2) return undefined;
+  const failed = report.report.steps.find((step) => step.status === "failed");
+  return { devices, failedOn: failed === undefined ? undefined : stepDeviceOf(failed) };
 }
 
 /** Reads admitted files only, never the checkout. */
@@ -364,7 +388,16 @@ function adaptFrozenRunWithInstances(
       key: string,
       ordinals: { examples_block_ordinal?: number; row_ordinal?: number },
     ) => {
-      const variants = devicesByCorpusId.get(corpusId) ?? [{ id: corpusId, device: undefined }];
+      const journey = devicesByCorpusId.has(corpusId)
+        ? undefined
+        : journeyOf(terminal.get(corpusId));
+      const variants: { id: string; device: string | undefined; failedOn?: string | undefined }[] =
+        devicesByCorpusId.get(corpusId) ??
+          journey?.devices.map((device) => ({
+            id: corpusId,
+            device,
+            failedOn: journey.failedOn,
+          })) ?? [{ id: corpusId, device: undefined }];
       for (const variant of variants) {
         const value = outcomeFor(
           variant.id,
@@ -375,9 +408,13 @@ function adaptFrozenRunWithInstances(
           pageByInstance,
           report.unfinished,
           variant.device,
+          variant.failedOn,
         );
         (value.instance as Record<string, unknown>).scenario_key = key;
         outcomes.push(value);
+        // A journey shares one runner id across its devices; the first device
+        // stands for it here, and per-step devices come from the report's steps.
+        if (instances.has(variant.id)) continue;
         instances.set(variant.id, {
           scenario_key: key,
           ...ordinals,
@@ -599,13 +636,19 @@ export async function exportFrozenRun(opts: {
       scenario.refs
         .map((evidence) =>
           safeCopySource(
-            join(runDir, "scenarios", scenario.scenarioInstanceId, evidence.persona, evidence.path),
+            join(
+              runDir,
+              "scenarios",
+              scenario.scenarioInstanceId,
+              evidenceDirOf(evidence),
+              evidence.path,
+            ),
             runDir,
             join(
               directory,
               "scenarios",
               scenario.scenarioInstanceId,
-              evidence.persona,
+              evidenceDirOf(evidence),
               evidence.path,
             ),
           ),

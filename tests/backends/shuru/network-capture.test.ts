@@ -762,3 +762,32 @@ describe("ambient network capture — the quiet clock", () => {
     expect(r.quietMs()).toBe(IN_FLIGHT_HORIZON_MS);
   });
 });
+
+describe("sent-request ring is opt-in", () => {
+  const post = request("r1", "https://app.example/api/items", {
+    request: {
+      method: "POST",
+      url: "https://app.example/api/items",
+      postData: JSON.stringify({ name: "x" }),
+      headers: { "content-type": "application/json" },
+    },
+  });
+
+  it("collectsNothingUnlessTheSuiteOptedIn", () => {
+    const rec = createNetworkRecorder({ now: clock().now });
+    rec.requestWillBeSent(post);
+    expect(rec.requestCursor()).toBe(0);
+    expect(rec.requestsSince(0)).toEqual({ requests: [], lost: false });
+    // the span log is unaffected
+    expect(parseSpans(rec.toJsonl())).toHaveLength(1);
+  });
+
+  it("collectsTheSentRequestWhenOptedIn", () => {
+    const rec = createNetworkRecorder({ now: clock().now, trackSent: true });
+    rec.requestWillBeSent(post);
+    expect(rec.requestCursor()).toBe(1);
+    expect(rec.requestsSince(0).requests).toEqual([
+      { method: "POST", url: "https://app.example/api/items", keys: ["name"] },
+    ]);
+  });
+});

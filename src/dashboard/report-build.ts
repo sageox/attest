@@ -37,6 +37,8 @@ import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { parseCorpusSnapshot } from "../contracts/corpus-snapshot.js";
+import type { DeviceProfileName } from "../contracts/device-profile.js";
+import type { RunDevices } from "../contracts/inventory.js";
 import {
   type RunFinalizeStatus,
   type RunReport,
@@ -68,7 +70,9 @@ import { formatBytes } from "./scenario-view.js";
 import type { EvidenceContent, EvidenceContentResolver, EvidencePanel } from "./view-model.js";
 import {
   NETWORK_ELIDED_KIND,
+  attachDeviceDifferences,
   evidencePanelFor,
+  scenarioDeviceView,
   scenarioViewModelFromFold,
   scenarioViewModelFromReport,
 } from "./view-model.js";
@@ -257,8 +261,12 @@ export function renderStaticReport(opts: BuildStaticReportOptions): StaticReport
   // Titles are read only once the run's identity is known, so a snapshot from
   // another run never lends its feature titles to this one (see
   // readFeatureTitles).
-  const indexExtras = (featureTitles: ReadonlyMap<string, string>): ScenarioExtras => ({
+  const indexExtras = (
+    featureTitles: ReadonlyMap<string, string>,
+    devices: RunDevices | undefined,
+  ): ScenarioExtras => ({
     featureTitles,
+    ...(devices !== undefined ? { devices } : {}),
     pageHrefFor: (id) => relativeHref(outDir, scenarioPagePath(outDir, id)),
   });
 
@@ -278,10 +286,14 @@ export function renderStaticReport(opts: BuildStaticReportOptions): StaticReport
       runId: report.runId,
       corpusHash: report.engine.corpusHash,
     });
-    model = modelFromReport(report, indexExtras(featureTitles));
+    model = modelFromReport(report, indexExtras(featureTitles, report.devices));
     pageSlots = report.scenarios.map((result) => ({
       id: result.scenarioInstanceId,
-      slot: (resolver) => scenarioFromReport(result, resolver, { featureTitles }),
+      slot: (resolver) =>
+        scenarioFromReport(result, resolver, {
+          featureTitles,
+          ...(report.devices !== undefined ? { devices: report.devices } : {}),
+        }),
     }));
     partial = false;
   } else if (existsSync(journalPath)) {
@@ -310,7 +322,12 @@ export function renderStaticReport(opts: BuildStaticReportOptions): StaticReport
             runId: fold.started.runId,
             corpusHash: fold.started.engine?.corpusHash,
           });
-    model = modelFromFold(fold, runDir, indexExtras(featureTitles), journal.truncatedTail);
+    model = modelFromFold(
+      fold,
+      runDir,
+      indexExtras(featureTitles, fold.finished?.devices),
+      journal.truncatedTail,
+    );
     const byId = new Map(fold.scenarios.map((scenario) => [scenario.scenarioInstanceId, scenario]));
     pageSlots = model.scenarios.map(({ scenarioInstanceId: id }) => ({
       id,
@@ -319,7 +336,10 @@ export function renderStaticReport(opts: BuildStaticReportOptions): StaticReport
         const slot =
           scenario === undefined
             ? undefined
-            : scenarioFromFold(fold, scenario, resolver, { featureTitles });
+            : scenarioFromFold(fold, scenario, resolver, {
+                featureTitles,
+                ...(fold.finished?.devices !== undefined ? { devices: fold.finished.devices } : {}),
+              });
         // The index built this id's row from the same fold, so this cannot
         // fire; it fails loudly rather than writing a page with no body.
         if (slot === undefined) throw new Error(`the run's fold no longer holds scenario ${id}`);
@@ -540,6 +560,8 @@ interface ScenarioExtras {
   featureTitles: ReadonlyMap<string, string>;
   /** Absent on the scenario's own page. */
   pageHrefFor?: (scenarioInstanceId: string) => string;
+  /** The run's device comparisons, which each scenario row and page reads (ADR-009 D6). */
+  devices?: RunDevices;
 }
 
 function withExtras(slot: RunPageScenario, extras: ScenarioExtras): RunPageScenario {
@@ -556,20 +578,38 @@ function scenarioFromReport(
   resolver: EvidenceContentResolver | undefined,
   extras: ScenarioExtras,
 ): RunPageScenario {
-  return withExtras(
+  const model = scenarioViewModelFromReport(
+    result,
+    resolver !== undefined ? { evidence: resolver } : {},
+  );
+  const slot = withExtras(
     {
       scenarioInstanceId: result.scenarioInstanceId,
       feature: result.feature,
       rule: result.report.rule,
-      model: scenarioViewModelFromReport(
-        result,
-        resolver !== undefined ? { evidence: resolver } : {},
-      ),
+      model,
       diagnostics: result.report.diagnostics,
       sessionStatus: result.report.sessionStatus,
     },
     extras,
   );
+  return withDevices(slot, result.report.device, extras);
+}
+
+/** Absent without `browser.runOn`, so such a page renders as it always did. */
+function withDevices(
+  slot: RunPageScenario,
+  device: DeviceProfileName | undefined,
+  extras: ScenarioExtras,
+): RunPageScenario {
+  const view = scenarioDeviceView(extras.devices, {
+    scenarioInstanceId: slot.scenarioInstanceId,
+    device,
+  });
+  if (view === undefined) return slot;
+  slot.devices = view;
+  attachDeviceDifferences(slot.model, view);
+  return slot;
 }
 
 /** Undefined only for an id the fold does not hold. */
@@ -594,7 +634,7 @@ function scenarioFromFold(
   };
   // Absent while the scenario has no terminal event.
   if (scenario.finished !== undefined) slot.sessionStatus = scenario.finished.sessionStatus;
-  return withExtras(slot, extras);
+  return withDevices(withExtras(slot, extras), scenario.device, extras);
 }
 
 function modelFromReport(report: RunReport, extras: ScenarioExtras): RunPageModel {
@@ -619,6 +659,7 @@ function modelFromReport(report: RunReport, extras: ScenarioExtras): RunPageMode
     version: packageVersion(),
   };
   if (report.browser !== undefined) model.browser = report.browser;
+  if (report.devices !== undefined) model.devices = report.devices;
   return model;
 }
 
@@ -673,6 +714,7 @@ function modelFromFold(
     model.finalizeStatus = fold.finished.finalizeStatus;
     model.durationMs = fold.finished.durationMs;
     if (fold.finished.browser !== undefined) model.browser = fold.finished.browser;
+    if (fold.finished.devices !== undefined) model.devices = fold.finished.devices;
   }
   return model;
 }

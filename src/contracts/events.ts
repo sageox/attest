@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { deviceProfileNameSchema } from "./device-profile.js";
 import { diagnosticSchema } from "./diagnostic.js";
+import { controlInventorySchema, runDevicesSchema, seatSchema } from "./inventory.js";
 import {
   ForbiddenKeyError,
   JsonSerializationError,
@@ -79,6 +80,11 @@ export const sessionReadyEventSchema = z.strictObject({
   sessionId: z.string().min(1),
   /** Substrate release the session runs on; null when the backend reports none. */
   baseRelease: z.string().min(1).nullable(),
+  /** The device this session's browser launched with (ADR-009 D9). Only for a
+   *  persona that uses two devices in one instance, or under `browser.runOn`. */
+  device: deviceProfileNameSchema.optional(),
+  /** Present only when it differs from `persona`: `persona@device`. */
+  seat: seatSchema.optional(),
 });
 
 export const stepStartedEventSchema = z.strictObject({
@@ -89,6 +95,9 @@ export const stepStartedEventSchema = z.strictObject({
   phase: stepPhaseSchema,
   persona: pathSegmentSchema,
   source: stepSourceSchema,
+  /** The seat's device and name (ADR-009 D9); see {@link sessionReadyEventSchema}. */
+  device: deviceProfileNameSchema.optional(),
+  seat: seatSchema.optional(),
 });
 
 export const operationFinishedEventSchema = z.strictObject({
@@ -97,6 +106,19 @@ export const operationFinishedEventSchema = z.strictObject({
   scenarioInstanceId: pathSegmentSchema,
   /** The full operation outcome, envelope inline. */
   operation: operationSchema,
+});
+
+/**
+ * The controls a step's page offered, used and sent (ADR-009 D5), merged over
+ * the step's actions. Emitted after the step's last `operation-finished` and
+ * before its `step-finished`, and only when the suite sets `browser.runOn`, so
+ * a journal without devices is unchanged.
+ */
+export const stepInventoryEventSchema = z.strictObject({
+  ...eventEnvelopeFields,
+  kind: z.literal("step-inventory"),
+  scenarioInstanceId: pathSegmentSchema,
+  inventory: controlInventorySchema,
 });
 
 export const stepFinishedEventSchema = z.strictObject({
@@ -138,6 +160,9 @@ export const runFinishedEventSchema = z.strictObject({
    *  `attest.runner.journal-write-failed`). Present only when non-empty; the
    *  fold reads absence as `[]`. */
   diagnostics: z.array(diagnosticSchema).optional(),
+  /** What the run says about its devices: step comparisons and the gate
+   *  (ADR-009 D6, D7). Present only when a judge produced one. */
+  devices: runDevicesSchema.optional(),
 });
 
 export const runEventSchema = z.discriminatedUnion("kind", [
@@ -146,6 +171,7 @@ export const runEventSchema = z.discriminatedUnion("kind", [
   sessionReadyEventSchema,
   stepStartedEventSchema,
   operationFinishedEventSchema,
+  stepInventoryEventSchema,
   stepFinishedEventSchema,
   evidencePulledEventSchema,
   scenarioFinishedEventSchema,
@@ -160,6 +186,7 @@ export type ScenarioStartedEvent = z.infer<typeof scenarioStartedEventSchema>;
 export type SessionReadyEvent = z.infer<typeof sessionReadyEventSchema>;
 export type StepStartedEvent = z.infer<typeof stepStartedEventSchema>;
 export type OperationFinishedEvent = z.infer<typeof operationFinishedEventSchema>;
+export type StepInventoryEvent = z.infer<typeof stepInventoryEventSchema>;
 export type StepFinishedEvent = z.infer<typeof stepFinishedEventSchema>;
 export type EvidencePulledEvent = z.infer<typeof evidencePulledEventSchema>;
 export type ScenarioFinishedEvent = z.infer<typeof scenarioFinishedEventSchema>;

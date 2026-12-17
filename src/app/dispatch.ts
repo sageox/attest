@@ -349,6 +349,7 @@ export function createDispatch(deps: DispatchDeps): VerbContext["dispatch"] {
         evidence: outcome.evidence ?? [],
         ...(page === undefined ? {} : { page }),
         ...(detail?.highlight === undefined ? {} : { highlight: detail.highlight }),
+        ...(detail?.controls === undefined ? {} : { controls: detail.controls }),
       });
     }
     deps.timeline?.write({

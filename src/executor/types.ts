@@ -1,4 +1,5 @@
 import type { Diagnostic, EvidenceRef } from "../contracts/diagnostic.js";
+import type { ControlCapture } from "../contracts/inventory.js";
 import type { JsonObject } from "../contracts/json.js";
 import type {
   LlmUsage,
@@ -86,6 +87,8 @@ export interface SubActionDetail {
   page?: SubActionPage;
   /** What a web `inspect` outlined in its screenshot, per selector; best-effort. */
   highlight?: { selector: string; matched: number }[];
+  /** Controls offered, used and sent by a web action; only with `browser.runOn`. */
+  controls?: ControlCapture;
 }
 
 export interface ExecutorOutcome<Raw> {

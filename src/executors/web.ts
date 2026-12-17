@@ -7,12 +7,14 @@ import { AttestError, offense } from "../app/errors.js";
 import { defineSurface } from "../app/surface.js";
 import type { SurfaceDefinition } from "../app/surface.js";
 import {
+  type DeviceProfileName,
   deviceLimitSchema,
   deviceProfileNameSchema,
   deviceRunOnSchema,
 } from "../contracts/device-profile.js";
 import type { Diagnostic } from "../contracts/diagnostic.js";
 import type { EvidenceRef } from "../contracts/diagnostic.js";
+import { type ControlCapture, type ViewName, viewNameSchema } from "../contracts/inventory.js";
 import { type JsonObject, type JsonValue, toJsonOnly } from "../contracts/json.js";
 import type { LlmUsage, SubActionPage } from "../contracts/runtime-envelope.js";
 import type { SessionFilePath } from "../contracts/session-fixture.js";
@@ -50,6 +52,13 @@ import {
   webCaptureConfigSchema,
 } from "./web-capture.js";
 import {
+  CONTROLS_EXPRESSION,
+  type RawActivity,
+  activityFrom,
+  captureOf,
+  offeredFrom,
+} from "./web-controls.js";
+import {
   fileSelectionPayloadSchema,
   inspectPage,
   inspectionPayloadSchema,
@@ -63,6 +72,18 @@ import {
   parsePress,
 } from "./web-interaction.js";
 import { PAGE_FACTS_EXPRESSION, pageFactsFrom } from "./web-page-facts.js";
+import {
+  VIEW_EMULATE_TIMEOUT_MS,
+  VIEW_PASS_BUDGET_MS,
+  VIEW_READY_EXPRESSION,
+  VIEW_REFLOW_MS,
+  VIEW_SETTLE_CAP_MS,
+  WEB_VIEW_BUDGET,
+  WEB_VIEW_CAPTURE_FAILED,
+  WEB_VIEW_RESTORE_DRIFT,
+  restoreDrifted,
+  viewKey,
+} from "./web-views.js";
 
 /**
  * The web executor leases the session's shared browser through
@@ -130,8 +151,34 @@ export const webConfigSchema = z.strictObject({
       runOn: deviceRunOnSchema.optional(),
       /** Scenario tag to the devices its scenarios may run on, with the reason. */
       limits: z.record(z.string().min(1), deviceLimitSchema).optional(),
+      /**
+       * Extra screenshots of each distinct screen in another view (ADR-009 D8).
+       * Needs a profile to restore to, so it requires `runOn`, `device` or
+       * `devices`.
+       */
+      views: z
+        .array(viewNameSchema)
+        .min(1, "views must name at least one view")
+        .refine((names) => new Set(names).size === names.length, {
+          error: "views must not repeat a view",
+        })
+        .optional(),
     })
     .check((ctx) => {
+      if (
+        ctx.value.views !== undefined &&
+        ctx.value.runOn === undefined &&
+        ctx.value.device === undefined &&
+        ctx.value.devices === undefined
+      ) {
+        ctx.issues.push({
+          code: "custom",
+          input: ctx.value,
+          path: ["views"],
+          message:
+            "browser.views needs a device profile to restore to afterwards: set browser.runOn, browser.device or browser.devices.",
+        });
+      }
       if (ctx.value.runOn !== undefined && ctx.value.device !== undefined) {
         ctx.issues.push({
           code: "custom",
@@ -166,6 +213,13 @@ interface ResolvedWebConfig {
   capture: ResolvedCaptureConfig;
   /** Carried into every usage record. Undefined under `--dry-run`. */
   model: string | undefined;
+  /**
+   * The suite runs per device, so each web action also reports the controls
+   * its page offered (ADR-009 D5). False leaves every output as it was.
+   */
+  inventory?: true;
+  /** Extra views to capture of each distinct screen (ADR-009 D8); empty means none. */
+  views?: readonly ViewName[];
 }
 
 export function resolveWebConfig(raw: unknown): ResolvedWebConfig {
@@ -185,6 +239,9 @@ export function resolveWebConfig(raw: unknown): ResolvedWebConfig {
     domEvidence: parsed.data.evidence?.dom === true,
     capture: resolveCaptureConfig(parsed.data.capture),
     model: parsed.data.model,
+    // Omitted rather than false/empty, so a config without them resolves exactly as before.
+    ...(parsed.data.browser?.runOn !== undefined ? { inventory: true as const } : {}),
+    ...(parsed.data.browser?.views !== undefined ? { views: parsed.data.browser.views } : {}),
   };
 }
 
@@ -646,6 +703,11 @@ function evidenceRef(kind: string, seq: number, action: string, label: string): 
   return { kind, path: `web/${pad3(seq)}-${action}.${EVIDENCE_EXT[kind] ?? "bin"}`, label };
 }
 
+/** Spreads into a sub-action only when there is something to say (byte identity without `runOn`). */
+function withControls(controls: ControlCapture | undefined): { controls?: ControlCapture } {
+  return controls === undefined ? {} : { controls };
+}
+
 function successEvidence(seq: number, action: string): EvidenceRef[] {
   return [evidenceRef("screenshot", seq, action, `${action} after-screenshot`)];
 }
@@ -738,6 +800,8 @@ interface WebSessionState {
   nextSeq(): number;
   /** Cache slugs seen this session. */
   readonly seen: Set<string>;
+  /** Screens already captured in each view this session, by {@link viewKey}. */
+  readonly viewsDone: Set<string>;
   /** Whether this session already spent its one {@link llmFirstFailureHint}. */
   readonly llmHint: { issued: boolean };
   /**
@@ -1178,6 +1242,18 @@ interface StagehandDriver {
      * the page navigates mid-call (see {@link isDocumentReplacementMessage}).
      */
     evaluate?(expression: string): Promise<unknown>;
+    /**
+     * The session's use and request rings (ADR-009 D5); absent unless the
+     * guest was launched for a per-device suite. `device` is the browser's
+     * real profile, which can differ from the instance's for a pinned persona.
+     */
+    controls?: {
+      device: DeviceProfileName;
+      mark(): { use: number; request: number };
+      since(mark: { use: number; request: number }): RawActivity;
+    };
+    /** Puts the page in a view, or back to its profile for `null`. Absent without a profile. */
+    emulateView?(view: ViewName | null): Promise<void>;
   };
   act(
     instruction: string,
@@ -2059,6 +2135,35 @@ function realExecute<A extends WebAction>(
         : String(error);
 
   const label = ((p as { label?: string | null }).label ?? null) || key;
+
+  // The rings are marked now, before the verb runs, so `since` is exactly what
+  // this action's driver did. Absent unless the suite runs per device.
+  const controlsApi = resolved.inventory === true ? driver.page.controls : undefined;
+  const controlsMark = controlsApi?.mark();
+  /**
+   * The action's `controls`. `offered` is the only part that needs the page;
+   * the rest comes from memory, so it is also what a failed or aborted action
+   * can still report. A failure to assemble it is silent absence: the inventory
+   * annotates evidence and never decides a verdict.
+   */
+  const controlsRecord = (offered?: ReturnType<typeof offeredFrom>): ControlCapture | undefined => {
+    if (controlsApi === undefined || controlsMark === undefined) return undefined;
+    try {
+      let pageUrl: string | undefined;
+      try {
+        pageUrl = driver.page.url();
+      } catch {
+        pageUrl = undefined;
+      }
+      return captureOf(
+        controlsApi.device,
+        activityFrom(controlsApi.since(controlsMark), pageUrl),
+        offered,
+      );
+    } catch {
+      return undefined;
+    }
+  };
   const actVariables = action.kind === "act" ? (action.payload as WebActPayload).variables : null;
   const llmDetail = (r?: ActResult): NonNullable<SubActionDetail["llm"]> | undefined => {
     if (action.kind !== "act" && action.kind !== "extract") return undefined;
@@ -2211,6 +2316,28 @@ function realExecute<A extends WebAction>(
     }
   };
 
+  /**
+   * The controls the page offers, under the same sheet and the same deadline as
+   * the page facts. Same silent absence, and never for `waitForURL`.
+   */
+  const readControls = async (): Promise<ReturnType<typeof offeredFrom>> => {
+    const evaluate = driver.page.evaluate;
+    if (controlsApi === undefined || action.kind === "waitForURL" || evaluate === undefined)
+      return undefined;
+    if (ctx.signal.aborted || operations?.invalid) return undefined;
+    try {
+      return offeredFrom(
+        await withDeadline(
+          evaluate.call(driver.page, CONTROLS_EXPRESSION),
+          PAGE_FACTS_TIMEOUT_MS,
+          `${action.kind} controls`,
+        ),
+      );
+    } catch {
+      return undefined;
+    }
+  };
+
   /** Not for `waitForURL`, for the reason {@link readPageFacts} gives. */
   const preparesScreenshot = (): boolean =>
     action.kind !== "waitForURL" &&
@@ -2335,6 +2462,141 @@ function realExecute<A extends WebAction>(
       ? settleBeforeCapture(driver, resolved.capture.busySelectors, ctx.signal)
       : Promise.resolve(undefined);
 
+  const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+  /** Waits, bounded, for a restyled or resized page to be drawable. Never throws. */
+  const settleView = async (evaluate: NonNullable<StagehandDriver["page"]["evaluate"]>) => {
+    const until = Date.now() + VIEW_SETTLE_CAP_MS;
+    await pause(VIEW_REFLOW_MS);
+    while (Date.now() < until && !ctx.signal.aborted) {
+      try {
+        const ready = await withDeadline(
+          evaluate.call(driver.page, VIEW_READY_EXPRESSION),
+          Math.max(1, until - Date.now()),
+          `${action.kind} view settle`,
+        );
+        const quiet =
+          driver.networkQuietMs === undefined || driver.networkQuietMs() >= NETWORK_QUIET_WINDOW_MS;
+        if (ready === true && quiet) return;
+      } catch {
+        return;
+      }
+      await pause(SETTLE_POLL_INTERVAL_MS);
+    }
+  };
+
+  /**
+   * One extra screenshot of the screen just captured, per configured view, once
+   * per distinct screen per session (ADR-009 D8). Every view that touched the
+   * page is undone before this returns, on every path; a view failure is a
+   * warning and never a verdict.
+   */
+  const captureViews = async (
+    refs: EvidenceRef[],
+    downgrades: Diagnostic[],
+    baseline: SubActionPage,
+  ): Promise<void> => {
+    const emulate = driver.page.emulateView;
+    const evaluate = driver.page.evaluate;
+    if (evidence === undefined || emulate === undefined || evaluate === undefined) return;
+    const due = (resolved.views ?? []).filter(
+      (view) => !state.viewsDone.has(viewKey(view, baseline)),
+    );
+    if (due.length === 0) return;
+    const deadline = Date.now() + VIEW_PASS_BUDGET_MS;
+    const skipped: ViewName[] = [];
+    for (const view of due) {
+      if (ctx.signal.aborted || operations?.invalid) break;
+      if (Date.now() >= deadline) {
+        skipped.push(view);
+        continue;
+      }
+      // Spent even if this view fails: a screen that cannot be drawn this
+      // way once will not be retried at every later step.
+      state.viewsDone.add(viewKey(view, baseline));
+      const ref: EvidenceRef = {
+        kind: "view-screenshot",
+        path: `web/${pad3(seq)}-${action.kind}.${view}.png`,
+        label: `${view}: after: ${label}`,
+        view,
+      };
+      try {
+        await withDeadline(
+          emulate.call(driver.page, view),
+          VIEW_EMULATE_TIMEOUT_MS,
+          `${action.kind} ${view} view`,
+        );
+        await settleView(evaluate);
+        if (ctx.signal.aborted) break;
+        const bytes = await withDeadline(
+          driver.page.screenshot({ type: "png" }),
+          EVIDENCE_CAPTURE_TIMEOUT_MS,
+          `${action.kind} ${view} view capture`,
+        );
+        if (ctx.signal.aborted) break;
+        if ((await evidence.write(ref.path, bytes)) === "written") refs.push(ref);
+      } catch (e) {
+        downgrades.push({
+          severity: "warning",
+          code: WEB_VIEW_CAPTURE_FAILED,
+          message: `web ${action.kind} ${view} view could not be captured: ${captureError(e)}`,
+          detail: { view } as JsonObject,
+        });
+      } finally {
+        // Per view, not once after the loop: the next view must start from the
+        // profile or its image shows the earlier view's change too, and the
+        // output would depend on the order of `views`. Also covers abort.
+        await restoreView(emulate, baseline, downgrades);
+      }
+    }
+    if (skipped.length > 0) {
+      downgrades.push({
+        severity: "info",
+        code: WEB_VIEW_BUDGET,
+        message: `web ${action.kind} skipped the ${skipped.join(", ")} view: the view pass hit its ${VIEW_PASS_BUDGET_MS}ms budget`,
+        detail: { skipped } as JsonObject,
+      });
+    }
+  };
+
+  /**
+   * Runs on every path including abort, like {@link restoreOverlays}: the next
+   * step must get the page in its own profile. Then reads the page again, since
+   * a resize handler can change the app (close a menu) in a way no restore
+   * undoes, and a screenshot of a changed page is a different screen.
+   */
+  const restoreView = async (
+    emulate: NonNullable<StagehandDriver["page"]["emulateView"]>,
+    baseline: SubActionPage,
+    downgrades: Diagnostic[],
+  ): Promise<void> => {
+    try {
+      await withDeadline(
+        emulate.call(driver.page, null),
+        VIEW_EMULATE_TIMEOUT_MS,
+        `${action.kind} view restore`,
+      );
+    } catch (e) {
+      if (ctx.signal.aborted) return;
+      downgrades.push({
+        severity: "warning",
+        code: WEB_VIEW_RESTORE_DRIFT,
+        message: `web ${action.kind}: the page could not be put back in its device profile after a view (${captureError(e)}); later steps may run in the wrong view`,
+      });
+      return;
+    }
+    if (ctx.signal.aborted) return;
+    await pause(VIEW_REFLOW_MS);
+    const after = await readPageFacts();
+    if (after !== undefined && restoreDrifted(baseline, after.page)) {
+      downgrades.push({
+        severity: "warning",
+        code: WEB_VIEW_RESTORE_DRIFT,
+        message: `web ${action.kind}: the page differs after a view was restored (structure or viewport changed); a resize or color-scheme handler may have changed the app`,
+      });
+    }
+  };
+
   /**
    * The verb's capture set: the session network log and a screenshot always;
    * DOM only on failure and only under the ADR-005 toggle; console on failure
@@ -2348,6 +2610,7 @@ function realExecute<A extends WebAction>(
     downgrades: Diagnostic[];
     page?: SubActionPage;
     highlight?: SubActionHighlight[];
+    offered?: NonNullable<ReturnType<typeof offeredFrom>>;
   }> => {
     const refs: EvidenceRef[] = [];
     const downgrades: Diagnostic[] = [];
@@ -2366,10 +2629,14 @@ function realExecute<A extends WebAction>(
     let outlineSurvived = false;
     let settled: SettleOutcome | undefined;
     let capturedPage: SubActionPage | undefined;
+    let offered: ReturnType<typeof offeredFrom>;
     try {
       highlight = await applyHighlight(outlined);
       settled = await prepareScreenshot();
       const before = await readPageFacts();
+      // Not on a failed action: its page may be an error screen, and a missing
+      // `offered` already says "not read".
+      if (!failed) offered = await readControls();
       await captureAndRef(
         refs,
         downgrades,
@@ -2387,6 +2654,17 @@ function realExecute<A extends WebAction>(
       );
     } finally {
       if (highlight.applied) outlineSurvived = await removeHighlight(downgrades);
+      // Under the overlay sheet still, so a view shows what the main shot did.
+      if (
+        !failed &&
+        capturedPage !== undefined &&
+        (resolved.views?.length ?? 0) > 0 &&
+        action.kind !== "waitForURL" &&
+        !ctx.signal.aborted &&
+        refs.some((ref) => ref.kind === "screenshot")
+      ) {
+        await captureViews(refs, downgrades, capturedPage);
+      }
       if (hidden) await restoreOverlays(downgrades);
     }
     if (settled !== undefined && settled.capped.length > 0) {
@@ -2412,6 +2690,7 @@ function realExecute<A extends WebAction>(
       downgrades,
       ...(page === undefined ? {} : { page }),
       ...(outline === undefined ? {} : { highlight: outline }),
+      ...(offered === undefined ? {} : { offered }),
     });
     // Re-checked between channels: after an abort this continuation is
     // abandoned, and its next browser call would race session teardown.
@@ -2584,10 +2863,13 @@ function realExecute<A extends WebAction>(
       ...downgrades,
     ],
     evidence: [],
-    subAction: subDetail({
-      failureMessage: message,
-      ...(action.kind === "waitForURL" ? { cacheStatus: "bypass" as const } : {}),
-    }),
+    subAction: {
+      ...subDetail({
+        failureMessage: message,
+        ...(action.kind === "waitForURL" ? { cacheStatus: "bypass" as const } : {}),
+      }),
+      ...withControls(controlsRecord()),
+    },
     // What the invocation had already spent before the abort. The in-flight
     // call itself is unmeasurable.
     llm: [...spent],
@@ -3091,8 +3373,12 @@ function realExecute<A extends WebAction>(
     if (operations?.invalid) {
       const downgrades: Diagnostic[] = [];
       await flushNetworkLog(downgrades);
+      const held = controlsRecord();
       return {
         ...outcome,
+        ...(held === undefined
+          ? {}
+          : { subAction: { ...outcome.subAction, ...withControls(held) } }),
         diagnostics: [
           ...(outcome.diagnostics ?? []),
           ...downgrades,
@@ -3105,18 +3391,20 @@ function realExecute<A extends WebAction>(
         ],
       };
     }
-    const { refs, downgrades, page, highlight } = await collectEvidence(
+    const { refs, downgrades, page, highlight, offered } = await collectEvidence(
       outcome.status !== "completed",
     );
+    const controls = controlsRecord(offered);
     return {
       ...outcome,
-      ...(page === undefined && highlight === undefined
+      ...(page === undefined && highlight === undefined && controls === undefined
         ? {}
         : {
             subAction: {
               ...outcome.subAction,
               ...(page === undefined ? {} : { page }),
               ...(highlight === undefined ? {} : { highlight }),
+              ...withControls(controls),
             },
           }),
       evidence: refs,
@@ -3159,6 +3447,7 @@ export const createWebExecutor: InteractionExecutorFactory<WebConfig, WebAction>
   const state: WebSessionState = {
     nextSeq: () => ++seq,
     seen: new Set<string>(),
+    viewsDone: new Set<string>(),
     llmHint: { issued: false },
     networkFlush: { tail: Promise.resolve() },
     llmMeter: { tail: Promise.resolve(), abandoned: 0 },
