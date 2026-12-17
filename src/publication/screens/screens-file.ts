@@ -7,6 +7,7 @@ import { z } from "zod";
 import type { Diagnostic } from "../../contracts/diagnostic.js";
 import type { ReportStepPhase, RunReport } from "../../contracts/report.js";
 import type { RuntimeEnvelopeStatus } from "../../contracts/runtime-envelope.js";
+import { evidenceDirOf, stepDeviceOf } from "../../devices/inventory.js";
 import { dhashLuminance } from "./dhash.js";
 import { groupCaptures } from "./group.js";
 import { decodePngLuminance } from "./png.js";
@@ -113,6 +114,22 @@ export interface ScreenStep extends ScreensInstance {
   surfaces: string[];
 }
 
+/**
+ * A published capture's screen drawn in another view (ADR-009 D8). Top-level
+ * and optional so a server that ignores it still groups captures exactly as
+ * before: a view never takes part in grouping or change detection.
+ */
+export interface ScreenView {
+  capture_id: string;
+  view: "wide" | "dark";
+  evidence_path: string;
+  sha256: string;
+  dhash: string;
+  viewport: { width: number; height: number };
+}
+
+type PendingView = Omit<ScreenView, "capture_id"> & { captureIndex: number };
+
 export interface ScreensDocument {
   schema: typeof SCREENS_SCHEMA;
   source_run_id: string;
@@ -120,6 +137,8 @@ export interface ScreensDocument {
   groups: ScreenGroup[];
   /** Absent when the run recorded no steps (custom exporters). */
   steps?: ScreenStep[];
+  /** Absent unless the run configured `browser.views`. */
+  views?: ScreenView[];
 }
 
 type SkipReason =
@@ -302,6 +321,8 @@ export async function buildScreensDocument(opts: {
   // Parallel to captures: whether each one is a file:// fixture page.
   const files: boolean[] = [];
   const steps: ScreenStep[] = [];
+  // Views of a published capture (ADR-009 D8), by that capture's index.
+  const views: PendingView[] = [];
   const skipped = new Map<SkipReason, string[]>();
   const skip = (reason: SkipReason, path: string) => {
     const paths = skipped.get(reason) ?? [];
@@ -318,9 +339,11 @@ export async function buildScreensDocument(opts: {
       for (const operation of step.operations) {
         for (const subAction of operation.envelope?.subActions ?? []) {
           const page = subAction.page;
+          const firstOfAction = captures.length;
           for (const ref of subAction.evidence) {
             if (ref.kind !== "screenshot") continue;
-            const evidencePath = `scenarios/${instanceId}/${step.persona}/${ref.path}`;
+            // A journey keeps each device's evidence under its own seat folder.
+            const evidencePath = `scenarios/${instanceId}/${evidenceDirOf(step)}/${ref.path}`;
             if (!portablePath(evidencePath)) {
               skip("unsafe-evidence-path", evidencePath);
               continue;
@@ -378,6 +401,7 @@ export async function buildScreensDocument(opts: {
               continue;
             }
             const persona = step.persona.toLowerCase();
+            const device = stepDeviceOf(step) ?? instance.device;
             captures.push({
               scenario_key: instance.scenario_key,
               ...(instance.examples_block_ordinal !== undefined &&
@@ -387,7 +411,8 @@ export async function buildScreensDocument(opts: {
                     row_ordinal: instance.row_ordinal,
                   }
                 : {}),
-              ...(instance.device !== undefined ? { device: instance.device } : {}),
+              // The step's own device: a journey's instance spans two.
+              ...(device !== undefined ? { device } : {}),
               // Manifest slugs are lowercase; a runner persona outside that
               // alphabet (such as a leading `_`) is represented as unnamed.
               persona: PERSONA_SLUG.test(persona) ? persona : "",
@@ -411,6 +436,30 @@ export async function buildScreensDocument(opts: {
             hosts.push(page?.host);
             files.push(page?.scheme === "file");
           }
+          // Only beside a capture this action published: a view of a screen
+          // the map does not hold would name nothing.
+          if (captures.length > firstOfAction) {
+            for (const ref of subAction.evidence) {
+              if (ref.kind !== "view-screenshot" || ref.view === undefined) continue;
+              const viewPath = `scenarios/${instanceId}/${evidenceDirOf(step)}/${ref.path}`;
+              if (!portablePath(viewPath)) continue;
+              try {
+                const bytes = await readImage(join(exportDir, ...viewPath.split("/")));
+                const image = bytes === null ? null : decodePngLuminance(bytes);
+                if (bytes === null || image === null) continue;
+                views.push({
+                  captureIndex: firstOfAction,
+                  view: ref.view,
+                  evidence_path: viewPath,
+                  sha256: createHash("sha256").update(bytes).digest("hex"),
+                  dhash: dhashLuminance(image),
+                  viewport: { width: image.width, height: image.height },
+                });
+              } catch {
+                // a view that did not land is left out; the capture stands
+              }
+            }
+          }
         }
       }
     }
@@ -430,7 +479,7 @@ export async function buildScreensDocument(opts: {
   // when the run has one host, which labelSites leaves unkeyed. `file:` cannot
   // equal a label (a slug) or a host key (`host <name>`).
   const siteKeys = captures.map((_, index) => (files[index] ? "file:" : sites.keys[index]));
-  const build = finalizeScreensDocument(report.runId, captures, skipped, steps, siteKeys);
+  const build = finalizeScreensDocument(report.runId, captures, skipped, steps, siteKeys, views);
   if (sources.length > 0 && captures.length > 0 && !sites.owned.some(Boolean)) {
     build.diagnostics.push({
       severity: "warning",
@@ -496,7 +545,7 @@ function labelSites(
   return { keys, owned, hostCount: counts.size };
 }
 
-function instanceFields(instance: ScreensInstance): ScreensInstance {
+function instanceFields(instance: ScreensInstance, device: string | undefined): ScreensInstance {
   return {
     scenario_key: instance.scenario_key,
     ...(instance.examples_block_ordinal !== undefined && instance.row_ordinal !== undefined
@@ -505,7 +554,7 @@ function instanceFields(instance: ScreensInstance): ScreensInstance {
           row_ordinal: instance.row_ordinal,
         }
       : {}),
-    ...(instance.device !== undefined ? { device: instance.device } : {}),
+    ...(device !== undefined ? { device } : {}),
   };
 }
 
@@ -527,7 +576,7 @@ function stepRecord(
     if (operation.envelope?.subActions.some((row) => row.page?.surface === "email")) add("email");
   }
   return {
-    ...instanceFields(instance),
+    ...instanceFields(instance, stepDeviceOf(step) ?? instance.device),
     step_ordinal: stepOrdinal,
     step_keyword: keywordFor(step.phase),
     // A step whose text is only control characters still needs a name.
@@ -546,6 +595,7 @@ function finalizeScreensDocument(
   recordedSteps: ScreenStep[] = [],
   /** Private per-capture site keys from {@link labelSites}; custom captures group by label. */
   siteKeys: readonly (string | undefined)[] = [],
+  pendingViews: readonly PendingView[] = [],
 ): ScreensBuild {
   // Partial steps would leave captures naming no recorded step, which the
   // server rejects; over the cap the map falls back to its last-capture rule.
@@ -612,6 +662,14 @@ function finalizeScreensDocument(
       captures: withIds,
       groups,
       ...(steps.length > 0 ? { steps } : {}),
+      ...(pendingViews.length > 0
+        ? {
+            views: pendingViews.map(({ captureIndex, ...view }) => ({
+              capture_id: captureId(captureIndex + 1),
+              ...view,
+            })),
+          }
+        : {}),
     },
     diagnostics,
   };

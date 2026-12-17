@@ -4,6 +4,7 @@
 
 import { z } from "zod";
 
+import { deviceProfileNameSchema } from "../contracts/device-profile.js";
 import { runSpecV2Schema } from "../contracts/run-spec.js";
 
 // The schema checks only the shape of the `planContract` stamp; the verifier
@@ -164,6 +165,9 @@ const StepSchema = z
     phase: z.enum(["given", "when", "then"]),
     stepText: z.string().min(1),
     persona: PersonaSchema,
+    // The device a step names for its actor ("... on Sam's phone"); absent on
+    // every step without the phrase, so those artifacts are unchanged.
+    device: deviceProfileNameSchema.optional(),
     source: StepSourceSchema,
     // A spec carrying `forceFail` is rejected by the forbidden-key scan, not here.
     spec: runSpecV2Schema,

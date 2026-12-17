@@ -44,6 +44,7 @@ function canonStep(step: PlanArtifactStep): Record<string, unknown> {
     ["phase", step.phase],
     ["stepText", step.stepText],
     ["persona", step.persona],
+    ["device", step.device],
     [
       "source",
       ordered([

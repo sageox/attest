@@ -3,6 +3,8 @@
 //
 // Imported by the dashboard SPA, whose tsconfig has no `@types/node`: no
 // `node:*` imports, no `Buffer`, no `fs`. Callers build the view model.
+import type { DeviceComparison } from "../contracts/inventory.js";
+
 export type ScenarioOutcome = "passed" | "failed" | "skipped" | "unknown";
 export type ScenarioStatus =
   // Created and listed but still waiting for a SessionPool slot.
@@ -72,6 +74,8 @@ export interface GherkinStepViewModel {
   /** The raw response envelope the failing assertion evaluated against.
    *  Rendered on failed steps only, collapsed. */
   envelope?: unknown;
+  /** What this step offered on one device and not on another (ADR-009 D6). */
+  deviceDifferences?: DeviceComparison["steps"][number];
 }
 
 export interface AssertionCheckViewModel {
@@ -703,6 +707,60 @@ function renderStepEnvelope(envelope: unknown): string {
   return `<details class="step-envelope"><summary>envelope</summary><pre>${escapeHtml(json)}</pre></details>`;
 }
 
+type ComparisonStepView = NonNullable<GherkinStepViewModel["deviceDifferences"]>;
+
+function controlHtml(control: {
+  role: string;
+  name: string;
+  container: string;
+  page: string;
+}): string {
+  const where = [control.container, control.page === "*" ? "every page" : control.page]
+    .filter((part) => part !== "")
+    .join(" on ");
+  return `<code>${escapeHtml(control.role)} "${escapeHtml(control.name)}"</code> <span class="subtle">(${escapeHtml(where)})</span>`;
+}
+
+const onlyOn = (devices: readonly string[]): string => `${escapeHtml(devices.join(" + "))} only`;
+
+/**
+ * The per-device differences at one step, as a plain list. Never alarm-colored:
+ * a difference is information until the gate says otherwise.
+ */
+export function renderDeviceDifferencesHtml(step: ComparisonStepView): string {
+  const items: string[] = [];
+  for (const diff of step.controls) {
+    items.push(`<li>${onlyOn(diff.on)}: ${controlHtml(diff.control)}</li>`);
+  }
+  for (const diff of step.chrome ?? []) {
+    items.push(
+      `<li>${onlyOn(diff.on)} <span class="subtle">(page chrome)</span>: ${controlHtml(diff.control)}</li>`,
+    );
+  }
+  for (const diff of step.fields ?? []) {
+    const facts = Object.entries(diff.byDevice)
+      .map(
+        ([device, f]) =>
+          `${escapeHtml(device)}: ${escapeHtml(f.type)}${f.required ? ", required" : ""}${f.key !== undefined ? `, sends <code>${escapeHtml(f.key)}</code>` : ""}`,
+      )
+      .join(" · ");
+    items.push(`<li>field differs: ${controlHtml(diff.control)} ${facts}</li>`);
+  }
+  for (const diff of step.sent) {
+    const request = `<code>${escapeHtml(diff.sent.method)} ${escapeHtml(diff.sent.path)}</code>`;
+    const keys =
+      diff.keysByDevice !== undefined
+        ? ` sends different keys: ${Object.entries(diff.keysByDevice)
+            .map(([device, list]) => `${escapeHtml(device)} (${escapeHtml(list.join(", "))})`)
+            .join(" · ")}`
+        : "";
+    items.push(
+      `<li>request ${request}${diff.lacking.length > 0 ? `: ${onlyOn(diff.on)}` : ""}${keys}</li>`,
+    );
+  }
+  return `<div class="device-differences"><strong>Differs by device</strong><ul>${items.join("")}</ul></div>`;
+}
+
 function renderGherkinRow(step: GherkinStepViewModel, showPersona = false): string {
   const isFail = step.status === "fail";
   const isBlocked = step.status === "blocked" || step.status === "skipped";
@@ -712,7 +770,13 @@ function renderGherkinRow(step: GherkinStepViewModel, showPersona = false): stri
   if (isFail) classes.push("fail-row");
   else if (isBlocked) classes.push("blocked-row");
   else if (isRunning) classes.push("running-row");
-  const clsAttr = ` class="${classes.join(" ")}"`;
+  // The anchor a device chip links to. Only a step that differs carries one, so
+  // a run without devices renders byte-identically.
+  const idAttr =
+    step.deviceDifferences !== undefined
+      ? ` id="step-${step.deviceDifferences.stepOrdinal + 1}"`
+      : "";
+  const clsAttr = `${idAttr} class="${classes.join(" ")}"`;
 
   const innerRows: string[] = [];
   for (const v of step.verbCalls) {
@@ -739,6 +803,9 @@ function renderGherkinRow(step: GherkinStepViewModel, showPersona = false): stri
   }
 
   const bodyParts: string[] = [];
+  if (step.deviceDifferences !== undefined) {
+    bodyParts.push(renderDeviceDifferencesHtml(step.deviceDifferences));
+  }
   if (step.reason) {
     bodyParts.push(
       `<div class="alert"><span class="l">${escapeHtml(step.status.toUpperCase())}</span>${escapeHtml(step.reason)}</div>`,
@@ -1217,6 +1284,8 @@ h4 { font-size: 13px; font-weight: 600; margin: 12px 0 6px; }
 .badge.fail { background: rgba(185, 28, 28, 0.10); color: var(--fail); }
 .badge.warn { background: rgba(180, 83, 9, 0.10); color: var(--warn); }
 .badge.muted { background: var(--code-bg); color: var(--fg-muted); }
+.device-differences { margin: 6px 0; font-size: 13px; }
+.device-differences ul { margin: 4px 0 0; padding-left: 20px; }
 details { border: 1px solid var(--rule); border-radius: 6px; margin-bottom: 6px; }
 details > summary { cursor: pointer; padding: 8px 12px; user-select: none; list-style: none; display: flex; align-items: center; gap: 12px; }
 details > summary::-webkit-details-marker { display: none; }

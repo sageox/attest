@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A run fails when a device hides a control nothing tests.** With
+  `browser.runOn`, each web action records the controls a page offers and the
+  ones the driver used (names and roles, never values). `attest exec` compares
+  devices step by step, reports where they split, and fails a full run with
+  `attest.device.uncovered-control` (exit 4) when a control shown on one device
+  is never used there. `attest baseline` accepts today's gaps so the gate only
+  shrinks. See the [devices guide](docs/guides/devices.md).
+- **One persona on two devices.** A step ending `on Sam's phone` runs on that
+  device: one browser per persona and device, evidence under `sam@desktop/` and
+  `sam@phone/`, and one exported outcome per device used. See
+  [journeys](docs/guides/devices.md#one-persona-on-two-devices-journeys).
+- **Look-only views.** `browser.views: ["dark", "wide"]` adds a screenshot of
+  each distinct screen in that view, listed under `views` in `screens.json`. A
+  view never changes a verdict. See the
+  [web actions guide](docs/guides/web-actions.md#control-inventory-and-views-per-device-suites).
+
 ## [0.5.0] - 2026-12-17
 
 ### Added

@@ -26,6 +26,7 @@ import type { DriverVerb, VerbFn } from "../app/drivers.js";
 import { AttestError, offense } from "../app/errors.js";
 import type { DeviceProfileName } from "../contracts/device-profile.js";
 import type { Diagnostic, EvidenceRef } from "../contracts/diagnostic.js";
+import type { ControlCapture, ControlIdentity } from "../contracts/inventory.js";
 import {
   FORBIDDEN_JSON_KEYS,
   type JsonObject,
@@ -400,6 +401,44 @@ function redactPageRoute(route: string, redact: (s: string) => string): string {
     .join("/");
 }
 
+/**
+ * The free-text leaves of a control capture take the pass: an accessible name,
+ * a container label and a request key can all quote a secret an app rendered.
+ * `page` and `sent.path` are URL paths, so they get the per-segment route pass.
+ * Values are never collected, so this is the second layer, not the first. Keys
+ * are re-sorted and re-deduped because masking can make two of them equal.
+ */
+export function redactControls(
+  controls: ControlCapture,
+  redact: (s: string) => string,
+): ControlCapture {
+  const identity = <T extends ControlIdentity>(control: T): T => ({
+    ...control,
+    page: control.page === "*" ? control.page : redactPageRoute(control.page, redact),
+    container: redact(control.container),
+    name: redact(control.name),
+  });
+  return {
+    ...controls,
+    ...(controls.offered === undefined
+      ? {}
+      : {
+          offered: controls.offered.map((control) => {
+            const masked = identity(control);
+            return control.field?.key === undefined
+              ? masked
+              : { ...masked, field: { ...control.field, key: redact(control.field.key) } };
+          }),
+        }),
+    used: controls.used.map(identity),
+    sent: controls.sent.map((sent) => ({
+      ...sent,
+      path: redactPageRoute(sent.path, redact),
+      keys: [...new Set(sent.keys.map(redact))].sort(),
+    })),
+  };
+}
+
 // Selectors take the pass too: they carry element text fragments.
 // `executor`, `kind` and `cacheStatus` are framework vocabulary.
 function redactSubAction(record: SubActionRecord, redact: (s: string) => string): SubActionRecord {
@@ -439,6 +478,7 @@ function redactSubAction(record: SubActionRecord, redact: (s: string) => string)
             title: redact(record.page.title),
           },
         }),
+    ...(record.controls === undefined ? {} : { controls: redactControls(record.controls, redact) }),
     // Authored, but an attribute selector can quote a test value verbatim.
     ...(record.highlight === undefined
       ? {}

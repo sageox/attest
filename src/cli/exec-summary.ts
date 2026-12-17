@@ -7,6 +7,7 @@ import {
   runFinalizeStatusSchema,
   scenarioOutcomeSchema,
 } from "../contracts/index.js";
+import { CHROME_PAGE, DEVICE_PROFILE_NAMES, GATE_NOT_JUDGED_REASONS } from "../devices/index.js";
 
 /**
  * The one JSON document `attest exec --json` prints to stdout when a run ends.
@@ -27,6 +28,29 @@ export const execSummarySchema = z.strictObject({
     unknown: z.number().int().nonnegative(),
     skipped: z.number().int().nonnegative(),
   }),
+  /**
+   * What the run says about its devices (ADR-009 D6, D7); present only for a
+   * `browser.runOn` run. Counts only: the per-step differences stay in the
+   * report.
+   */
+  devices: z
+    .strictObject({
+      names: z.array(z.enum(DEVICE_PROFILE_NAMES)),
+      uniform: z.number().int().nonnegative(),
+      splits: z.number().int().nonnegative(),
+      incomparable: z.number().int().nonnegative(),
+      gate: z
+        .strictObject({
+          status: z.enum(["passed", "failed", "not-judged"]),
+          reason: z.enum(GATE_NOT_JUDGED_REASONS).optional(),
+          /** Gaps not in the baseline. */
+          uncovered: z.number().int().nonnegative(),
+          baselined: z.number().int().nonnegative(),
+          stale: z.number().int().nonnegative(),
+        })
+        .optional(),
+    })
+    .optional(),
   /** Every scenario the run recorded, in report order. */
   scenarios: z.array(
     z.strictObject({
@@ -70,6 +94,33 @@ function scenarioReason(scenario: RunScenarioResult): string | undefined {
   return clipped === "" ? undefined : clipped;
 }
 
+function devicesSummary(report: RunReport): ExecSummary["devices"] {
+  const devices = report.devices;
+  if (devices === undefined) return undefined;
+  const names = new Set<(typeof DEVICE_PROFILE_NAMES)[number]>();
+  const verdicts = { uniform: 0, splits: 0, incomparable: 0 };
+  for (const comparison of devices.comparisons) {
+    verdicts[comparison.verdict] += 1;
+    for (const device of comparison.devices) names.add(device);
+  }
+  const gate = devices.gate;
+  return {
+    names: DEVICE_PROFILE_NAMES.filter((name) => names.has(name)),
+    ...verdicts,
+    ...(gate !== undefined
+      ? {
+          gate: {
+            status: gate.status,
+            ...(gate.reason !== undefined ? { reason: gate.reason } : {}),
+            uncovered: gate.uncovered.filter((u) => !u.baselined).length,
+            baselined: gate.uncovered.filter((u) => u.baselined).length,
+            stale: gate.stale.length,
+          },
+        }
+      : {}),
+  };
+}
+
 export function buildExecSummary(input: {
   report: RunReport;
   reportPath: string;
@@ -77,6 +128,7 @@ export function buildExecSummary(input: {
 }): ExecSummary {
   const counts = { passed: 0, failed: 0, unknown: 0, skipped: 0 };
   for (const scenario of input.report.scenarios) counts[scenario.report.outcome] += 1;
+  const devices = devicesSummary(input.report);
   return execSummarySchema.parse({
     version: 1,
     runId: input.report.runId,
@@ -84,6 +136,7 @@ export function buildExecSummary(input: {
     reportPath: input.reportPath,
     exitCode: input.exitCode,
     counts,
+    ...(devices !== undefined ? { devices } : {}),
     scenarios: input.report.scenarios.map((scenario) => {
       const reason = scenarioReason(scenario);
       return {
@@ -117,6 +170,97 @@ export function summaryLines(summary: ExecSummary): string[] {
       const reason = scenario.reason !== undefined ? ` — ${scenario.reason}` : "";
       lines.push(`${outcomeColumn(outcome)}${scenario.feature} › ${scenario.name}${reason}`);
     }
+  }
+  return lines;
+}
+
+/** Scenarios whose split is spelled out, and gaps listed: a CI log is not the report. */
+const SPLITS_SHOWN = 5;
+const GAPS_SHOWN = 10;
+
+type ComparisonStep = NonNullable<RunReport["devices"]>["comparisons"][number]["steps"][number];
+
+function controlWords(control: { role: string; name: string; container: string }): string {
+  return `${control.role} "${control.name}"${control.container === "" ? "" : ` (${control.container})`}`;
+}
+
+function onlyOn(on: readonly string[]): string {
+  return `${on.join(" + ")} only`;
+}
+
+function stepDifferenceLines(step: ComparisonStep): string[] {
+  const lines: string[] = [];
+  for (const diff of step.controls) {
+    lines.push(`  ${onlyOn(diff.on)}: ${controlWords(diff.control)}`);
+  }
+  for (const diff of step.chrome ?? []) {
+    lines.push(`  chrome, ${onlyOn(diff.on)}: ${controlWords(diff.control)}`);
+  }
+  for (const diff of step.fields ?? []) {
+    const facts = Object.entries(diff.byDevice)
+      .map(([device, f]) => `${device} ${f.type}${f.required ? " required" : ""}`)
+      .join(", ");
+    lines.push(`  field differs: ${controlWords(diff.control)}: ${facts}`);
+  }
+  for (const diff of step.sent) {
+    const request = `${diff.sent.method} ${diff.sent.path}`;
+    lines.push(
+      diff.lacking.length > 0
+        ? `  request ${request}: ${onlyOn(diff.on)}`
+        : `  request ${request}: different keys per device`,
+    );
+  }
+  return lines;
+}
+
+/**
+ * The devices block that follows the scenario summary: one line of verdict
+ * counts, each split spelled out, then the uncovered-control gate. Empty for a
+ * run without `browser.runOn`.
+ */
+export function deviceLines(report: RunReport): string[] {
+  const devices = report.devices;
+  const summary = devicesSummary(report);
+  if (devices === undefined || summary === undefined) return [];
+  const lines = [
+    `devices ${summary.names.join(", ")} · ${summary.uniform} uniform · ${summary.splits} split · ${summary.incomparable} incomparable`,
+  ];
+  const split = devices.comparisons.filter((c) => c.verdict === "splits");
+  for (const comparison of split.slice(0, SPLITS_SHOWN)) {
+    const at = comparison.steps.find((s) => s.stepOrdinal === comparison.splitAt);
+    lines.push(
+      `${comparison.feature} › ${comparison.scenario}: splits at step ${(comparison.splitAt ?? 0) + 1} "${at?.stepText ?? ""}"`,
+    );
+    if (at !== undefined) lines.push(...stepDifferenceLines(at));
+  }
+  if (split.length > SPLITS_SHOWN) {
+    lines.push(
+      `and ${split.length - SPLITS_SHOWN} more split scenarios; the report lists them all`,
+    );
+  }
+
+  const gate = devices.gate;
+  if (gate === undefined) return lines;
+  const open = gate.uncovered.filter((u) => !u.baselined);
+  lines.push(
+    gate.status === "not-judged"
+      ? `device gate: not judged (${gate.reason ?? "partial run"}) · ${open.length} uncovered, as warnings`
+      : `device gate: ${gate.status} · ${open.length} uncovered · ${gate.stale.length} stale`,
+  );
+  for (const gap of open.slice(0, GAPS_SHOWN)) {
+    const where = gap.page === CHROME_PAGE ? "every page" : gap.page;
+    lines.push(
+      `  ${gap.device} shows ${controlWords(gap)} on ${where}; ${gap.lackingOn.join(" + ")} lacks it`,
+    );
+  }
+  if (open.length > GAPS_SHOWN) lines.push(`  and ${open.length - GAPS_SHOWN} more`);
+  for (const entry of gate.stale.slice(0, GAPS_SHOWN)) {
+    lines.push(`  stale: ${entry.device} ${controlWords(entry)}; run attest baseline`);
+  }
+  if (gate.status === "failed" && open.length > 0) {
+    lines.push(
+      "  cover each with a step on the device that shows it, or record it: attest baseline",
+    );
   }
   return lines;
 }

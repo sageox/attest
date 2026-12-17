@@ -8,6 +8,7 @@
  */
 
 import type { Diagnostic } from "../contracts/diagnostic.js";
+import { CHROME_PAGE, type RunDevices } from "../contracts/inventory.js";
 import type {
   LlmRollup,
   RunBrowserMode,
@@ -26,7 +27,12 @@ import {
   renderScenarioBodyHtml,
   scenarioHeadlineBadge,
 } from "./scenario-view.js";
-import { renderRunDiagnosticsHtml, renderScenarioDiagnosticsHtml } from "./view-model.js";
+import {
+  type ScenarioDeviceView,
+  deviceChipOf,
+  renderRunDiagnosticsHtml,
+  renderScenarioDiagnosticsHtml,
+} from "./view-model.js";
 
 export interface RunPageScenario {
   scenarioInstanceId: string;
@@ -47,6 +53,8 @@ export interface RunPageScenario {
   featureTitle?: string;
   /** Page-relative URL of this scenario's own page, when the build wrote one. */
   pageHref?: string;
+  /** The device this instance ran on and how it compared (ADR-009 D6); only under `browser.runOn`. */
+  devices?: ScenarioDeviceView;
 }
 
 /**
@@ -88,6 +96,8 @@ export interface RunPageModel {
   diagnostics: readonly Diagnostic[];
   llmTotals: LlmRollup;
   scenarios: readonly RunPageScenario[];
+  /** Step comparisons and the uncovered-control gate (ADR-009 D6, D7). */
+  devices?: RunDevices;
   partial?: RunPagePartial;
   /** The `@sageox/attest` version that rendered this page. */
   version: string;
@@ -309,6 +319,101 @@ function failureSummary(reason: string): string {
   return `${head.slice(0, INDEX_FAILURE_SUMMARY_MAX_CHARS).join("").trimEnd()}${more ? "…" : ""}`;
 }
 
+/** The chip links to the step where the scenario first splits, when a page exists. */
+function renderDeviceChip(scenario: RunPageScenario): string {
+  if (scenario.devices === undefined) return "";
+  const chip = deviceChipOf(scenario.devices);
+  const text = badge(chip.text, chip.kind);
+  return scenario.pageHref !== undefined && chip.stepNumber !== undefined
+    ? `<a href="${escapeHtml(`${scenario.pageHref}#step-${chip.stepNumber}`)}">${text}</a>`
+    : text;
+}
+
+const GAPS_SHOWN = 50;
+
+function controlLabel(control: { role: string; name: string; container: string; page: string }) {
+  const where = [control.container, control.page === CHROME_PAGE ? "every page" : control.page]
+    .filter((part) => part !== "")
+    .join(" on ");
+  return `<code>${escapeHtml(control.role)} "${escapeHtml(control.name)}"</code> <span class="subtle">(${escapeHtml(where)})</span>`;
+}
+
+/**
+ * The run's device verdicts and gate. Counts and the split scenarios first;
+ * the gate's gaps below. Amber for a split or a gap, red only for a gate that
+ * failed the run.
+ */
+function renderDevicesCard(model: RunPageModel): string {
+  const devices = model.devices;
+  if (devices === undefined) return "";
+  const counts = { uniform: 0, splits: 0, incomparable: 0 };
+  for (const comparison of devices.comparisons) counts[comparison.verdict] += 1;
+  const lines: string[] = ['<section class="devices-card">', "<h2>Devices</h2>"];
+  lines.push(
+    `<p>${badge(`${counts.uniform} uniform`, "pass")} ${badge(`${counts.splits} split`, counts.splits > 0 ? "warn" : "muted")} ${badge(`${counts.incomparable} incomparable`, "muted")}</p>`,
+  );
+
+  const hrefs = new Map(
+    model.scenarios.flatMap((s) =>
+      s.pageHref !== undefined ? [[s.scenarioInstanceId, s.pageHref] as const] : [],
+    ),
+  );
+  const split = devices.comparisons.filter((c) => c.verdict === "splits");
+  if (split.length > 0) {
+    lines.push("<ul>");
+    for (const comparison of split) {
+      const at = comparison.steps.find((step) => step.stepOrdinal === comparison.splitAt);
+      const first = model.scenarios.find(
+        (s) => s.devices?.comparison?.group === comparison.group && hrefs.has(s.scenarioInstanceId),
+      );
+      const href =
+        first !== undefined
+          ? `${hrefs.get(first.scenarioInstanceId)}#step-${(comparison.splitAt ?? 0) + 1}`
+          : undefined;
+      const label = `${escapeHtml(comparison.scenario)} · step ${(comparison.splitAt ?? 0) + 1} ${escapeHtml(at?.stepText ?? "")}`;
+      lines.push(
+        `<li>${href !== undefined ? `<a href="${escapeHtml(href)}">${label}</a>` : label}</li>`,
+      );
+    }
+    lines.push("</ul>");
+  }
+
+  const gate = devices.gate;
+  if (gate !== undefined) {
+    const open = gate.uncovered.filter((gap) => !gap.baselined);
+    const verdict =
+      gate.status === "failed"
+        ? badge("GATE FAILED", "fail")
+        : gate.status === "passed"
+          ? badge("GATE PASSED", "pass")
+          : badge(`GATE NOT JUDGED (${gate.reason ?? "partial run"})`, "muted");
+    lines.push(
+      `<p>${verdict} <span class="subtle">${open.length} uncovered · ${gate.uncovered.length - open.length} baselined · ${gate.stale.length} stale</span></p>`,
+    );
+    if (open.length > 0) {
+      lines.push("<ul>");
+      for (const gap of open.slice(0, GAPS_SHOWN)) {
+        lines.push(
+          `<li>${escapeHtml(gap.device)} shows ${controlLabel(gap)}; ${escapeHtml(gap.lackingOn.join(" + "))} lacks it${gap.ambiguous === true ? " · several controls share this identity" : ""}</li>`,
+        );
+      }
+      if (open.length > GAPS_SHOWN) lines.push(`<li>and ${open.length - GAPS_SHOWN} more</li>`);
+      lines.push("</ul>");
+    }
+    if (gate.stale.length > 0) {
+      lines.push(
+        "<p>Stale baseline entries (the gap is gone; remove them with <code>attest baseline</code>):</p><ul>",
+      );
+      for (const entry of gate.stale.slice(0, GAPS_SHOWN)) {
+        lines.push(`<li>${escapeHtml(entry.device)} ${controlLabel(entry)}</li>`);
+      }
+      lines.push("</ul>");
+    }
+  }
+  lines.push("</section>");
+  return lines.join("\n");
+}
+
 /**
  * No step, diagnostic body or evidence here: keeping them on the scenario page
  * keeps this page O(scenarios).
@@ -327,6 +432,7 @@ function renderScenarioIndexRow(scenario: RunPageScenario): string {
     '<div class="row">',
     scenarioHeadlineBadge(header),
     `<span class="grow">${title}</span>`,
+    ...(scenario.devices !== undefined ? [renderDeviceChip(scenario)] : []),
     `<span class="meta">${escapeHtml(fmtMs(header.durationMs))}</span>`,
     // fmtLlmCost, not a raw "$0.00": a model the rate table does not price
     // reports costUsd 0.
@@ -407,6 +513,8 @@ const RUN_INDEX_CSS = `
 .scenario-index-row { border: 1px solid var(--rule); border-radius: 6px; margin-bottom: 6px; padding: 8px 12px; }
 .scenario-index-row .grow { flex: 1; min-width: 0; font-weight: 500; word-break: break-word; }
 .scenario-index-row .meta { white-space: nowrap; }
+.devices-card { margin: 12px 0; }
+.devices-card ul { margin: 4px 0; padding-left: 20px; font-size: 13px; }
 .scenario-index-row .failure-summary { color: var(--fail); font-size: 12px; margin-top: 4px; word-break: break-word; }
 `;
 
@@ -441,6 +549,7 @@ ${REPORT_CSP_META}
 <body>
 ${model.partial !== undefined ? renderPartialBanner(model.partial) : ""}
 ${renderHeader(model)}
+${renderDevicesCard(model)}
 ${renderRunDiagnosticsHtml(model.diagnostics)}
 ${renderScenarios(model)}
 ${renderFooter(model.version)}
@@ -484,6 +593,15 @@ function renderScenarioPageHeader(model: ScenarioPageModel): string {
   kv.push(
     `<dt>Session</dt><dd>${scenario.sessionStatus !== undefined ? escapeHtml(scenario.sessionStatus) : "no terminal event in the journal"}</dd>`,
   );
+  if (scenario.devices !== undefined) {
+    const chip = deviceChipOf(scenario.devices);
+    const others = scenario.devices.comparison?.devices.filter(
+      (d) => d !== scenario.devices?.device,
+    );
+    kv.push(
+      `<dt>Device</dt><dd>${badge(chip.text, chip.kind)}${others !== undefined && others.length > 0 ? ` <span class="subtle">compared with ${escapeHtml(others.join(", "))}</span>` : ""}</dd>`,
+    );
+  }
   kv.push(...postureRows(model));
   lines.push(`<dl class="kv">${kv.join("")}</dl>`);
   lines.push("</header>");

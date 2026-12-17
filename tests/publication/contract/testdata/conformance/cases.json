@@ -176,6 +176,12 @@
       "valid": true
     },
     {
+      "name": "journey: one instance on two devices, failed on the phone, each outcome carries its failure",
+      "kind": "run",
+      "path": "valid/run-journey-device-failure.json",
+      "valid": true
+    },
+    {
       "name": "same instance and device twice rejected",
       "kind": "run",
       "path": "invalid/run-duplicate-device-outcome.json",

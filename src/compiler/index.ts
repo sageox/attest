@@ -230,6 +230,7 @@ export {
   corpusInstanceId,
   devicePlanFromWebConfig,
   devicePlanProblems,
+  journeyDevicePlanFromWebConfig,
   deviceInstanceId,
   devicesForScenario,
 } from "./devices.js";

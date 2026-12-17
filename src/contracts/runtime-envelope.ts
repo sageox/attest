@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { diagnosticSchema, evidenceRefSchema } from "./diagnostic.js";
+import { controlCaptureSchema } from "./inventory.js";
 import { jsonValueSchema } from "./json.js";
 import { parseVersioned } from "./version.js";
 
@@ -173,6 +174,12 @@ export const subActionRecordSchema = z.strictObject({
     )
     .min(1)
     .optional(),
+  /**
+   * The controls this web action's page offered, used and sent (ADR-009 D5),
+   * redacted by the daemon. Present only for a suite with `browser.runOn`, so
+   * a run without it keeps its envelopes byte for byte.
+   */
+  controls: controlCaptureSchema.optional(),
 });
 
 export type SubActionRecord = z.infer<typeof subActionRecordSchema>;

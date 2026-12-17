@@ -6,6 +6,7 @@ import { parseArgs } from "node:util";
 import {
   type CommandOptions,
   EXIT,
+  baselineCommand,
   compileCommand,
   execCommand,
   exportCommand,
@@ -41,6 +42,7 @@ Usage:
               [--suite <name>] [--rerun <run>] [--export <dir>] [--json]
   attest report [run]
   attest export <run> --out <dir>
+  attest baseline [run]
 
 Commands:
   init      Scaffold a runnable project (app file, acceptance corpus, agent
@@ -67,6 +69,13 @@ Commands:
             partial report.
   export    Write <run> (a run directory or a run id) as a publication
             package under --out <dir>, which must be empty or absent.
+  baseline  Record the uncovered controls of [run] (default: the newest) in
+            <acceptanceRoot>/uncovered-controls.baseline.json, so a device
+            gate that has known gaps can fail only on new ones. Refuses a run
+            the gate did not judge (a narrowed, dry or simulated run). With no
+            file it adopts every gap; with one it only DROPS entries the run
+            no longer finds, never adds: gaps it does not list are printed
+            and the command exits 1.
   prune     Reclaim sessions left behind by interrupted runs.
             NEVER run automatically: it cannot tell a leftover from a
             CONCURRENT run's live session, so invoke it only when you know
@@ -139,16 +148,27 @@ Exit codes:
   2  infrastructure fault (app load, compile, provider, I/O failure, or init
      refusing to overwrite an existing project)
   3  stale artifacts (verify found drift, or exec refused the freshness gate)
-  4  scenario failure (exec ran but the run verdict was not \`passed\`)
+  4  scenario failure (exec ran but the run verdict was not \`passed\`),
+     or a judged browser.runOn run whose device gate failed
 `;
 
-const KNOWN_COMMANDS = new Set(["init", "compile", "verify", "exec", "report", "export", "prune"]);
+const KNOWN_COMMANDS = new Set([
+  "init",
+  "compile",
+  "verify",
+  "exec",
+  "report",
+  "export",
+  "prune",
+  "baseline",
+]);
 
 /** How many positional operands each command takes beyond the command word. */
 const POSITIONAL_OPERANDS: Record<string, number> = {
   init: 1,
   report: 1,
   export: 1,
+  baseline: 1,
   exec: Number.POSITIVE_INFINITY,
 };
 
@@ -185,6 +205,7 @@ const COMMAND_OPTIONS: Record<string, ReadonlySet<string>> = {
   report: new Set(["app", "runs-root", "open", "no-html"]),
   export: new Set(["app", "runs-root", "out", "allow-incomplete"]),
   prune: new Set(["app"]),
+  baseline: new Set(["app", "runs-root"]),
 };
 
 /** `--tag is an exec option`, `--open is an exec and report option`, … */
@@ -441,7 +462,8 @@ export async function main(argv: string[]): Promise<number> {
     ...(values.open === true ? { open: true } : {}),
     ...(values.report === true ? { report: true } : {}),
     ...(values["no-html"] === true ? { html: false } : {}),
-    ...((command === "report" || command === "export") && positionals[1] !== undefined
+    ...((command === "report" || command === "export" || command === "baseline") &&
+    positionals[1] !== undefined
       ? { run: positionals[1] }
       : {}),
     ...(values.suite !== undefined ? { suite: values.suite } : {}),
@@ -476,6 +498,8 @@ export async function main(argv: string[]): Promise<number> {
       return exportCommand(opts);
     case "prune":
       return pruneCommand(opts);
+    case "baseline":
+      return baselineCommand(opts);
     default:
       // Unreachable: KNOWN_COMMANDS gated the switch.
       return run(argv);

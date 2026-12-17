@@ -19,7 +19,12 @@ import { RUN_SPEC_VERSION } from "../contracts/run-spec.js";
 import type { ContentHash } from "../contracts/selection-manifest.js";
 
 import { artifactRelPath } from "./compile-corpus.js";
-import { type DevicePlan, deviceInstanceId, devicesForScenario } from "./devices.js";
+import {
+  type DevicePlan,
+  deviceInstanceId,
+  devicesForScenario,
+  resolveJourneyDevices,
+} from "./devices.js";
 import { type CorpusDirs, corpusDirsFromConfig, relPosix, walkByExt } from "./discover.js";
 import { committedSelectionManifestHash } from "./manifest.js";
 import type { StepPhase } from "./parse.js";
@@ -132,6 +137,12 @@ export interface ExpandedRunPlan {
    * from `device`: a persona pinned in `browser.devices` keeps its own.
    */
   sessionDevice?: DeviceProfileName;
+  /**
+   * The device this step's seat launches with, for a journey scenario (D9):
+   * the step's own phrase, else what its persona last named, else its home
+   * device. Wins over `sessionDevice` and `device`. Absent outside journeys.
+   */
+  seatDevice?: DeviceProfileName;
   /** The Gherkin step, Examples-row substituted. Report-only. */
   stepText: string;
   plan: RunPlanV1;
@@ -286,6 +297,7 @@ export function projectScenario(
       `scenario "${scenario.name}" in ${artifact.feature} runs on no device: its limit tags share no device with browser.runOn`,
     );
   }
+  const journeyDevices = resolveJourneyDevices(opts.devices, scenario);
   const buildPlansOn = (
     row: Record<string, string> | null,
     rowIdx: number | null,
@@ -328,6 +340,7 @@ export function projectScenario(
         opts.devices.pinned[step.persona] !== device
           ? { sessionDevice: opts.devices.pinned[step.persona] }
           : {}),
+        ...(journeyDevices?.[stepIdx] !== undefined ? { seatDevice: journeyDevices[stepIdx] } : {}),
         stepText: row ? substituteHeaders(step.stepText, row) : step.stepText,
         plan,
       };
