@@ -5,7 +5,12 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve, win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { SuiteConfig } from "../app/index.js";
-import { type DevicePlan, corpusInstanceId, devicePlanFromWebConfig } from "../compiler/index.js";
+import {
+  DEVICE_PROFILE_NAMES,
+  type DevicePlan,
+  corpusInstanceId,
+  devicePlanFromWebConfig,
+} from "../compiler/index.js";
 import {
   type CorpusArtifact,
   type CorpusRead,
@@ -23,7 +28,6 @@ import {
   resolveFeatureScopes,
   verifySelection,
 } from "../compiler/index.js";
-import { DEVICE_PROFILE_NAMES } from "../contracts/device-profile.js";
 import type { RunEvent } from "../contracts/index.js";
 import type { DashboardServer, StaticReportPage } from "../dashboard/index.js";
 import {

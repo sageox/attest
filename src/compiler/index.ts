@@ -233,3 +233,5 @@ export {
   deviceInstanceId,
   devicesForScenario,
 } from "./devices.js";
+// Re-exported so a rerun can fold a reported `-d-<device>` id back onto its corpus id.
+export { DEVICE_PROFILE_NAMES } from "../contracts/device-profile.js";
