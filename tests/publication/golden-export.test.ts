@@ -32,7 +32,11 @@ afterEach(() => {
 // Publishers have refused these protocol fields as credentials before.
 const ORIGIN = "https://auth.golden.example";
 const OAUTH_REPLIES = [
-  { issuer: ORIGIN, token_endpoint: `${ORIGIN}/oauth/token`, token_endpoint_auth_methods_supported: ["none"] },
+  {
+    issuer: ORIGIN,
+    token_endpoint: `${ORIGIN}/oauth/token`,
+    token_endpoint_auth_methods_supported: ["none"],
+  },
   { client_id: "client-golden", client_name: "Golden", token_endpoint_auth_method: "none" },
   {
     access_token: `at_${"Q7w2Zk9P".repeat(4)}`,
