@@ -47,9 +47,9 @@ const OAUTH_REPLIES = [
   },
   { client_id: "client-golden", client_name: "Golden", token_endpoint_auth_method: "none" },
   {
-    access_token: `at_${"Q7w2Zk9P".repeat(4)}`,
+    access_token: "k3J9sLq0Zp2Xw8Vn4Tb6Yc1Rm5Hd7FgQ",
     expires_in: 900,
-    refresh_token: `rt_${"M4n8Xv1L".repeat(4)}`,
+    refresh_token: "Wb5Nq2Lx7Ze4Rt9Kp3Hv8Jd1Ms6Fc0Yg",
     scope: "notes",
     token_type: "Bearer",
   },
@@ -58,10 +58,15 @@ async function recordOAuthEvidence(runDir: string, device: string): Promise<void
   const instance = `${PLAIN}-d-${device}`;
   const personaDir = join(runDir, "scenarios", instance, "violet");
   const runner = createSubprocRunner({ artifactsDir: personaDir, secrets: [ORIGIN] });
+  // The reply arrives on stdin, as a server's answer does: only the recorded
+  // output carries it, so its credentials meet Attest's masking, never argv.
   for (const [ordinal, reply] of OAUTH_REPLIES.entries())
     await runner.run({
-      command: process.execPath,
-      args: ["-e", `process.stdout.write(${JSON.stringify(JSON.stringify(reply))})`],
+      // Bare `node` from / so the log records no path of the machine that wrote it.
+      command: "node",
+      args: ["-e", "process.stdin.pipe(process.stdout)"],
+      cwd: "/",
+      stdin: JSON.stringify(reply),
       tag: `oauth step ${ordinal}`,
     });
   await runner.drain();
