@@ -1,11 +1,12 @@
-import { cpSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
 import { exportFrozenRun } from "../../src/index.js";
-import { writePerDeviceRun } from "./screens-fixture.js";
+import { createSubprocRunner } from "../../src/runtime/subproc.js";
+import { PLAIN, writePerDeviceRun } from "./screens-fixture.js";
 
 // The export a consumer reads, as this release writes it. ox publishes a copy of
 // it in its own tests (sageox/ox internal/attestpublication/testdata/attest-export),
@@ -25,6 +26,50 @@ afterEach(() => {
   temporary.length = 0;
 });
 
+// What a suite that signs in through OAuth leaves in its evidence: the server's
+// metadata, a client registration and a token response, recorded by the
+// subprocess runner as a CLI step records them, its origin a session secret.
+// Publishers have refused these protocol fields as credentials before.
+const ORIGIN = "https://auth.golden.example";
+const OAUTH_REPLIES = [
+  { issuer: ORIGIN, token_endpoint: `${ORIGIN}/oauth/token`, token_endpoint_auth_methods_supported: ["none"] },
+  { client_id: "client-golden", client_name: "Golden", token_endpoint_auth_method: "none" },
+  {
+    access_token: `at_${"Q7w2Zk9P".repeat(4)}`,
+    expires_in: 900,
+    refresh_token: `rt_${"M4n8Xv1L".repeat(4)}`,
+    scope: "notes",
+    token_type: "Bearer",
+  },
+];
+async function recordOAuthEvidence(runDir: string, device: string): Promise<void> {
+  const instance = `${PLAIN}-d-${device}`;
+  const personaDir = join(runDir, "scenarios", instance, "violet");
+  const runner = createSubprocRunner({ artifactsDir: personaDir, secrets: [ORIGIN] });
+  for (const [ordinal, reply] of OAUTH_REPLIES.entries())
+    await runner.run({
+      command: process.execPath,
+      args: ["-e", `process.stdout.write(${JSON.stringify(JSON.stringify(reply))})`],
+      tag: `oauth step ${ordinal}`,
+    });
+  await runner.drain();
+  // The runner lists each pulled log on its scenario's report; the exporter
+  // copies only what a report lists.
+  const reportPath = join(runDir, "run-report.json");
+  const report = JSON.parse(readFileSync(reportPath, "utf8")) as {
+    scenarios: { scenarioInstanceId: string; report: { pulledEvidence?: unknown[] } }[];
+  };
+  const scenario = report.scenarios.find((item) => item.scenarioInstanceId === instance);
+  if (scenario === undefined) throw new Error(`fixture lost ${instance}`);
+  scenario.report.pulledEvidence = [
+    ...(scenario.report.pulledEvidence ?? []),
+    ...readdirSync(join(personaDir, "subproc"))
+      .sort()
+      .map((name) => ({ persona: "violet", path: `subproc/${name}` })),
+  ];
+  writeFileSync(reportPath, JSON.stringify(report, null, 2));
+}
+
 /** Every field path in a JSON document, array positions folded to `*`, sorted. */
 function shapeOf(value: unknown, path = "", into = new Set<string>()): Set<string> {
   if (Array.isArray(value)) for (const item of value) shapeOf(item, `${path}/*`, into);
@@ -39,7 +84,9 @@ function shapeOf(value: unknown, path = "", into = new Set<string>()): Set<strin
 describe("the golden export", () => {
   it("keepsTheDocumentShapeConsumersRead", async () => {
     const outDir = scratch();
-    await exportFrozenRun({ runDir: writePerDeviceRun(scratch(), ["desktop", "phone"]), outDir });
+    const runDir = writePerDeviceRun(scratch(), ["desktop", "phone"]);
+    for (const device of ["desktop", "phone"]) await recordOAuthEvidence(runDir, device);
+    await exportFrozenRun({ runDir, outDir });
     const read = (name: string) => JSON.parse(readFileSync(join(outDir, name), "utf8")) as unknown;
     const shape = {
       "run.json": [...shapeOf(read("run.json"))].sort(),
