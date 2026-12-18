@@ -1,4 +1,12 @@
-import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -100,6 +108,11 @@ describe("the golden export", () => {
       "./__snapshots__/golden-export-shape.json",
     );
     const keep = process.env.ATTEST_GOLDEN_EXPORT_OUT;
-    if (keep) cpSync(outDir, keep, { recursive: true });
+    if (keep) {
+      // A merge into an older copy would keep files this export no longer has.
+      if (existsSync(keep) && readdirSync(keep).length > 0)
+        throw new Error(`ATTEST_GOLDEN_EXPORT_OUT must be a new or empty directory: ${keep}`);
+      cpSync(outDir, keep, { recursive: true });
+    }
   });
 });
