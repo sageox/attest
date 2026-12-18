@@ -7,7 +7,7 @@ import { z } from "zod";
 
 import { exportFrozenRun } from "../../src/index.js";
 import { validatePublicationDocument } from "./contract-validation.js";
-import { PLAIN, RUN_ID, writeFrozenRun } from "./screens-fixture.js";
+import { PLAIN, RUN_ID, writeFrozenRun, writePerDeviceRun } from "./screens-fixture.js";
 
 const hex64 = z.string().regex(/^[0-9a-f]{64}$/);
 const deviceSlug = z.string().regex(/^[a-z0-9-]{1,32}$/);
@@ -43,28 +43,8 @@ afterEach(() => {
   temporary.length = 0;
 });
 
-/** The screens fixture's plain scenario, re-recorded as one instance per device. */
 function perDeviceRun(devices: readonly ("desktop" | "phone")[]): string {
-  const runDir = writeFrozenRun(scratch(), { facts: true });
-  const reportPath = join(runDir, "run-report.json");
-  const report = JSON.parse(readFileSync(reportPath, "utf8")) as {
-    scenarios: { scenarioInstanceId: string; report: Record<string, unknown> }[];
-  };
-  const plain = report.scenarios.find((item) => item.scenarioInstanceId === PLAIN);
-  if (plain === undefined) throw new Error("fixture lost its plain scenario");
-  const others = report.scenarios.filter((item) => item.scenarioInstanceId !== PLAIN);
-  const variants = devices.map((device) => ({
-    ...plain,
-    scenarioInstanceId: `${PLAIN}-d-${device}`,
-    report: { ...plain.report, device },
-  }));
-  report.scenarios = [...variants, ...others];
-  writeFileSync(reportPath, JSON.stringify(report, null, 2));
-  for (const device of devices)
-    cpSync(join(runDir, "scenarios", PLAIN), join(runDir, "scenarios", `${PLAIN}-d-${device}`), {
-      recursive: true,
-    });
-  return runDir;
+  return writePerDeviceRun(scratch(), devices);
 }
 
 async function exportOf(runDir: string, extensions?: Record<string, string>) {

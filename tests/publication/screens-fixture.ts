@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { ZERO_LLM_ROLLUP } from "../../src/contracts/index.js";
@@ -440,5 +440,29 @@ export function writeFrozenRun(root: string, opts: FixtureOptions): string {
         mkdirSync(dirname(file), { recursive: true });
         writeFileSync(file, spec.shot.bytes);
       }
+  return runDir;
+}
+
+/** The plain scenario re-recorded as one instance per device, beside the fixture's other scenarios. */
+export function writePerDeviceRun(root: string, devices: readonly ("desktop" | "phone")[]): string {
+  const runDir = writeFrozenRun(root, { facts: true });
+  const reportPath = join(runDir, "run-report.json");
+  const report = JSON.parse(readFileSync(reportPath, "utf8")) as {
+    scenarios: { scenarioInstanceId: string; report: Record<string, unknown> }[];
+  };
+  const plain = report.scenarios.find((item) => item.scenarioInstanceId === PLAIN);
+  if (plain === undefined) throw new Error("fixture lost its plain scenario");
+  const others = report.scenarios.filter((item) => item.scenarioInstanceId !== PLAIN);
+  const variants = devices.map((device) => ({
+    ...plain,
+    scenarioInstanceId: `${PLAIN}-d-${device}`,
+    report: { ...plain.report, device },
+  }));
+  report.scenarios = [...variants, ...others];
+  writeFileSync(reportPath, JSON.stringify(report, null, 2));
+  for (const device of devices)
+    cpSync(join(runDir, "scenarios", PLAIN), join(runDir, "scenarios", `${PLAIN}-d-${device}`), {
+      recursive: true,
+    });
   return runDir;
 }
