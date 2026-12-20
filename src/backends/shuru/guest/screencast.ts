@@ -25,7 +25,8 @@ function logEvent(event: string, details?: Record<string, unknown>): void {
 // doubles the bytes for little gain; 40 starts ringing on UI text.
 const FRAME_QUALITY = 60;
 
-// Matches the session viewport so CDP does not downscale every frame.
+// Live-view frames cap near 720p: a bigger session viewport is downscaled, so
+// a 1920-wide desktop costs a preview no more bandwidth than a 1280-wide one.
 const FRAME_MAX_WIDTH = 1280;
 const FRAME_MAX_HEIGHT = 720;
 

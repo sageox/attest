@@ -106,14 +106,11 @@ describe.skipIf(!enabled)("device profiles: real Stagehand and Chromium", () => 
     }
   }
 
-  it("leavesTheBrowserAsItLaunchesWhenNoProfileIsChosen", { timeout: 60_000 }, async () => {
-    const { facts } = await factsFor(undefined);
-    expect(facts.pointerNone).toBe(true);
-    expect(facts.finePointerAndHover).toBe(false);
-    expect({ width: facts.innerWidth, height: facts.innerHeight }).toEqual({
-      width: 1288,
-      height: 711,
-    });
+  it("presentsAsDesktopWhenNoProfileIsChosen", { timeout: 60_000 }, async () => {
+    // Without the default the guest's own shape shows: 1288x711, pointer none.
+    const unpinned = await factsFor(undefined);
+    expect(unpinned.facts.pointerNone).toBe(false);
+    expect(unpinned).toEqual(await factsFor("desktop"));
   });
 
   it("makesDesktopAFinePointerWithHoverAtTheProfileViewport", { timeout: 60_000 }, async () => {

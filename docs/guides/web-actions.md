@@ -63,10 +63,11 @@ dispatched.
 
 ## Choose the device a persona's browser presents as
 
-By default every persona's browser is the guest's: 1288x711, Linux, and no
-pointer or hover (`(hover: hover) and (pointer: fine)` is false). A journey that
-differs by device, such as a computer handing off to a phone, names a profile in
-the web executor's config. Each [persona](glossary.md#persona) gets its own
+By default every persona's browser presents as `desktop`: 1920x960, a fine
+pointer with hover, and Chrome on Windows. `ctx.device` stays undefined until
+the config declares a device, so run ids and reports are unchanged. A journey
+that differs by device, such as a computer handing off to a phone, names a
+profile in the web executor's config. Each [persona](glossary.md#persona) gets its own
 session and browser, so the profile is chosen per persona.
 
 ```ts
@@ -81,10 +82,19 @@ app.registerExecutor(webExecutor, {
 
 | Profile | Viewport | Input | User agent |
 |---|---|---|---|
-| `desktop` | 1440x900 | Fine pointer, hover | Chrome on Windows |
+| `desktop` | 1920x960 | Fine pointer, hover | Chrome on Windows |
 | `phone` | 390x844, mobile layout | Touch, coarse pointer, no hover | iPhone Safari |
 
-Both keys are optional. With neither, the browser launches exactly as before.
+Both keys are optional. With neither, the browser presents as `desktop`.
+
+Sizes are browser viewports, not screens: a maximized browser on a 1920x1080
+screen shows about 1920x960, since browser chrome and the OS bar take 120 px.
+`desktop` is not the 1440px frame designers draw at. That width exists so a
+layout survives laptops and display scaling; most visitors see a 1080p screen,
+the leading desktop screen since late 2020. `phone` is the exception: it is
+the whole screen. See [ADR-010](../adr/010-device-profiles-size-to-real-browser-viewports.md)
+for the data and when it is refreshed.
+
 A profile is applied when the browser launches, so the first request, the media
 queries and `navigator.userAgent` all see the device. Device scale factor stays
 1 so screenshots and the recorded viewport are in the same pixels. An unknown
@@ -1191,7 +1201,7 @@ absent on a failed or aborted action, which still report `used` and `sent` from 
 
 ### Views
 
-`dark` sets `prefers-color-scheme: dark`. `wide` is 1920x1080 on a desktop and landscape
+`dark` sets `prefers-color-scheme: dark`. `wide` is 2560x1320 on a desktop and landscape
 844x390 on a phone. Each view is restored afterwards, always, and the page is read again:
 if its structure or viewport changed, the action warns `attest.web.view-restore-drift`
 (a resize handler that closes a menu does this). Prefer `dark` where either would do,

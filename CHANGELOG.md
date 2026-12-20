@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Screenshots show what most desktop visitors see.** The `desktop` profile
+  is now 1920x960, a maximized browser on a 1080p screen, instead of the
+  1440x900 design frame. A browser no config pins now presents as `desktop`
+  (fine pointer, hover, Chrome on Windows) instead of the guest's 1288x711
+  with no pointer, so hover menus open. `ctx.device` stays undefined for it,
+  so run ids and exports are unchanged. The `wide` view is now 2560x1320.
+  Screenshot baselines from earlier releases need re-accepting. See
+  [ADR-010](docs/adr/010-device-profiles-size-to-real-browser-viewports.md).
+
 ## [0.5.1] - 2026-12-17
 
 ### Added

@@ -108,7 +108,7 @@ recognized when the last word is a built-in device (`desktop`, `phone`).
 | Rule | Behavior |
 |---|---|
 | Whose device | Only the step's own actor. `Riley ... on Sam's phone` is a compile error |
-| Carry-over | A persona stays on the last device it named. Before its first phrase it is on its home device: `browser.devices` pin, else `browser.device`, else `runOn[0]`, else no profile |
+| Carry-over | A persona stays on the last device it named. Before its first phrase it is on its home device: `browser.devices` pin, else `browser.device`, else `runOn[0]`, else none declared (the browser presents as `desktop`) |
 | A pin | A device named in a step wins over the persona's pin |
 | Expansion | A scenario with a device phrase runs once, never per `runOn` device. `--strict` rejects a named device outside the scenario's limit tags |
 | Sessions | One browser per (persona, device): its own cookies and its own `ctx.device` |

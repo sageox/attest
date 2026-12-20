@@ -27,6 +27,7 @@ cited with that repo's name.
 | [007](007-the-runner-is-the-single-writer-of-an-event-journal.md) | The runner is the single writer of an event journal; every view is a fold | Accepted | 2026-08-24 |
 | [008](008-executor-package-platform.md) | Executor packages get a versioned API, a conformance kit, masked evidence and placements beyond the VM | Proposed; D2 and D5 Accepted 2026-12-07 (revised 2026-12-04: generic surfaces live in core; 2026-12-09: a first-party platform executor may ship in core) | 2026-12-04 |
 | [009](009-web-scenarios-run-on-every-declared-device.md) | Every web scenario runs on every declared device | Accepted | 2026-12-17 |
+| [010](010-device-profiles-size-to-real-browser-viewports.md) | Device profiles size to the browser viewports users have, not to design frames | Accepted | 2026-12-20 |
 
 ## ADR Template
 

@@ -78,7 +78,7 @@ describe("the fake-microphone WAV on the guest argv", () => {
     const wav = writeSyntheticWav(tempDir());
     const config = { model: "anthropic/claude-test", headless: true };
     const withWav = stagehandOptionsFor(config, wav.path).localBrowserLaunchOptions.args;
-    expect(withWav).toEqual(chromiumLaunchArgs(undefined, wav.path));
+    expect(withWav).toEqual(chromiumLaunchArgs(undefined, wav.path, "desktop"));
     expect(withWav).toContain(`${CAPTURE_FLAG}=${wav.path}`);
     const withoutWav = stagehandOptionsFor(config).localBrowserLaunchOptions.args;
     expect(withoutWav.some((a) => a.startsWith(CAPTURE_FLAG))).toBe(false);

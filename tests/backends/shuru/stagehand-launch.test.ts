@@ -392,9 +392,15 @@ describe("device profiles in the guest launch", () => {
     ]);
   });
 
-  it("sizesStagehandsPagesFromTheProfileOnlyWhenOneIsChosen", () => {
+  it("sizesStagehandsPagesFromTheProfileAndFromDesktopWhenNoneIsChosen", () => {
     const base = { model: "anthropic/claude-x", headless: true };
-    expect(stagehandOptionsFor(base).localBrowserLaunchOptions).not.toHaveProperty("viewport");
+    const unpinned = stagehandOptionsFor(base).localBrowserLaunchOptions;
+    expect(unpinned).toMatchObject({
+      viewport: { width: 1920, height: 960 },
+      deviceScaleFactor: 1,
+      hasTouch: false,
+    });
+    expect(unpinned.args).toEqual(chromiumLaunchArgs(undefined, undefined, "desktop"));
     const phone = stagehandOptionsFor({ ...base, device: "phone" }).localBrowserLaunchOptions;
     expect(phone).toMatchObject({
       viewport: { width: 390, height: 844 },
@@ -402,7 +408,7 @@ describe("device profiles in the guest launch", () => {
       hasTouch: true,
     });
     const desktop = stagehandOptionsFor({ ...base, device: "desktop" }).localBrowserLaunchOptions;
-    expect(desktop).toMatchObject({ viewport: { width: 1440, height: 900 }, hasTouch: false });
+    expect(desktop).toEqual(unpinned);
   });
 
   it("emulatesMobileAndTouchOnAPhoneAndSendsNothingForDesktop", async () => {
@@ -479,7 +485,9 @@ describe("Stagehand constructor options", () => {
     expect("model" in opts ? opts.model : undefined).toBe("anthropic/claude-test");
     expect(opts.localBrowserLaunchOptions.executablePath).toBe("/usr/bin/chromium");
     expect(opts.localBrowserLaunchOptions.headless).toBe(true);
-    expect(opts.localBrowserLaunchOptions.args).toEqual(chromiumLaunchArgs(undefined));
+    expect(opts.localBrowserLaunchOptions.args).toEqual(
+      chromiumLaunchArgs(undefined, undefined, "desktop"),
+    );
     // No apiKey, no modelClientOptions, no llmClient override when a model is declared.
     expect("apiKey" in opts).toBe(false);
     expect("modelClientOptions" in opts).toBe(false);
@@ -511,7 +519,9 @@ describe("Stagehand constructor options", () => {
   it("forwardsHeadedModeAndTheUninterceptedArgSet", () => {
     const opts = stagehandOptionsFor({ model: "anthropic/claude-test", headless: false });
     expect(opts.localBrowserLaunchOptions.headless).toBe(false);
-    expect(opts.localBrowserLaunchOptions.args).toEqual(chromiumLaunchArgs(undefined));
+    expect(opts.localBrowserLaunchOptions.args).toEqual(
+      chromiumLaunchArgs(undefined, undefined, "desktop"),
+    );
   });
 
   it("threadsTheSessionsBaseUrlIntoTheArgvSoAPlainHttpAppIsASecureContext", () => {
@@ -519,7 +529,7 @@ describe("Stagehand constructor options", () => {
       stagehandOptionsFor({ model: "anthropic/claude-test", headless: true, baseUrl })
         .localBrowserLaunchOptions.args;
     const http = optionsFor("http://192.0.2.10:3000/");
-    expect(http).toEqual(chromiumLaunchArgs("http://192.0.2.10:3000/"));
+    expect(http).toEqual(chromiumLaunchArgs("http://192.0.2.10:3000/", undefined, "desktop"));
     expect(http).toContain("--unsafely-treat-insecure-origin-as-secure=http://192.0.2.10:3000");
     expect(optionsFor("https://app.example.test/").some((a) => a.includes("insecure-origin"))).toBe(
       false,

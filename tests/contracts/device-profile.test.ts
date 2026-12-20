@@ -34,7 +34,7 @@ describe("device profile selection", () => {
   it("hasOneProfilePerNameAndTheTwoDifferInEveryFactAPageCanSee", () => {
     expect([...DEVICE_PROFILE_NAMES].sort()).toEqual(Object.keys(DEVICE_PROFILES).sort());
     const { desktop, phone } = DEVICE_PROFILES;
-    expect(desktop.viewport).toEqual({ width: 1440, height: 900 });
+    expect(desktop.viewport).toEqual({ width: 1920, height: 960 });
     expect(phone.viewport).toEqual({ width: 390, height: 844 });
     expect(desktop.pointer).toBe("fine");
     expect(phone.pointer).toBe("coarse");
