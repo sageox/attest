@@ -18,6 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Screenshot baselines from earlier releases need re-accepting. See
   [ADR-010](docs/adr/010-device-profiles-size-to-real-browser-viewports.md).
 
+### Added
+
+- **Two more desktop sizes.** `laptop` (1440x800, the width designers draw at)
+  and `desktop-large` (2560x1320, a 1440p monitor) work anywhere a device does:
+  `device`, `devices`, `runOn`, limits and `on Sam's laptop`. Both run a verb's
+  `desktop` path unless the verb gives them their own.
+
 ## [0.5.1] - 2026-12-17
 
 ### Added

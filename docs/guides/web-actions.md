@@ -83,6 +83,8 @@ app.registerExecutor(webExecutor, {
 | Profile | Viewport | Input | User agent |
 |---|---|---|---|
 | `desktop` | 1920x960 | Fine pointer, hover | Chrome on Windows |
+| `laptop` | 1440x800 | Same as `desktop` | Same as `desktop` |
+| `desktop-large` | 2560x1320 | Same as `desktop` | Same as `desktop` |
 | `phone` | 390x844, mobile layout | Touch, coarse pointer, no hover | iPhone Safari |
 
 Both keys are optional. With neither, the browser presents as `desktop`.
@@ -91,8 +93,9 @@ Sizes are browser viewports, not screens: a maximized browser on a 1920x1080
 screen shows about 1920x960, since browser chrome and the OS bar take 120 px.
 `desktop` is not the 1440px frame designers draw at. That width exists so a
 layout survives laptops and display scaling; most visitors see a 1080p screen,
-the leading desktop screen since late 2020. `phone` is the exception: it is
-the whole screen. See [ADR-010](../adr/010-device-profiles-size-to-real-browser-viewports.md)
+the leading desktop screen since late 2020. `laptop` is that design width, the
+second size worth checking; `desktop-large` is a 1440p monitor. `phone` is the
+exception: it is the whole screen. See [ADR-010](../adr/010-device-profiles-size-to-real-browser-viewports.md)
 for the data and when it is refreshed.
 
 A profile is applied when the browser launches, so the first request, the media
@@ -143,9 +146,11 @@ export const verbs = {
 };
 ```
 
-A verb with no entry for the running device fails with
-`attest.device.no-path`, naming the verb, device and scenario. There is no
-fallback to another device, so a desktop path never passes silently on a phone.
+`laptop` and `desktop-large` run the `desktop` entry unless the verb gives them
+their own, since they are the same browser at another size. Any other verb with
+no entry for the running device fails with `attest.device.no-path`, naming the
+verb, device and scenario. Nothing falls back across a phone and a desktop, so a
+desktop path never passes silently on a phone.
 
 <details>
 <summary>What the export carries</summary>
@@ -1201,7 +1206,8 @@ absent on a failed or aborted action, which still report `used` and `sent` from 
 
 ### Views
 
-`dark` sets `prefers-color-scheme: dark`. `wide` is 2560x1320 on a desktop and landscape
+`dark` sets `prefers-color-scheme: dark`. `wide` is the next display up: 1920x960 on a laptop, 2560x1320 on a desktop, 3440x1320 on
+`desktop-large`, and landscape
 844x390 on a phone. Each view is restored afterwards, always, and the page is read again:
 if its structure or viewport changed, the action warns `attest.web.view-restore-drift`
 (a resize handler that closes a menu does this). Prefer `dark` where either would do,

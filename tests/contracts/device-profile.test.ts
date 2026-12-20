@@ -43,6 +43,20 @@ describe("device profile selection", () => {
     expect(desktop.userAgent).not.toMatch(/Macintosh|Mac OS|iPhone|Linux|Headless/);
     expect(phone.userAgent).toMatch(/iPhone.*Safari/);
   });
+
+  it("makesLaptopAndDesktopLargeDesktopSizesThatDifferOnlyInViewport", () => {
+    const { desktop, laptop, "desktop-large": large } = DEVICE_PROFILES;
+    expect(laptop.viewport).toEqual({ width: 1440, height: 800 });
+    expect(large.viewport).toEqual({ width: 2560, height: 1320 });
+    for (const size of [laptop, large]) {
+      expect({ ...size, viewport: desktop.viewport }).toEqual(desktop);
+    }
+    expect(DEVICE_PROFILES.phone.family).toBe("phone");
+  });
+
+  it("keepsTheOriginalProfilesFirstSoEarlierReportsAndBaselinesKeepTheirOrder", () => {
+    expect(DEVICE_PROFILE_NAMES.slice(0, 2)).toEqual(["desktop", "phone"]);
+  });
 });
 
 describe("web executor config: browser.device and browser.devices", () => {

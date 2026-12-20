@@ -13,6 +13,7 @@
 | `desktop` was 1440x900, a design-tool frame | `desktop` is 1920x960, a measured browser viewport |
 | An unpinned browser was the guest's 1288x711, with no pointer or hover | An unpinned browser presents as `desktop` |
 | The `wide` view was 1920x1080 | The `wide` view is 2560x1320, a maximized browser on a 1440p monitor |
+| One desktop size | `laptop` (1440x800) and `desktop-large` (2560x1320) beside `desktop` |
 
 ## Context
 
@@ -43,13 +44,15 @@ has. Hover menus never opened, and layouts tuned for wide screens collapsed.
 
 ## Decision
 
-- **D1. `desktop` is 1920x960.** A maximized browser on a 1080p screen. Width decides layout breakpoints; height
-  only moves the fold. 960 is a measured viewport and the height a maximized browser leaves on 1080p.
+- **D1. `desktop` is 1920x960.** A maximized browser on a 1080p screen. Width sets the layout; height only moves
+  the fold.
 - **D2. An unpinned browser presents as `desktop`.** It gets the profile's viewport, user agent and fine pointer
   with hover. `ctx.device`, the journal and the export stay undeclared, so run identity does not change.
 - **D3. The `wide` view is 2560x1320.** A maximized browser on a 1440p monitor, the common step up. Both
   sizes take the screen less 120 px, one rule for browser chrome and the OS bar.
 - **D4. Profiles follow measured data.** When the sources below move, the numbers move with them, recorded here.
+- **D5. `laptop` (1440x800) and `desktop-large` (2560x1320) join `desktop`.** Same browser, so they run its verb
+  path unless given their own. As `runOn` devices they get ADR-009's control comparison; a view would not.
 
 <details>
 <summary>Alternatives considered</summary>
@@ -69,8 +72,9 @@ has. Hover menus never opened, and layouts tuned for wide screens collapsed.
 - **Screenshots change for every suite that did not pin a device**, and for every `desktop` suite. A
   screenshot baseline from an earlier release needs re-accepting.
 - **PNGs grow** roughly 1.6x for unpinned suites (1920x960 against 1288x711).
-- **Smaller desktops** such as 1440x800 (laptop) and 1366x650 (compact laptop) are a separate decision. They
-  differ in layout only, so a look-only view fits them better than a profile that re-runs every scenario.
+- **Each extra desktop size re-runs every scenario** it is listed in `runOn` for. That cost buys the control
+  comparison; a suite that wants only pictures uses `views`.
+- **Smaller sizes** such as 1366x650 (compact laptop) and 1280x720 wait for a suite that needs them.
 - **`phone` is still a whole screen** (390x844), not Safari's viewport. Re-measuring it is a separate decision.
 
 <details>

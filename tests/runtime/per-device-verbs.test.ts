@@ -90,6 +90,46 @@ describe("ctx.device and per-device verbs", () => {
     expect(diagnostic?.message).toContain("desktop");
   });
 
+  it("runsTheDesktopPathOnEveryDesktopSizeWithoutAKeyOfItsOwn", async () => {
+    for (const device of ["laptop", "desktop-large"] as const) {
+      expect((await (await daemonOn(device)).invoke(at("export"))).data).toEqual({
+        path: "toolbar",
+      });
+    }
+  });
+
+  it("prefersADesktopSizesOwnKeyOverTheDesktopPath", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "attest-device-verbs-"));
+    dirs.push(dir);
+    const daemon = await createDaemonSession({
+      sessionId: "s-laptop-own",
+      manifest: makeManifest([]),
+      modules: makeModules(
+        {},
+        {
+          surface: "web",
+          module: "list",
+          verbs: {
+            // the laptop's narrower layout folds the toolbar into a menu
+            export: {
+              async desktop() {
+                return { path: "toolbar" };
+              },
+              async laptop() {
+                return { path: "overflow menu" };
+              },
+            },
+          },
+        },
+      ),
+      artifactsDir: dir,
+      scenarioName: "Export the list",
+      device: "laptop",
+    });
+    daemons.push(daemon);
+    expect((await daemon.invoke(at("export"))).data).toEqual({ path: "overflow menu" });
+  });
+
   it("failsAnObjectVerbWhenTheSessionHasNoDeviceAtAll", async () => {
     const envelope = await (await daemonOn(undefined)).invoke(at("remove"));
     expect(envelope.status).toBe("failed");

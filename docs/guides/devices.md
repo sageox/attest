@@ -103,7 +103,8 @@ End a step with `on <Persona>'s <device>` to run that step on another device:
 
 `on his|her|their <device>` works too. The phrase is removed before the step
 is matched to an alias, so aliases are written without it. It is only
-recognized when the last word is a built-in device (`desktop`, `phone`).
+recognized when the last word is a built-in device (`desktop`, `laptop`,
+`desktop-large`, `phone`).
 
 | Rule | Behavior |
 |---|---|

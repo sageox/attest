@@ -21,9 +21,10 @@ import type { SurfaceId, SurfaceRef } from "./surface.js";
 export type VerbFn = (ctx: VerbContext, body?: JsonObject) => unknown;
 
 /**
- * One path per device where the product differs. A device with no key fails
- * the step (`attest.device.no-path`): a desktop path that happens to pass on a
- * phone would hide the phone's own path.
+ * One path per device where the product differs. A device with no key runs
+ * its family's path (`laptop` and `desktop-large` run `desktop`'s); with
+ * neither, the step fails (`attest.device.no-path`): a desktop path that
+ * happens to pass on a phone would hide the phone's own path.
  */
 export type DeviceVerbs = { [D in DeviceProfileName]?: VerbFn };
 
