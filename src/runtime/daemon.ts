@@ -24,7 +24,7 @@ import {
 } from "../app/dispatch.js";
 import type { DriverVerb, VerbFn } from "../app/drivers.js";
 import { AttestError, offense } from "../app/errors.js";
-import type { DeviceProfileName } from "../contracts/device-profile.js";
+import { DEVICE_PROFILES, type DeviceProfileName } from "../contracts/device-profile.js";
 import type { Diagnostic, EvidenceRef } from "../contracts/diagnostic.js";
 import type { ControlCapture, ControlIdentity } from "../contracts/inventory.js";
 import {
@@ -304,6 +304,7 @@ export interface CreateDaemonSessionOptions {
 // Surface, module and verb are slugs that cannot contain a space, so the
 // joined key is unambiguous.
 /**
+ * The device's own key, else its family's (a laptop runs the desktop path).
  * `Object.hasOwn` so a device can never read an inherited property of the
  * verb's object. Undefined means the verb has no path for this device.
  */
@@ -312,7 +313,10 @@ function verbForDevice(
   device: DeviceProfileName | undefined,
 ): VerbFn | undefined {
   if (typeof verb === "function") return verb;
-  return device !== undefined && Object.hasOwn(verb, device) ? verb[device] : undefined;
+  if (device === undefined) return undefined;
+  if (Object.hasOwn(verb, device)) return verb[device];
+  const { family } = DEVICE_PROFILES[device];
+  return Object.hasOwn(verb, family) ? verb[family] : undefined;
 }
 
 function addressKey(surface: string, module: string, verb: string): string {
@@ -895,8 +899,8 @@ export async function createDaemonSession(
       if (declared !== undefined && verb === undefined) {
         const where = `${address.surface}/${address.module}/${address.verb}`;
         const paths = Object.keys(declared).join(", ");
-        // No fallback to another device's path: a desktop path that happens to
-        // pass on a phone would hide that the phone has none of its own.
+        // No fallback outside the device's family: a desktop path that happens
+        // to pass on a phone would hide that the phone has none of its own.
         return {
           envelope: buildEnvelope(
             "failed",

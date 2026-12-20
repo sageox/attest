@@ -19,6 +19,7 @@ import { join } from "node:path";
 import type { ActOptions, V3Options } from "@browserbasehq/stagehand";
 
 import {
+  DEFAULT_DEVICE_PROFILE,
   DEVICE_PROFILES,
   type DeviceProfileName,
   deviceProfileNameSchema,
@@ -270,7 +271,10 @@ export interface StagehandLaunchConfig {
    * is opened).
    */
   renderOnly?: true;
-  /** Absent means Stagehand's defaults, exactly as before profiles existed. */
+  /**
+   * The declared device, which is also `ctx.device`. Absent, the browser still
+   * presents as {@link DEFAULT_DEVICE_PROFILE}; see {@link presentedDevice}.
+   */
   device?: DeviceProfileName;
   /**
    * Record which controls the driver acts on and what its submits send (ADR-009
@@ -403,9 +407,15 @@ function rawDeviceSelection(
   };
 }
 
+/** The profile the browser presents as: the declared device, else the default. */
+export function presentedDevice(config: Pick<StagehandLaunchConfig, "device">): DeviceProfileName {
+  return config.device ?? DEFAULT_DEVICE_PROFILE;
+}
+
 /** Split out so tests can assert the options, above all `disableAPI`. */
 export function stagehandOptionsFor(config: StagehandLaunchConfig, fakeAudioCaptureFile?: string) {
-  const profile = config.device !== undefined ? DEVICE_PROFILES[config.device] : undefined;
+  const device = presentedDevice(config);
+  const profile = DEVICE_PROFILES[device];
   return {
     env: "LOCAL" as const,
     // When no model is declared, pass a refusing llmClient instead of `model`
@@ -424,12 +434,12 @@ export function stagehandOptionsFor(config: StagehandLaunchConfig, fakeAudioCapt
     localBrowserLaunchOptions: {
       executablePath: CHROMIUM_EXECUTABLE,
       headless: config.headless,
-      args: chromiumLaunchArgs(config.baseUrl, fakeAudioCaptureFile, config.device),
+      args: chromiumLaunchArgs(config.baseUrl, fakeAudioCaptureFile, device),
       // Stagehand sizes every page it opens from these, replacing its own
       // 1288x711 default.
-      ...(profile !== undefined
-        ? { viewport: { ...profile.viewport }, deviceScaleFactor: 1, hasTouch: profile.touch }
-        : {}),
+      viewport: { ...profile.viewport },
+      deviceScaleFactor: 1,
+      hasTouch: profile.touch,
       // Stagehand adds --remote-allow-origins=*, which lets any web page open
       // the browser's DevTools socket. Its own Node CDP client sends no
       // Origin, so it connects without the flag.
@@ -1246,7 +1256,7 @@ export async function initScenarioPage(
     throw new Error("Stagehand initialized but opened no page");
   }
 
-  if (config.device !== undefined) await applyDeviceEmulation(page, config.device);
+  await applyDeviceEmulation(page, presentedDevice(config));
   return page;
 }
 

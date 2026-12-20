@@ -15,8 +15,9 @@ import { useTier1Substrate } from "./tier1.js";
  * web executor config naming `desktop` as the default and `phone` for one of
  * them. Each persona's page reads its own media features, user agent and
  * viewport. The guest's headless Chromium has no input device, so a profile
- * that never reached the launch would fail the same plan; the control case
- * runs it with no profile to prove the assertions bite. No model is called.
+ * that never reached the launch would fail the same plan. The control case
+ * pins nobody: both present as the default `desktop`, so the desktop persona
+ * passes and the phone assertions fail, proving they bite. No model is called.
  *
  * Skips, never fails, when shuru, attest-base or dist/ is absent.
  */
@@ -102,8 +103,8 @@ const DESKTOP_EXPECTATIONS = [
   { expr: ".data.data.fineHover == true", check: "desktop has a fine pointer with hover" },
   { expr: ".data.data.coarse == false", check: "desktop is not a coarse pointer" },
   { expr: ".data.data.windowsChrome == true", check: "desktop presents a Windows Chrome agent" },
-  { expr: ".data.data.width == 1440", check: "desktop is 1440 wide" },
-  { expr: ".data.data.height == 900", check: "desktop is 900 tall" },
+  { expr: ".data.data.width == 1920", check: "desktop is 1920 wide" },
+  { expr: ".data.data.height == 960", check: "desktop is 960 tall" },
   { expr: ".data.data.touch == false", check: "desktop has no touch points" },
 ];
 
@@ -174,14 +175,13 @@ describe.skipIf(reason !== null)("device profiles inside a real guest (tier 1)",
   );
 
   it(
-    "withNoProfileTheGuestsOwnBrowserFailsTheSameAssertions",
+    "withNoProfileEveryPersonaPresentsAsDesktopSoOnlyThePhoneAssertionsFail",
     async () => {
       const { result, steps } = await runGang({});
       expect(result.report.finalizeStatus).toBe("failed");
-      // The failure is a device read's assertion, not a page that never opened.
-      const failed = steps.filter((s) => s.status === "failed");
-      expect(failed.length).toBeGreaterThan(0);
-      expect(steps.some((s) => s.status === "passed")).toBe(true);
+      // Both pages open; sam's desktop read passes and riley's phone read fails.
+      expect(steps.filter((s) => s.status === "passed")).toHaveLength(3);
+      expect(steps.filter((s) => s.status === "failed")).toHaveLength(1);
     },
     VM_CASE_TIMEOUT_MS,
   );

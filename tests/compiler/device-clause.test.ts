@@ -156,6 +156,14 @@ describe("the device clause", () => {
   it("leavesATrailingWordThatIsNotAProfileUntouched", () => {
     expect(splitDeviceClause("Sam comments on Sam's list")).toBeUndefined();
     expect(splitDeviceClause("Sam opens the link on Sam's tablet")).toBeUndefined();
+    expect(splitDeviceClause("Sam opens the link on Sam's laptop")).toMatchObject({
+      device: "laptop",
+      persona: "sam",
+    });
+    expect(splitDeviceClause("Sam opens the link on Sam's desktop-large")).toMatchObject({
+      device: "desktop-large",
+      persona: "sam",
+    });
     expect(splitDeviceClause("Sam opens the link ON SAM'S PHONE")).toEqual({
       text: "Sam opens the link",
       device: "phone",

@@ -34,7 +34,7 @@ describe("device profile selection", () => {
   it("hasOneProfilePerNameAndTheTwoDifferInEveryFactAPageCanSee", () => {
     expect([...DEVICE_PROFILE_NAMES].sort()).toEqual(Object.keys(DEVICE_PROFILES).sort());
     const { desktop, phone } = DEVICE_PROFILES;
-    expect(desktop.viewport).toEqual({ width: 1440, height: 900 });
+    expect(desktop.viewport).toEqual({ width: 1920, height: 960 });
     expect(phone.viewport).toEqual({ width: 390, height: 844 });
     expect(desktop.pointer).toBe("fine");
     expect(phone.pointer).toBe("coarse");
@@ -42,6 +42,20 @@ describe("device profile selection", () => {
     expect(desktop.touch).toBe(false);
     expect(desktop.userAgent).not.toMatch(/Macintosh|Mac OS|iPhone|Linux|Headless/);
     expect(phone.userAgent).toMatch(/iPhone.*Safari/);
+  });
+
+  it("makesLaptopAndDesktopLargeDesktopSizesThatDifferOnlyInViewport", () => {
+    const { desktop, laptop, "desktop-large": large } = DEVICE_PROFILES;
+    expect(laptop.viewport).toEqual({ width: 1440, height: 800 });
+    expect(large.viewport).toEqual({ width: 2560, height: 1320 });
+    for (const size of [laptop, large]) {
+      expect({ ...size, viewport: desktop.viewport }).toEqual(desktop);
+    }
+    expect(DEVICE_PROFILES.phone.family).toBe("phone");
+  });
+
+  it("keepsTheOriginalProfilesFirstSoEarlierReportsAndBaselinesKeepTheirOrder", () => {
+    expect(DEVICE_PROFILE_NAMES.slice(0, 2)).toEqual(["desktop", "phone"]);
   });
 });
 
