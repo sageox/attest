@@ -330,6 +330,26 @@ describe("per-instance ids", () => {
     expect(found).toEqual([]);
   });
 
+  // Coverage is a property of the run, never of the order its scenarios ran in.
+  it("coversAFoldedGapWithAUseFromAnotherGroupInEitherOrder", () => {
+    const usedEverywhere = scenario(
+      {
+        desktop: [{ offered: [filter("store-1a2b3c")], used: [click(filter("store-1a2b3c"))] }],
+        laptop: [{ offered: [filter("store-4d5e6f")], used: [click(filter("store-4d5e6f"))] }],
+      },
+      "temporal--filter",
+    );
+    const desktopOnly = scenario(
+      {
+        desktop: [{ offered: [failed("store-7a8b9c"), filter("store-7a8b9c")] }],
+        laptop: [{ offered: [failed("store-0d1e2f")] }],
+      },
+      "temporal--glance",
+    );
+    expect(findUncovered([...usedEverywhere, ...desktopOnly])).toEqual([]);
+    expect(findUncovered([...desktopOnly, ...usedEverywhere])).toEqual([]);
+  });
+
   it("leavesInstancesThatShareTheirDataExactlyAsCaptured", () => {
     const comparison = only(
       scenario({

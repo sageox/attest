@@ -59,15 +59,26 @@ export function findUncovered(scenarios: readonly RunScenarioResult[]): Uncovere
     }
   }
 
-  // Each finding keeps what its controls were before per-instance ids folded
-  // (`shownAs`), and a use is matched against those: a use anywhere in the run,
-  // in or out of a device group, covers a control exactly as it did unfolded.
-  const found = new Map<
-    string,
-    UncoveredFinding & { lackingSet: Set<DeviceProfileName>; shownAs: Set<string> }
-  >();
+  // What every folded control was before per-instance ids folded, gathered from
+  // every group before any finding is judged. A use is matched against these,
+  // so it covers a control exactly as it did unfolded: in or out of a device
+  // group, whatever order the scenarios ran in.
+  const shownAs = new Map<string, Set<string>>();
+  const found = new Map<string, UncoveredFinding & { lackingSet: Set<DeviceProfileName> }>();
   for (const group of deviceGroups(scenarios)) {
     for (const slice of stepSlices(group)) {
+      for (const [device, entries] of slice.byDevice) {
+        for (const entry of entries) {
+          const fold = group.ids.get(entry.instance);
+          for (const raw of entry.step.inventory?.offered ?? []) {
+            const id = `${device}${SEP}${controlKey(foldIdentity(raw, fold))}`;
+            const shown = `${device}${SEP}${controlKey(raw)}`;
+            const keys = shownAs.get(id);
+            if (keys === undefined) shownAs.set(id, new Set([shown]));
+            else keys.add(shown);
+          }
+        }
+      }
       const devices = displayOrder(slice.byDevice.keys());
       if (devices.length < 2) continue;
       const offeredBy = new Map<DeviceProfileName, Set<string>>();
@@ -99,7 +110,6 @@ export function findUncovered(scenarios: readonly RunScenarioResult[]): Uncovere
               name: control.name,
               lackingOn: [],
               lackingSet: new Set(lacking),
-              shownAs: new Set(),
               ...((control.count ?? 1) >= 2 ? { ambiguous: true as const } : {}),
               baselined: false,
               firstShown: {
@@ -111,21 +121,17 @@ export function findUncovered(scenarios: readonly RunScenarioResult[]): Uncovere
               },
             });
           }
-          const fold = group.ids.get(entry.instance);
-          for (const raw of entry.step.inventory?.offered ?? []) {
-            const finding = found.get(`${device}${SEP}${controlKey(foldIdentity(raw, fold))}`);
-            finding?.shownAs.add(`${device}${SEP}${controlKey(raw)}`);
-          }
         }
       }
     }
   }
 
-  return [...found.values()]
+  return [...found.entries()]
     .filter(
-      (finding) => finding.ambiguous === true || ![...finding.shownAs].some((key) => used.has(key)),
+      ([id, finding]) =>
+        finding.ambiguous === true || ![...(shownAs.get(id) ?? [id])].some((key) => used.has(key)),
     )
-    .map(({ lackingSet, shownAs, ...finding }) => ({
+    .map(([, { lackingSet, ...finding }]) => ({
       ...finding,
       lackingOn: displayOrder(lackingSet),
     }))
