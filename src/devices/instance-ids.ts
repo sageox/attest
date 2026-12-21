@@ -71,6 +71,35 @@ function namesOf(member: RunScenarioResult): Set<string> {
   return names;
 }
 
+/** What a seeded id's parts are joined with: `store-6d6700`, `run_01`. */
+const PARTS = /[-_.~]/;
+const separators = (segment: string) => segment.replace(/[^-_.~]/g, "");
+
+/**
+ * Whether two segments read as two values of one id: the same separators,
+ * equal-length differing parts, and a shared part (`store-`) or digits in
+ * every differing part. Screen names fail it (`settings` and `profile`), so a
+ * device that routes somewhere else still shows as a different page.
+ */
+function sameIdShape(a: string, b: string): boolean {
+  const left = a.split(PARTS);
+  const right = b.split(PARTS);
+  if (left.length !== right.length || separators(a) !== separators(b)) return false;
+  let shared = false;
+  let digits = true;
+  for (let k = 0; k < left.length; k++) {
+    const x = left[k] as string;
+    const y = right[k] as string;
+    if (x === y) {
+      shared = true;
+      continue;
+    }
+    if (x.length !== y.length) return false;
+    if (!/\d/.test(x) || !/\d/.test(y)) digits = false;
+  }
+  return shared || digits;
+}
+
 /** Each set's values that no other set holds. */
 function ownOf(sets: readonly Set<string>[]): Set<string>[] {
   return sets.map((mine, i) => {
@@ -89,16 +118,19 @@ function ownOf(sets: readonly Set<string>[]): Set<string>[] {
  * ever shows, each matched to exactly one counterpart in every other member.
  *
  * Two paths match when they share a step and are equal except where both hold
- * their own member's segments. The one-to-one test is what keeps a real
- * difference visible: a desktop-only `/settings/advanced` with no counterpart
- * stays as it is, and a segment that matches two different counterparts (two
+ * their own member's segments, and each such pair has the same id shape. What
+ * keeps a real difference visible: a desktop `/settings` never matches a phone
+ * `/profile` (not one id's shape), a desktop-only `/settings/advanced` has no
+ * counterpart, and a segment that matches two different counterparts (two
  * records on one page) is never folded, because no single placeholder could
  * stand for both.
  *
  * Control names: a name no other member shows, when it is one of those
  * segments or looks like an id by capture's own rule (a run's UUID as link
- * text). Several rows folding into one identity is reported as ambiguous, so
- * none of them can stand in as coverage for the others (D7).
+ * text). A bare number stays: it is a page or a count far more often than a
+ * record, and folding `3` and `4` would hide a missing page link. Several rows
+ * folding into one identity is reported as ambiguous, so none of them can stand
+ * in as coverage for the others (D7).
  *
  * Members that share their data fold nothing, so a suite without per-instance
  * seeding compares exactly as before.
@@ -131,6 +163,10 @@ export function instanceIds(members: readonly RunScenarioResult[]): InstanceIds 
           const key = shape(i, path);
           if (!key.includes(OWN)) continue;
           for (const match of theirs.get(key) ?? []) {
+            const alike = path.every(
+              (segment, at) => !own[i]?.has(segment) || sameIdShape(segment, match[at] as string),
+            );
+            if (!alike) continue;
             path.forEach((segment, at) => {
               if (!own[i]?.has(segment)) return;
               const seen = pairs.get(segment);
@@ -160,6 +196,7 @@ export function instanceIds(members: readonly RunScenarioResult[]): InstanceIds 
     }
     const names = new Map<string, string>();
     for (const name of ownNames[i] ?? []) {
+      if (!folded.has(name) && /^\d+$/.test(name)) continue;
       const placeholder = folded.has(name) ? FOLDED : templateSegment(name);
       if (placeholder !== name) names.set(name, placeholder);
     }

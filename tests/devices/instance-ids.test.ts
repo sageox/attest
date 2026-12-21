@@ -55,6 +55,17 @@ describe("per-instance ids", () => {
     expect(comparison.steps).toEqual([]);
   });
 
+  // One random hex suffix in a few hundred has no digit; the shared stem still marks it as the same id.
+  it("foldsASeededSuffixThatHappensToHaveNoDigit", () => {
+    const comparison = only(
+      scenario({
+        desktop: [{ offered: [failed("store-abcdef")] }],
+        laptop: [{ offered: [failed("store-713a5e")] }],
+      }),
+    );
+    expect(comparison.verdict).toBe("uniform");
+  });
+
   it("stillReportsARealDifferenceOnTheFoldedPage", () => {
     const comparison = only(
       scenario({
@@ -261,6 +272,62 @@ describe("per-instance ids", () => {
     expect(
       found.map(({ device, name, page, ambiguous }) => ({ device, name, page, ambiguous })),
     ).toEqual([{ device: "desktop", name: ":id", page: workflows(":id"), ambiguous: true }]);
+  });
+
+  // A device that routes somewhere else is a real split, even when both pages are its own.
+  it("neverFoldsTwoScreenNamesIntoOnePage", () => {
+    const save = (page: string) => ({
+      page,
+      container: "main",
+      role: "button" as const,
+      name: "Save",
+    });
+    const comparison = only(
+      scenario({
+        desktop: [{ offered: [save("/settings")] }],
+        phone: [{ offered: [save("/profile")] }],
+      }),
+    );
+    expect(comparison.verdict).toBe("splits");
+    expect(comparison.steps[0]?.controls).toEqual([
+      { control: save("/profile"), on: ["phone"], lacking: ["desktop"] },
+      { control: save("/settings"), on: ["desktop"], lacking: ["phone"] },
+    ]);
+  });
+
+  // A page link only one device shows is a missing page, not a record id.
+  it("keepsNumberedControlsLiteral", () => {
+    const pageLink = (name: string) => ({
+      page: "/search",
+      container: "navigation",
+      role: "link" as const,
+      name,
+    });
+    const comparison = only(
+      scenario({
+        desktop: [{ offered: [pageLink("1"), pageLink("2"), pageLink("3")] }],
+        phone: [{ offered: [pageLink("1"), pageLink("2"), pageLink("4")] }],
+      }),
+    );
+    expect(comparison.steps[0]?.controls).toEqual([
+      { control: pageLink("3"), on: ["desktop"], lacking: ["phone"] },
+      { control: pageLink("4"), on: ["phone"], lacking: ["desktop"] },
+    ]);
+  });
+
+  it("aUseInAScenarioOutsideTheGroupStillCoversTheSameControl", () => {
+    const found = findUncovered([
+      ...scenario({
+        desktop: [{ offered: [failed("store-6d6700"), filter("store-6d6700")] }],
+        laptop: [{ offered: [failed("store-713a5e")] }],
+      }),
+      instance({
+        id: "temporal--filter",
+        device: "desktop",
+        steps: [{ offered: [filter("store-6d6700")], used: [click(filter("store-6d6700"))] }],
+      }),
+    ]);
+    expect(found).toEqual([]);
   });
 
   it("leavesInstancesThatShareTheirDataExactlyAsCaptured", () => {

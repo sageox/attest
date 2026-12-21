@@ -140,10 +140,13 @@ without query or fragment, with id-like segments templated as `:id`, exactly as 
 
 **Data an instance seeds for itself is folded before comparing.** A suite that gives each instance its own namespace
 shows `/namespaces/store-6d6700` on one device and `/namespaces/store-713a5e` on another. A path segment only one
-instance shows becomes `:id` when it lines up one-to-one with another instance's own segment at the same step.
+instance shows becomes `:id` when it lines up one-to-one with another instance's own segment at the same step and
+both read as one id (`store-` and a suffix of equal length), so `/settings` and `/profile` stay two pages.
 
 A control name only one instance shows folds too, when it is one of those segments or looks like an id (a run's UUID
-as link text). Rows that fold into one identity are ambiguous. Instances that share their data fold nothing.
+as link text); a bare number such as a page link stays. Rows that fold into one identity are ambiguous, and a use
+covers a folded control when it matches one of the identities that folded into it. Instances that share their data
+fold nothing.
 
 **The container** is the nearest of: a form, by its action path; a named `dialog` or `alertdialog`; a `menu`,
 `menubar` or `listbox`; the nearest landmark, by its role and name; else none.
