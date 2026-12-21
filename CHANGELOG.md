@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-20
+
 ### Changed
 
 - **Screenshots show what most desktop visitors see.** The `desktop` profile
@@ -224,6 +226,7 @@ Initial public release of Attest (`@sageox/attest`).
 - **Exports for other tools**: `exportFrozenRun` freezes a run directory with `run.json` and `screens.json`.
 - **Platforms**: Node.js 22.15 or newer, on Apple Silicon macOS or ARM64 Linux with `/dev/kvm`.
 
+[0.5.2]: https://github.com/sageox/attest/releases/tag/v0.5.2
 [0.5.1]: https://github.com/sageox/attest/releases/tag/v0.5.1
 [0.5.0]: https://github.com/sageox/attest/releases/tag/v0.5.0
 [0.4.0]: https://github.com/sageox/attest/releases/tag/v0.4.0
