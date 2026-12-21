@@ -15,6 +15,7 @@ import {
 } from "../contracts/inventory.js";
 import type { RunScenarioResult } from "../contracts/report.js";
 import { compareDevices, deviceGroups, displayOrder, stepSlices } from "./compare.js";
+import { foldIdentity } from "./instance-ids.js";
 import { compareCodePoints, controlKey } from "./inventory.js";
 
 const SEP = "\u001f";
@@ -58,9 +59,26 @@ export function findUncovered(scenarios: readonly RunScenarioResult[]): Uncovere
     }
   }
 
+  // What every folded control was before per-instance ids folded, gathered from
+  // every group before any finding is judged. A use is matched against these,
+  // so it covers a control exactly as it did unfolded: in or out of a device
+  // group, whatever order the scenarios ran in.
+  const shownAs = new Map<string, Set<string>>();
   const found = new Map<string, UncoveredFinding & { lackingSet: Set<DeviceProfileName> }>();
   for (const group of deviceGroups(scenarios)) {
     for (const slice of stepSlices(group)) {
+      for (const [device, entries] of slice.byDevice) {
+        for (const entry of entries) {
+          const fold = group.ids.get(entry.instance);
+          for (const raw of entry.step.inventory?.offered ?? []) {
+            const id = `${device}${SEP}${controlKey(foldIdentity(raw, fold))}`;
+            const shown = `${device}${SEP}${controlKey(raw)}`;
+            const keys = shownAs.get(id);
+            if (keys === undefined) shownAs.set(id, new Set([shown]));
+            else keys.add(shown);
+          }
+        }
+      }
       const devices = displayOrder(slice.byDevice.keys());
       if (devices.length < 2) continue;
       const offeredBy = new Map<DeviceProfileName, Set<string>>();
@@ -109,8 +127,14 @@ export function findUncovered(scenarios: readonly RunScenarioResult[]): Uncovere
   }
 
   return [...found.entries()]
-    .filter(([id, finding]) => finding.ambiguous === true || !used.has(id))
-    .map(([, { lackingSet, ...finding }]) => ({ ...finding, lackingOn: displayOrder(lackingSet) }))
+    .filter(
+      ([id, finding]) =>
+        finding.ambiguous === true || ![...(shownAs.get(id) ?? [id])].some((key) => used.has(key)),
+    )
+    .map(([, { lackingSet, ...finding }]) => ({
+      ...finding,
+      lackingOn: displayOrder(lackingSet),
+    }))
     .sort(compareBaselineEntries);
 }
 

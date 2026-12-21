@@ -13,6 +13,7 @@ import {
   type Sent,
 } from "../contracts/inventory.js";
 import type { GherkinStep, RunScenarioResult } from "../contracts/report.js";
+import { type InstanceIds, foldInventory, instanceIds } from "./instance-ids.js";
 import { compareCodePoints, controlKey } from "./inventory.js";
 
 const SEP = "\u001f";
@@ -30,6 +31,8 @@ export interface DeviceGroup {
   members: RunScenarioResult[];
   /** The members' devices in contract display order, at least two. */
   devices: DeviceProfileName[];
+  /** Each member's own per-instance ids, compared as `:id`. */
+  ids: InstanceIds;
 }
 
 export function displayOrder(devices: Iterable<DeviceProfileName>): DeviceProfileName[] {
@@ -53,7 +56,7 @@ export function deviceGroups(scenarios: readonly RunScenarioResult[]): DeviceGro
     const devices = displayOrder(
       members.flatMap((m) => (m.report.device ? [m.report.device] : [])),
     );
-    if (devices.length >= 2) groups.push({ id, members, devices });
+    if (devices.length >= 2) groups.push({ id, members, devices, ids: instanceIds(members) });
   }
   return groups;
 }
@@ -91,10 +94,10 @@ export function stepSlices(group: DeviceGroup): StepSlice[] {
       const step = instance.report.steps[ordinal];
       if (step === undefined) continue;
       if (stepText === "") stepText = step.stepText;
-      const inventory = step.inventory;
-      if (inventory === undefined || step.status !== "passed") continue;
+      if (step.inventory === undefined || step.status !== "passed") continue;
       // A cut or never-read list would turn its missing controls into false gaps.
-      if (inventory.truncated?.includes("offered")) continue;
+      if (step.inventory.truncated?.includes("offered")) continue;
+      const inventory = foldInventory(step.inventory, group.ids.get(instance));
       eligible += 1;
       const entries = byDevice.get(inventory.device);
       const entry = { instance, step, inventory };

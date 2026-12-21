@@ -25,6 +25,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `device`, `devices`, `runOn`, limits and `on Sam's laptop`. Both run a verb's
   `desktop` path unless the verb gives them their own.
 
+### Fixed
+
+- **Device comparison reads a suite that seeds data per instance.** When each
+  instance gets its own namespace or records, `runOn` no longer reports every
+  page, request and row as a device gap. Ids only one instance shows are
+  compared as `:id`, so baselines stay the same from run to run. A run of three
+  Temporal UI scenarios on three desktop sizes went from 500 false gaps to 3
+  real ones.
+
 ## [0.5.1] - 2026-12-17
 
 ### Added
