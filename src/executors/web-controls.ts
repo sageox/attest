@@ -23,7 +23,8 @@ import {
   type Sent,
   controlRoleSchema,
 } from "../contracts/inventory.js";
-import { templateRoute, templateSegment } from "./web-page-facts.js";
+import { templateSegment } from "./id-segments.js";
+import { templateRoute } from "./web-page-facts.js";
 
 /**
  * Identity source shared by the offered walk and the use recorder, so a control

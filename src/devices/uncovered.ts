@@ -15,6 +15,7 @@ import {
 } from "../contracts/inventory.js";
 import type { RunScenarioResult } from "../contracts/report.js";
 import { compareDevices, deviceGroups, displayOrder, stepSlices } from "./compare.js";
+import { foldIdentity } from "./instance-ids.js";
 import { compareCodePoints, controlKey } from "./inventory.js";
 
 const SEP = "\u001f";
@@ -48,18 +49,22 @@ export function compareBaselineEntries(a: BaselineEntry, b: BaselineEntry): numb
  *   never be attributed to one use, so it is always uncovered.
  */
 export function findUncovered(scenarios: readonly RunScenarioResult[]): UncoveredFinding[] {
+  const groups = deviceGroups(scenarios);
+  // A use folds exactly as its instance's offers did, or it could never cover them.
+  const idsOf = new Map(groups.flatMap((group) => [...group.ids]));
   const used = new Set<string>();
-  for (const { report } of scenarios) {
-    for (const step of report.steps) {
+  for (const scenario of scenarios) {
+    const fold = idsOf.get(scenario);
+    for (const step of scenario.report.steps) {
       for (const use of step.inventory?.used ?? []) {
         if (use.ambiguous === true) continue;
-        used.add(`${step.inventory?.device}${SEP}${controlKey(use)}`);
+        used.add(`${step.inventory?.device}${SEP}${controlKey(foldIdentity(use, fold))}`);
       }
     }
   }
 
   const found = new Map<string, UncoveredFinding & { lackingSet: Set<DeviceProfileName> }>();
-  for (const group of deviceGroups(scenarios)) {
+  for (const group of groups) {
     for (const slice of stepSlices(group)) {
       const devices = displayOrder(slice.byDevice.keys());
       if (devices.length < 2) continue;

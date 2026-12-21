@@ -138,6 +138,13 @@ export const verbs = {
 without query or fragment, with id-like segments templated as `:id`, exactly as the run map templates routes
 (`/lists/:id`, `team_:id`).
 
+**Data an instance seeds for itself is folded before comparing.** A suite that gives each instance its own namespace
+shows `/namespaces/store-6d6700` on one device and `/namespaces/store-713a5e` on another. A path segment only one
+instance shows becomes `:id` when it lines up one-to-one with another instance's own segment at the same step.
+
+A control name only one instance shows folds too, when it is one of those segments or looks like an id (a run's UUID
+as link text). Rows that fold into one identity are ambiguous. Instances that share their data fold nothing.
+
 **The container** is the nearest of: a form, by its action path; a named `dialog` or `alertdialog`; a `menu`,
 `menubar` or `listbox`; the nearest landmark, by its role and name; else none.
 
