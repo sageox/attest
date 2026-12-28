@@ -1075,14 +1075,16 @@ function boundarySpellings(secret: string): string[] {
  * `\u002f`), HTML entities, percent-encoding in either hex case, repeated
  * (`%252F`), and a form's `+` all decode to the same text.
  */
-type View = { text: string; at: number[] };
+type View = { text: string; map: (index: number) => number };
 
-type Decoded = { out: string; from: number[] };
+type Decoded = { out: string; map: (index: number) => number };
 
 function decodeWith(view: View, decode: (text: string) => Decoded | undefined): View | undefined {
   const decoded = decode(view.text);
   if (decoded === undefined) return undefined;
-  return { text: decoded.out, at: decoded.from.map((index) => view.at[index] as number) };
+  const prev = view.map;
+  const step = decoded.map;
+  return { text: decoded.out, map: (index) => prev(step(index)) };
 }
 
 const JSON_ESCAPE: Record<string, string> = {
@@ -1099,31 +1101,32 @@ const JSON_ESCAPE: Record<string, string> = {
 function jsonUnescape(text: string): Decoded | undefined {
   if (!text.includes("\\")) return undefined;
   let out = "";
-  const from: number[] = [];
+  const from = new Int32Array(text.length + 1);
+  let len = 0;
   for (let i = 0; i < text.length; ) {
     const next = text[i + 1];
     if (text[i] === "\\" && next !== undefined) {
       const hex = next === "u" ? text.slice(i + 2, i + 6) : "";
       if (/^[0-9a-fA-F]{4}$/.test(hex)) {
         out += String.fromCharCode(Number.parseInt(hex, 16));
-        from.push(i);
+        from[len++] = i;
         i += 6;
         continue;
       }
       const escaped = JSON_ESCAPE[next];
       if (escaped !== undefined) {
         out += escaped;
-        from.push(i);
+        from[len++] = i;
         i += 2;
         continue;
       }
     }
     out += text[i];
-    from.push(i);
+    from[len++] = i;
     i += 1;
   }
-  from.push(text.length);
-  return { out, from };
+  from[len] = text.length;
+  return { out, map: (index) => from[index] as number };
 }
 
 const NAMED_ENTITY: Record<string, string> = {
@@ -1138,7 +1141,8 @@ const NAMED_ENTITY: Record<string, string> = {
 function htmlDecode(text: string): Decoded | undefined {
   if (!text.includes("&")) return undefined;
   let out = "";
-  const from: number[] = [];
+  const from = new Int32Array(text.length + 1);
+  let len = 0;
   const entity = /&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([a-zA-Z]{2,4}));/y;
   for (let i = 0; i < text.length; ) {
     if (text[i] === "&") {
@@ -1156,20 +1160,18 @@ function htmlDecode(text: string): Decoded | undefined {
       if (match !== null && char !== undefined) {
         // One offset per UTF-16 unit: matches are found in units, and an emoji
         // is two.
-        for (const unit of char.split("")) {
-          out += unit;
-          from.push(i);
-        }
+        out += char;
+        for (let k = 0; k < char.length; k += 1) from[len++] = i;
         i += match[0].length;
         continue;
       }
     }
     out += text[i];
-    from.push(i);
+    from[len++] = i;
     i += 1;
   }
-  from.push(text.length);
-  return { out, from };
+  from[len] = text.length;
+  return { out, map: (index) => from[index] as number };
 }
 
 // `ignoreBOM`: each sequence is decoded alone, and a U+FEFF inside a secret
@@ -1184,7 +1186,8 @@ function percentDecode(text: string, plus: boolean): Decoded | undefined {
       ? Number.parseInt(text.slice(i + 1, i + 3), 16)
       : undefined;
   let out = "";
-  const from: number[] = [];
+  const from = new Int32Array(text.length + 1);
+  let len = 0;
   for (let i = 0; i < text.length; ) {
     const lead = byteAt(i);
     if (lead !== undefined) {
@@ -1197,20 +1200,18 @@ function percentDecode(text: string, plus: boolean): Decoded | undefined {
       }
       if (length > 0 && bytes.length === length) {
         const char = length === 1 ? String.fromCharCode(lead) : UTF8.decode(new Uint8Array(bytes));
-        for (const unit of char.split("")) {
-          out += unit;
-          from.push(i);
-        }
+        out += char;
+        for (let k = 0; k < char.length; k += 1) from[len++] = i;
         i += 3 * length;
         continue;
       }
     }
     out += plus && text[i] === "+" ? " " : text[i];
-    from.push(i);
+    from[len++] = i;
     i += 1;
   }
-  from.push(text.length);
-  return { out, from };
+  from[len] = text.length;
+  return { out, map: (index) => from[index] as number };
 }
 
 /**
@@ -1218,26 +1219,62 @@ function percentDecode(text: string, plus: boolean): Decoded | undefined {
  * the encoding every 64 or 76 characters, which splits a secret's spelling. Only
  * after a run of 60+ base64 characters, so ordinary multi-line text (a log, a
  * stack trace) has no such break and pays for no extra view.
+ *
+ * Scanned by jumping straight to `\n` via `indexOf` instead of a leading
+ * `(?<=[...]{60})` lookbehind regex, which forces V8 to re-check 60 chars at
+ * every byte of a multi-MiB stream (~250ms per pass vs ~1ms).
  */
-const WRAPPED_BASE64_BREAK = /(?<=[A-Za-z0-9+/_-]{60})\r?\n(?=[A-Za-z0-9+/_=-])/;
-const WRAPPED_BASE64_BREAKS = new RegExp(WRAPPED_BASE64_BREAK, "g");
+const WRAPPED_BASE64_PREFIX = /^[A-Za-z0-9+/_-]{60}$/;
+const WRAPPED_BASE64_NEXT = /^[A-Za-z0-9+/_=-]$/;
+
+function nextWrappedBase64Break(
+  text: string,
+  from: number,
+): { start: number; end: number } | undefined {
+  for (let nl = text.indexOf("\n", from); nl !== -1; nl = text.indexOf("\n", nl + 1)) {
+    const start = nl > 0 && text.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+    if (start < 60 || nl + 1 >= text.length) continue;
+    if (
+      WRAPPED_BASE64_NEXT.test(text[nl + 1] as string) &&
+      WRAPPED_BASE64_PREFIX.test(text.slice(start - 60, start))
+    ) {
+      return { start, end: nl + 1 };
+    }
+  }
+  return undefined;
+}
 
 function unwrapBase64(text: string): Decoded | undefined {
-  if (!WRAPPED_BASE64_BREAK.test(text)) return undefined;
-  let out = "";
-  const from: number[] = [];
+  let hit = nextWrappedBase64Break(text, 0);
+  if (hit === undefined) return undefined;
+  const chunks: string[] = [];
+  // Sparse break table: each removed break at output offset `outPos[k]` shifts
+  // later indices by `cumRemoved[k]`, avoiding a per-character offset array on
+  // multi-MiB streams with long base64-alphabet runs.
+  const outPos: number[] = [];
+  const cumRemoved: number[] = [];
   let kept = 0;
-  const keep = (end: number) => {
-    out += text.slice(kept, end);
-    for (let i = kept; i < end; i += 1) from.push(i);
-  };
-  for (const hit of text.matchAll(WRAPPED_BASE64_BREAKS)) {
-    keep(hit.index);
-    kept = hit.index + hit[0].length;
+  let removed = 0;
+  while (hit !== undefined) {
+    chunks.push(text.slice(kept, hit.start));
+    outPos.push(hit.start - removed);
+    removed += hit.end - hit.start;
+    cumRemoved.push(removed);
+    kept = hit.end;
+    hit = nextWrappedBase64Break(text, hit.end);
   }
-  keep(text.length);
-  from.push(text.length);
-  return { out, from };
+  chunks.push(text.slice(kept));
+  const map = (index: number): number => {
+    let lo = 0;
+    let hi = outPos.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if ((outPos[mid] as number) <= index) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo === 0 ? index : index + (cumRemoved[lo - 1] as number);
+  };
+  return { out: chunks.join(""), map };
 }
 
 /** Rounds of decoding per chain; text still changing after them is masked whole. */
@@ -1258,16 +1295,19 @@ const MAX_DECODE_ROUNDS = 4;
  * multi-line secret (a PEM key) still to be decoded would lose its own.
  */
 function eachDecodedView(raw: string, visit: (view: View) => boolean): boolean {
-  if (!/[\\&%+]/.test(raw) && !WRAPPED_BASE64_BREAK.test(raw)) return true;
-  const original: View = { text: raw, at: Array.from({ length: raw.length + 1 }, (_, i) => i) };
+  const hasEscapes = /[\\&%+]/.test(raw);
+  const original: View = { text: raw, map: (index) => index };
+  const initialJoined = decodeWith(original, unwrapBase64);
+  if (!hasEscapes && initialJoined === undefined) return true;
   const seen = new Set([raw]);
-  const visitJoined = (view: View): boolean => {
-    const joined = decodeWith(view, unwrapBase64);
+  const visitJoined = (view: View, precomputed?: View): boolean => {
+    const joined = precomputed ?? decodeWith(view, unwrapBase64);
     if (joined === undefined || seen.has(joined.text)) return true;
     seen.add(joined.text);
     return visit(joined);
   };
-  if (!visitJoined(original)) return false;
+  if (initialJoined !== undefined && !visitJoined(original, initialJoined)) return false;
+  if (!hasEscapes) return true;
   for (const plus of [false, true]) {
     const steps: ((text: string) => Decoded | undefined)[] = [
       jsonUnescape,
@@ -1578,8 +1618,7 @@ function eachSecretSpan(
   if (!eachLiteralSpan(raw, literals, push)) return false;
   cutSecretSpans(raw, literals, push);
   const within = eachDecodedView(raw, (view) => {
-    const mapped = (start: number, end: number) =>
-      push(view.at[start] as number, view.at[end] as number);
+    const mapped = (start: number, end: number) => push(view.map(start), view.map(end));
     if (!eachLiteralSpan(view.text, literals, mapped)) return false;
     // A cut secret can be encoded too (`Ab3%2BxY…[truncated]`).
     cutSecretSpans(view.text, literals, mapped);

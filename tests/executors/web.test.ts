@@ -2554,19 +2554,32 @@ describe("web executor — stable navigation", () => {
 
 describe("web executor — a wedged browser cannot eat the invocation budget", () => {
   it("aScreenshotThatNeverSettlesIsAbandonedAsANamedWarningInsteadOfHangingTheVerb", async () => {
-    // page.screenshot() can hang on a main frame with an uncommitted navigation
-    // until the invocation timeout, whose abort path emits no evidence.
-    const { exec } = await buildReal(
-      // A capture that never settles — exactly what a wedged renderer does.
-      fakeDriver({ screenshot: () => new Promise<Buffer>(() => {}) }),
-    );
-    // No wall-clock assertion: without the capture bound this never resolves
-    // and the case fails on the test timeout below.
-    const outcome = await exec.execute(webExecutor.actions.goto("/home"), ctx());
-    const downgrade = (outcome.diagnostics ?? []).find((d) => d.code === WEB_EVIDENCE_WRITE_FAILED);
-    expect(downgrade?.message).toContain("timed out");
-    expect((outcome.evidence ?? []).some((r) => r.kind === "screenshot")).toBe(false);
-  }, 90_000);
+    vi.useFakeTimers();
+    try {
+      // page.screenshot() can hang on a main frame with an uncommitted navigation
+      // until the invocation timeout, whose abort path emits no evidence.
+      const { exec } = await buildReal(
+        // A capture that never settles — exactly what a wedged renderer does.
+        fakeDriver({ screenshot: () => new Promise<Buffer>(() => {}) }),
+      );
+      let settled = false;
+      const pending = exec.execute(webExecutor.actions.goto("/home"), ctx());
+      void pending.then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const outcome = await pending;
+      const downgrade = (outcome.diagnostics ?? []).find(
+        (d) => d.code === WEB_EVIDENCE_WRITE_FAILED,
+      );
+      expect(downgrade?.message).toContain("timed out");
+      expect((outcome.evidence ?? []).some((r) => r.kind === "screenshot")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("web executor — waitFor action", () => {
@@ -2964,45 +2977,61 @@ describe("web executor — waitFor action", () => {
   });
 
   it("textContainsPollsTheSerializedDomUntilTheNeedleAppears", async () => {
-    let reads = 0;
-    const driver = fakeDriver({
-      content: async () => {
-        reads += 1;
-        return reads < 2 ? "<html><body></body></html>" : "<html><body>Buy oat milk</body></html>";
-      },
-    });
-    const { exec } = await buildReal(driver);
-    const outcome = await exec.execute(
-      webExecutor.actions.waitFor({ textContains: "Buy oat milk", timeoutMs: 2_000 }),
-      ctx(),
-    );
-    expect(outcome.status).toBe("completed");
-    expect(reads).toBe(2);
-    expect((outcome.raw as WebWaitForRaw).satisfied).toBe(true);
+    vi.useFakeTimers();
+    try {
+      let reads = 0;
+      const driver = fakeDriver({
+        content: async () => {
+          reads += 1;
+          return reads < 2
+            ? "<html><body></body></html>"
+            : "<html><body>Buy oat milk</body></html>";
+        },
+      });
+      const { exec } = await buildReal(driver);
+      const pending = exec.execute(
+        webExecutor.actions.waitFor({ textContains: "Buy oat milk", timeoutMs: 2_000 }),
+        ctx(),
+      );
+      await vi.runAllTimersAsync();
+      const outcome = await pending;
+      expect(outcome.status).toBe("completed");
+      expect(reads).toBe(2);
+      expect((outcome.raw as WebWaitForRaw).satisfied).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("requiresBOTHHalvesWhenTheWaitNamesASelectorAndATextContains", async () => {
-    const driver = fakeDriver({
-      waitForSelector: async () => true,
-      content: async () => "<html><body>nothing here</body></html>",
-    });
-    const { exec } = await buildReal(driver);
-    const outcome = await exec.execute(
-      webExecutor.actions.waitFor({
-        selector: "#present",
-        textContains: "never appears",
-        // More than one WAIT_POLL_INTERVAL_MS (250ms), so the text half polls at
-        // least once before the deadline; a shorter budget would pass without
-        // polling.
-        timeoutMs: 300,
-      }),
-      ctx(),
-    );
-    expect(outcome.status).toBe("timeout");
-    expect((outcome.raw as WebWaitForRaw).satisfied).toBe(false);
-    const err = (outcome.diagnostics ?? []).find((d) => d.code === "attest.web.timeout");
-    expect(err?.message).toContain("#present");
-    expect(err?.message).toContain("never appears");
+    vi.useFakeTimers();
+    try {
+      const driver = fakeDriver({
+        waitForSelector: async () => true,
+        content: async () => "<html><body>nothing here</body></html>",
+      });
+      const { exec } = await buildReal(driver);
+      const pending = exec.execute(
+        webExecutor.actions.waitFor({
+          selector: "#present",
+          textContains: "never appears",
+          // More than one WAIT_POLL_INTERVAL_MS (250ms), so the text half polls at
+          // least once before the deadline; a shorter budget would pass without
+          // polling.
+          timeoutMs: 300,
+        }),
+        ctx(),
+      );
+      await vi.runAllTimersAsync();
+      const outcome = await pending;
+      expect(outcome.status).toBe("timeout");
+      expect((outcome.raw as WebWaitForRaw).satisfied).toBe(false);
+      const err = (outcome.diagnostics ?? []).find((d) => d.code === "attest.web.timeout");
+      expect(err?.message).toContain("#present");
+      expect(err?.message).toContain("never appears");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("aSelectorWaitAgainstADriverWithoutWaitForSelectorFailsStructurally", async () => {
@@ -3082,19 +3111,26 @@ describe("web executor — waitFor hydrated condition", () => {
   });
 
   it("realHydratedWaitPollsTheDriversEvaluateUntilTheReactPropsExpandoAppears", async () => {
-    const { evaluate, expressions } = scriptedEvaluate([false, true]);
-    const driver = fakeDriver({ evaluate });
-    const { exec } = await buildReal(driver);
-    const outcome = await exec.execute(
-      webExecutor.actions.waitFor({ hydrated: "#submit", timeoutMs: 2_000 }),
-      ctx(),
-    );
-    expect(outcome.status).toBe("completed");
-    expect((outcome.raw as WebWaitForRaw).satisfied).toBe(true);
-    expect((outcome.raw as WebWaitForRaw).hydrated).toBe("#submit");
-    expect(expressions).toHaveLength(2);
-    expect(expressions[0]).toContain(JSON.stringify("#submit"));
-    expect(expressions[0]).toContain("__reactProps$");
+    vi.useFakeTimers();
+    try {
+      const { evaluate, expressions } = scriptedEvaluate([false, true]);
+      const driver = fakeDriver({ evaluate });
+      const { exec } = await buildReal(driver);
+      const pending = exec.execute(
+        webExecutor.actions.waitFor({ hydrated: "#submit", timeoutMs: 2_000 }),
+        ctx(),
+      );
+      await vi.runAllTimersAsync();
+      const outcome = await pending;
+      expect(outcome.status).toBe("completed");
+      expect((outcome.raw as WebWaitForRaw).satisfied).toBe(true);
+      expect((outcome.raw as WebWaitForRaw).hydrated).toBe("#submit");
+      expect(expressions).toHaveLength(2);
+      expect(expressions[0]).toContain(JSON.stringify("#submit"));
+      expect(expressions[0]).toContain("__reactProps$");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("theInPagePredicateMatchesOnlyAnElementCarryingReactsOwnPropsKey", async () => {
@@ -3116,76 +3152,104 @@ describe("web executor — waitFor hydrated condition", () => {
   });
 
   it("anUnmetHydratedWaitIsAPerActionTimeoutThatHonoursTimeoutMs", async () => {
-    const { evaluate, expressions } = scriptedEvaluate([false]);
-    const driver = fakeDriver({ evaluate });
-    const { exec } = await buildReal(driver);
-    const outcome = await exec.execute(
-      // Several 100ms poll intervals, so the wait polls more than once and stops
-      // at its own budget, not the 30s default.
-      webExecutor.actions.waitFor({ hydrated: "#never-hydrates", timeoutMs: 350 }),
-      ctx(),
-    );
-    expect(outcome.status).toBe("timeout");
-    expect((outcome.raw as WebWaitForRaw).satisfied).toBe(false);
-    expect(expressions.length).toBeGreaterThanOrEqual(2);
-    // The budget is read off the executor's own `waitedMs`, not a wall clock
-    // around the call: the clock also counts evidence capture, and an upper
-    // bound on it fails on a loaded CI box. A floor on `waitedMs` cannot.
-    expect((outcome.raw as WebWaitForRaw).waitedMs).toBeGreaterThanOrEqual(300);
-    const err = (outcome.diagnostics ?? []).find((d) => d.code === "attest.web.timeout");
-    expect(err?.message).toContain("within 350ms");
-    expect(err?.message).toContain("hydrated #never-hydrates");
-    expect(err?.message).toContain("native control");
-    expect(outcome.subAction?.failureMessage).toContain("hydrated #never-hydrates");
-    expect((outcome.evidence ?? []).some((r) => r.kind === "screenshot")).toBe(true);
+    vi.useFakeTimers();
+    try {
+      const { evaluate, expressions } = scriptedEvaluate([false]);
+      const driver = fakeDriver({ evaluate });
+      const { exec } = await buildReal(driver);
+      const pending = exec.execute(
+        // Several 100ms poll intervals, so the wait polls more than once and stops
+        // at its own budget, not the 30s default.
+        webExecutor.actions.waitFor({ hydrated: "#never-hydrates", timeoutMs: 350 }),
+        ctx(),
+      );
+      await vi.runAllTimersAsync();
+      const outcome = await pending;
+      expect(outcome.status).toBe("timeout");
+      expect((outcome.raw as WebWaitForRaw).satisfied).toBe(false);
+      expect(expressions.length).toBeGreaterThanOrEqual(2);
+      // The budget is read off the executor's own `waitedMs`, not a wall clock
+      // around the call: the clock also counts evidence capture, and an upper
+      // bound on it fails on a loaded CI box. A floor on `waitedMs` cannot.
+      expect((outcome.raw as WebWaitForRaw).waitedMs).toBeGreaterThanOrEqual(300);
+      const err = (outcome.diagnostics ?? []).find((d) => d.code === "attest.web.timeout");
+      expect(err?.message).toContain("within 350ms");
+      expect(err?.message).toContain("hydrated #never-hydrates");
+      expect(err?.message).toContain("native control");
+      expect(outcome.subAction?.failureMessage).toContain("hydrated #never-hydrates");
+      expect((outcome.evidence ?? []).some((r) => r.kind === "screenshot")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("aNavigationMidPollReAsksTheNewDocumentAndResolvesOnlyWhenItShowsTheHandlersBound", async () => {
-    const { evaluate, expressions } = scriptedEvaluate([new Error(DESTROYED_CONTEXT), true]);
-    const { exec } = await buildReal(fakeDriver({ evaluate }));
-    const outcome = await exec.execute(
-      webExecutor.actions.waitFor({ hydrated: "#submit", timeoutMs: 2_000 }),
-      ctx(),
-    );
-    expect(outcome.status).toBe("completed");
-    expect((outcome.raw as WebWaitForRaw).satisfied).toBe(true);
-    expect(expressions).toHaveLength(2);
-    expect((outcome.diagnostics ?? []).some((d) => d.code === "attest.web.timeout")).toBe(false);
+    vi.useFakeTimers();
+    try {
+      const { evaluate, expressions } = scriptedEvaluate([new Error(DESTROYED_CONTEXT), true]);
+      const { exec } = await buildReal(fakeDriver({ evaluate }));
+      const pending = exec.execute(
+        webExecutor.actions.waitFor({ hydrated: "#submit", timeoutMs: 2_000 }),
+        ctx(),
+      );
+      await vi.runAllTimersAsync();
+      const outcome = await pending;
+      expect(outcome.status).toBe("completed");
+      expect((outcome.raw as WebWaitForRaw).satisfied).toBe(true);
+      expect(expressions).toHaveLength(2);
+      expect((outcome.diagnostics ?? []).some((d) => d.code === "attest.web.timeout")).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("aNavigationOntoAPageThatNeverHydratesIsATimeoutNotAGreenRow", async () => {
-    const { evaluate, expressions } = scriptedEvaluate([new Error(DESTROYED_CONTEXT)]);
-    const { exec } = await buildReal(fakeDriver({ evaluate }));
-    const outcome = await exec.execute(
-      webExecutor.actions.waitFor({ hydrated: "#submit", timeoutMs: 250 }),
-      ctx(),
-    );
-    expect(outcome.status).toBe("timeout");
-    expect((outcome.raw as WebWaitForRaw).satisfied).toBe(false);
-    expect(expressions.length).toBeGreaterThanOrEqual(2);
-    const err = (outcome.diagnostics ?? []).find((d) => d.code === "attest.web.timeout");
-    expect(err?.message).toContain("hydrated #submit");
-    expect((outcome.evidence ?? []).some((r) => r.kind === "screenshot")).toBe(true);
+    vi.useFakeTimers();
+    try {
+      const { evaluate, expressions } = scriptedEvaluate([new Error(DESTROYED_CONTEXT)]);
+      const { exec } = await buildReal(fakeDriver({ evaluate }));
+      const pending = exec.execute(
+        webExecutor.actions.waitFor({ hydrated: "#submit", timeoutMs: 250 }),
+        ctx(),
+      );
+      await vi.runAllTimersAsync();
+      const outcome = await pending;
+      expect(outcome.status).toBe("timeout");
+      expect((outcome.raw as WebWaitForRaw).satisfied).toBe(false);
+      expect(expressions.length).toBeGreaterThanOrEqual(2);
+      const err = (outcome.diagnostics ?? []).find((d) => d.code === "attest.web.timeout");
+      expect(err?.message).toContain("hydrated #submit");
+      expect((outcome.evidence ?? []).some((r) => r.kind === "screenshot")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("aMainWorldNotReadyRejectionIsReAskedWithinTheBudgetNotReportedAsAFault", async () => {
-    // Understudy's wording when the new document committed but its main-world
-    // context was not announced in time. It is transient, so the poll asks again.
-    const { evaluate, expressions } = scriptedEvaluate([
-      new Error("main world not ready for frame 7A3F0C2E1B9D4E6F"),
-      true,
-    ]);
-    const { exec } = await buildReal(fakeDriver({ evaluate }));
-    const outcome = await exec.execute(
-      webExecutor.actions.waitFor({ hydrated: "#submit", timeoutMs: 2_000 }),
-      ctx(),
-    );
-    expect(outcome.status).toBe("completed");
-    expect((outcome.raw as WebWaitForRaw).satisfied).toBe(true);
-    expect(expressions).toHaveLength(2);
-    expect((outcome.diagnostics ?? []).some((d) => d.code === "attest.web.action-failed")).toBe(
-      false,
-    );
+    vi.useFakeTimers();
+    try {
+      // Understudy's wording when the new document committed but its main-world
+      // context was not announced in time. It is transient, so the poll asks again.
+      const { evaluate, expressions } = scriptedEvaluate([
+        new Error("main world not ready for frame 7A3F0C2E1B9D4E6F"),
+        true,
+      ]);
+      const { exec } = await buildReal(fakeDriver({ evaluate }));
+      const pending = exec.execute(
+        webExecutor.actions.waitFor({ hydrated: "#submit", timeoutMs: 2_000 }),
+        ctx(),
+      );
+      await vi.runAllTimersAsync();
+      const outcome = await pending;
+      expect(outcome.status).toBe("completed");
+      expect((outcome.raw as WebWaitForRaw).satisfied).toBe(true);
+      expect(expressions).toHaveLength(2);
+      expect((outcome.diagnostics ?? []).some((d) => d.code === "attest.web.action-failed")).toBe(
+        false,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("anyOtherEvaluateFaultIsAFailureNotAQuietCompletion", async () => {
@@ -3208,36 +3272,54 @@ describe("web executor — waitFor hydrated condition", () => {
   });
 
   it("hydratedCombinesWithSelectorUnderTheOneDeadlineAndTheMessageNamesBoth", async () => {
-    const { evaluate } = scriptedEvaluate([false]);
-    const driver = fakeDriver({ waitForSelector: async () => true, evaluate });
-    const { exec } = await buildReal(driver);
-    const outcome = await exec.execute(
-      webExecutor.actions.waitFor({ selector: "form", hydrated: "#submit", timeoutMs: 250 }),
-      ctx(),
-    );
-    expect(outcome.status).toBe("timeout");
-    const err = (outcome.diagnostics ?? []).find((d) => d.code === "attest.web.timeout");
-    expect(err?.message).toContain("selector form");
-    expect(err?.message).toContain("hydrated #submit");
+    vi.useFakeTimers();
+    try {
+      const { evaluate } = scriptedEvaluate([false]);
+      const driver = fakeDriver({ waitForSelector: async () => true, evaluate });
+      const { exec } = await buildReal(driver);
+      const pending = exec.execute(
+        webExecutor.actions.waitFor({ selector: "form", hydrated: "#submit", timeoutMs: 250 }),
+        ctx(),
+      );
+      await vi.runAllTimersAsync();
+      const outcome = await pending;
+      expect(outcome.status).toBe("timeout");
+      const err = (outcome.diagnostics ?? []).find((d) => d.code === "attest.web.timeout");
+      expect(err?.message).toContain("selector form");
+      expect(err?.message).toContain("hydrated #submit");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("hydratedCombinesWithTextContainsAndIsStillAskedOnceTheTextIsPresent", async () => {
-    // A satisfied text must fall through to the hydrated half, not return
-    // satisfied on its own.
-    const { evaluate } = scriptedEvaluate([false]);
-    const driver = fakeDriver({
-      content: async () => "<html><body><button id=submit>Sign in</button></body></html>",
-      evaluate,
-    });
-    const { exec } = await buildReal(driver);
-    const outcome = await exec.execute(
-      webExecutor.actions.waitFor({ textContains: "Sign in", hydrated: "#submit", timeoutMs: 250 }),
-      ctx(),
-    );
-    expect(outcome.status).toBe("timeout");
-    const err = (outcome.diagnostics ?? []).find((d) => d.code === "attest.web.timeout");
-    expect(err?.message).toContain("Sign in");
-    expect(err?.message).toContain("hydrated #submit");
+    vi.useFakeTimers();
+    try {
+      // A satisfied text must fall through to the hydrated half, not return
+      // satisfied on its own.
+      const { evaluate } = scriptedEvaluate([false]);
+      const driver = fakeDriver({
+        content: async () => "<html><body><button id=submit>Sign in</button></body></html>",
+        evaluate,
+      });
+      const { exec } = await buildReal(driver);
+      const pending = exec.execute(
+        webExecutor.actions.waitFor({
+          textContains: "Sign in",
+          hydrated: "#submit",
+          timeoutMs: 250,
+        }),
+        ctx(),
+      );
+      await vi.runAllTimersAsync();
+      const outcome = await pending;
+      expect(outcome.status).toBe("timeout");
+      const err = (outcome.diagnostics ?? []).find((d) => d.code === "attest.web.timeout");
+      expect(err?.message).toContain("Sign in");
+      expect(err?.message).toContain("hydrated #submit");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("aHydratedPollFaultAfterTheTextMatchedIsReportedNotSwallowedByAnEarlyReturn", async () => {
@@ -3375,18 +3457,25 @@ describe("web executor — waitFor gone condition", () => {
   });
 
   it("realGoneWaitPollsTheDriversEvaluateUntilNoVisibleMatchRemains", async () => {
-    // The card is on screen for two polls, then leaves.
-    const { evaluate, expressions } = scriptedEvaluate([false, false, true]);
-    const { exec } = await buildReal(fakeDriver({ evaluate }));
-    const outcome = await exec.execute(
-      webExecutor.actions.waitFor({ gone: CARD, timeoutMs: 2_000 }),
-      ctx(),
-    );
-    expect(outcome.status).toBe("completed");
-    expect((outcome.raw as WebWaitForRaw).satisfied).toBe(true);
-    expect((outcome.raw as WebWaitForRaw).gone).toBe(CARD);
-    expect(expressions).toHaveLength(3);
-    expect(expressions[0]).toContain(JSON.stringify(CARD));
+    vi.useFakeTimers();
+    try {
+      // The card is on screen for two polls, then leaves.
+      const { evaluate, expressions } = scriptedEvaluate([false, false, true]);
+      const { exec } = await buildReal(fakeDriver({ evaluate }));
+      const pending = exec.execute(
+        webExecutor.actions.waitFor({ gone: CARD, timeoutMs: 2_000 }),
+        ctx(),
+      );
+      await vi.runAllTimersAsync();
+      const outcome = await pending;
+      expect(outcome.status).toBe("completed");
+      expect((outcome.raw as WebWaitForRaw).satisfied).toBe(true);
+      expect((outcome.raw as WebWaitForRaw).gone).toBe(CARD);
+      expect(expressions).toHaveLength(3);
+      expect(expressions[0]).toContain(JSON.stringify(CARD));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("theInPagePredicateCountsOnlyAVisibleMatchAsStillThere", async () => {
@@ -3422,60 +3511,88 @@ describe("web executor — waitFor gone condition", () => {
   });
 
   it("anUnmetGoneWaitIsAPerActionTimeoutNamingTheStillVisibleMatch", async () => {
-    const { evaluate, expressions } = scriptedEvaluate([false]);
-    const { exec } = await buildReal(fakeDriver({ evaluate }));
-    const outcome = await exec.execute(
-      // Several 100ms poll intervals, so the wait polls more than once and stops
-      // at its own budget, not the 30s default.
-      webExecutor.actions.waitFor({ gone: "#card", timeoutMs: 250 }),
-      ctx(),
-    );
-    expect(outcome.status).toBe("timeout");
-    expect((outcome.raw as WebWaitForRaw).satisfied).toBe(false);
-    expect(expressions.length).toBeGreaterThanOrEqual(2);
-    const err = (outcome.diagnostics ?? []).find((d) => d.code === "attest.web.timeout");
-    expect(err?.message).toContain("gone #card");
-    expect(err?.message).toContain("still visible");
-    expect(outcome.subAction?.failureMessage).toContain("gone #card");
-    expect((outcome.evidence ?? []).some((r) => r.kind === "screenshot")).toBe(true);
+    vi.useFakeTimers();
+    try {
+      const { evaluate, expressions } = scriptedEvaluate([false]);
+      const { exec } = await buildReal(fakeDriver({ evaluate }));
+      const pending = exec.execute(
+        // Several 100ms poll intervals, so the wait polls more than once and stops
+        // at its own budget, not the 30s default.
+        webExecutor.actions.waitFor({ gone: "#card", timeoutMs: 250 }),
+        ctx(),
+      );
+      await vi.runAllTimersAsync();
+      const outcome = await pending;
+      expect(outcome.status).toBe("timeout");
+      expect((outcome.raw as WebWaitForRaw).satisfied).toBe(false);
+      expect(expressions.length).toBeGreaterThanOrEqual(2);
+      const err = (outcome.diagnostics ?? []).find((d) => d.code === "attest.web.timeout");
+      expect(err?.message).toContain("gone #card");
+      expect(err?.message).toContain("still visible");
+      expect(outcome.subAction?.failureMessage).toContain("gone #card");
+      expect((outcome.evidence ?? []).some((r) => r.kind === "screenshot")).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("aDestroyedContextReAsksTheNewDocumentAndResolvesWhenItShowsNoMatch", async () => {
-    const { evaluate, expressions } = scriptedEvaluate([new Error(DESTROYED_CONTEXT), true]);
-    const { exec } = await buildReal(fakeDriver({ evaluate }));
-    const outcome = await exec.execute(
-      webExecutor.actions.waitFor({ gone: "#card", timeoutMs: 2_000 }),
-      ctx(),
-    );
-    expect(outcome.status).toBe("completed");
-    expect((outcome.raw as WebWaitForRaw).satisfied).toBe(true);
-    expect(expressions).toHaveLength(2);
+    vi.useFakeTimers();
+    try {
+      const { evaluate, expressions } = scriptedEvaluate([new Error(DESTROYED_CONTEXT), true]);
+      const { exec } = await buildReal(fakeDriver({ evaluate }));
+      const pending = exec.execute(
+        webExecutor.actions.waitFor({ gone: "#card", timeoutMs: 2_000 }),
+        ctx(),
+      );
+      await vi.runAllTimersAsync();
+      const outcome = await pending;
+      expect(outcome.status).toBe("completed");
+      expect((outcome.raw as WebWaitForRaw).satisfied).toBe(true);
+      expect(expressions).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("aDestroyedContextIsNotADisappearanceWhenTheNewDocumentStillShowsTheMatch", async () => {
-    const { evaluate, expressions } = scriptedEvaluate([new Error(DESTROYED_CONTEXT), false]);
-    const { exec } = await buildReal(fakeDriver({ evaluate }));
-    const outcome = await exec.execute(
-      webExecutor.actions.waitFor({ gone: "#card", timeoutMs: 250 }),
-      ctx(),
-    );
-    expect(outcome.status).toBe("timeout");
-    expect((outcome.raw as WebWaitForRaw).satisfied).toBe(false);
-    expect(expressions.length).toBeGreaterThanOrEqual(2);
+    vi.useFakeTimers();
+    try {
+      const { evaluate, expressions } = scriptedEvaluate([new Error(DESTROYED_CONTEXT), false]);
+      const { exec } = await buildReal(fakeDriver({ evaluate }));
+      const pending = exec.execute(
+        webExecutor.actions.waitFor({ gone: "#card", timeoutMs: 250 }),
+        ctx(),
+      );
+      await vi.runAllTimersAsync();
+      const outcome = await pending;
+      expect(outcome.status).toBe("timeout");
+      expect((outcome.raw as WebWaitForRaw).satisfied).toBe(false);
+      expect(expressions.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("aDestroyedContextWithNoBudgetLeftReportsATimeoutNeverADisappearance", async () => {
-    const { evaluate, expressions } = scriptedEvaluate([new Error(DESTROYED_CONTEXT)]);
-    const { exec } = await buildReal(fakeDriver({ evaluate }));
-    const outcome = await exec.execute(
-      webExecutor.actions.waitFor({ gone: "#card", timeoutMs: 250 }),
-      ctx(),
-    );
-    expect(outcome.status).toBe("timeout");
-    expect((outcome.raw as WebWaitForRaw).satisfied).toBe(false);
-    expect(expressions.length).toBeGreaterThanOrEqual(2);
-    const err = (outcome.diagnostics ?? []).find((d) => d.code === "attest.web.timeout");
-    expect(err?.message).toContain("gone #card");
+    vi.useFakeTimers();
+    try {
+      const { evaluate, expressions } = scriptedEvaluate([new Error(DESTROYED_CONTEXT)]);
+      const { exec } = await buildReal(fakeDriver({ evaluate }));
+      const pending = exec.execute(
+        webExecutor.actions.waitFor({ gone: "#card", timeoutMs: 250 }),
+        ctx(),
+      );
+      await vi.runAllTimersAsync();
+      const outcome = await pending;
+      expect(outcome.status).toBe("timeout");
+      expect((outcome.raw as WebWaitForRaw).satisfied).toBe(false);
+      expect(expressions.length).toBeGreaterThanOrEqual(2);
+      const err = (outcome.diagnostics ?? []).find((d) => d.code === "attest.web.timeout");
+      expect(err?.message).toContain("gone #card");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("aGoneWaitAgainstADriverWithoutEvaluateFailsStructurally", async () => {
@@ -3487,34 +3604,52 @@ describe("web executor — waitFor gone condition", () => {
   });
 
   it("goneCombinesWithSelectorUnderTheOneDeadlineAndTheMessageNamesBoth", async () => {
-    const { evaluate } = scriptedEvaluate([false]);
-    const driver = fakeDriver({ waitForSelector: async () => true, evaluate });
-    const { exec } = await buildReal(driver);
-    const outcome = await exec.execute(
-      webExecutor.actions.waitFor({ selector: "#next-step", gone: "#card", timeoutMs: 250 }),
-      ctx(),
-    );
-    expect(outcome.status).toBe("timeout");
-    const err = (outcome.diagnostics ?? []).find((d) => d.code === "attest.web.timeout");
-    expect(err?.message).toContain("selector #next-step");
-    expect(err?.message).toContain("gone #card");
+    vi.useFakeTimers();
+    try {
+      const { evaluate } = scriptedEvaluate([false]);
+      const driver = fakeDriver({ waitForSelector: async () => true, evaluate });
+      const { exec } = await buildReal(driver);
+      const pending = exec.execute(
+        webExecutor.actions.waitFor({ selector: "#next-step", gone: "#card", timeoutMs: 250 }),
+        ctx(),
+      );
+      await vi.runAllTimersAsync();
+      const outcome = await pending;
+      expect(outcome.status).toBe("timeout");
+      const err = (outcome.diagnostics ?? []).find((d) => d.code === "attest.web.timeout");
+      expect(err?.message).toContain("selector #next-step");
+      expect(err?.message).toContain("gone #card");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("goneCombinesWithTextContainsAndIsStillAskedOnceTheTextIsPresent", async () => {
-    const { evaluate } = scriptedEvaluate([false]);
-    const driver = fakeDriver({
-      content: async () => "<html><body><h1>Welcome back</h1><div id=card></div></body></html>",
-      evaluate,
-    });
-    const { exec } = await buildReal(driver);
-    const outcome = await exec.execute(
-      webExecutor.actions.waitFor({ textContains: "Welcome back", gone: "#card", timeoutMs: 250 }),
-      ctx(),
-    );
-    expect(outcome.status).toBe("timeout");
-    const err = (outcome.diagnostics ?? []).find((d) => d.code === "attest.web.timeout");
-    expect(err?.message).toContain("Welcome back");
-    expect(err?.message).toContain("gone #card");
+    vi.useFakeTimers();
+    try {
+      const { evaluate } = scriptedEvaluate([false]);
+      const driver = fakeDriver({
+        content: async () => "<html><body><h1>Welcome back</h1><div id=card></div></body></html>",
+        evaluate,
+      });
+      const { exec } = await buildReal(driver);
+      const pending = exec.execute(
+        webExecutor.actions.waitFor({
+          textContains: "Welcome back",
+          gone: "#card",
+          timeoutMs: 250,
+        }),
+        ctx(),
+      );
+      await vi.runAllTimersAsync();
+      const outcome = await pending;
+      expect(outcome.status).toBe("timeout");
+      const err = (outcome.diagnostics ?? []).find((d) => d.code === "attest.web.timeout");
+      expect(err?.message).toContain("Welcome back");
+      expect(err?.message).toContain("gone #card");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("aGonePollFaultAfterTheTextMatchedIsReportedNotSwallowedByAnEarlyReturn", async () => {
@@ -3626,35 +3761,49 @@ describe("web executor — waitFor through the shuru guest's real driver handle"
   }
 
   it("aGoneWaitPollsTheUnderstudyPageThroughTheLeasedHandleUntilNoMatchShows", async () => {
-    // The seam must let the context-unavailable rejection through unwrapped; a
-    // rewrapped one would turn the re-ask into a reported fault.
-    const { page, expressions } = understudyPage([false, new Error(DESTROYED_CONTEXT), true]);
-    const { exec } = await buildReal(driverHandleFor(stagehandHalf, page));
-    const outcome = await exec.execute(
-      webExecutor.actions.waitFor({ gone: CARD, timeoutMs: 2_000 }),
-      ctx(),
-    );
-    expect(outcome.status, SEAM_GAP).toBe("completed");
-    expect((outcome.raw as WebWaitForRaw).satisfied).toBe(true);
-    expect((outcome.raw as WebWaitForRaw).gone).toBe(CARD);
-    expect(expressions).toHaveLength(3);
-    for (const expression of expressions) {
-      expect(expression).toContain("querySelectorAll");
-      expect(expression).toContain(JSON.stringify(CARD));
+    vi.useFakeTimers();
+    try {
+      // The seam must let the context-unavailable rejection through unwrapped; a
+      // rewrapped one would turn the re-ask into a reported fault.
+      const { page, expressions } = understudyPage([false, new Error(DESTROYED_CONTEXT), true]);
+      const { exec } = await buildReal(driverHandleFor(stagehandHalf, page));
+      const pending = exec.execute(
+        webExecutor.actions.waitFor({ gone: CARD, timeoutMs: 2_000 }),
+        ctx(),
+      );
+      await vi.runAllTimersAsync();
+      const outcome = await pending;
+      expect(outcome.status, SEAM_GAP).toBe("completed");
+      expect((outcome.raw as WebWaitForRaw).satisfied).toBe(true);
+      expect((outcome.raw as WebWaitForRaw).gone).toBe(CARD);
+      expect(expressions).toHaveLength(3);
+      for (const expression of expressions) {
+        expect(expression).toContain("querySelectorAll");
+        expect(expression).toContain(JSON.stringify(CARD));
+      }
+    } finally {
+      vi.useRealTimers();
     }
   });
 
   it("aHydratedWaitPollsTheUnderstudyPageThroughTheLeasedHandleUntilTheHandlersBind", async () => {
-    const { page, expressions } = understudyPage([false, true]);
-    const { exec } = await buildReal(driverHandleFor(stagehandHalf, page));
-    const outcome = await exec.execute(
-      webExecutor.actions.waitFor({ hydrated: "#submit", timeoutMs: 2_000 }),
-      ctx(),
-    );
-    expect(outcome.status, SEAM_GAP).toBe("completed");
-    expect((outcome.raw as WebWaitForRaw).satisfied).toBe(true);
-    expect(expressions).toHaveLength(2);
-    for (const expression of expressions) expect(expression).toContain("__reactProps$");
+    vi.useFakeTimers();
+    try {
+      const { page, expressions } = understudyPage([false, true]);
+      const { exec } = await buildReal(driverHandleFor(stagehandHalf, page));
+      const pending = exec.execute(
+        webExecutor.actions.waitFor({ hydrated: "#submit", timeoutMs: 2_000 }),
+        ctx(),
+      );
+      await vi.runAllTimersAsync();
+      const outcome = await pending;
+      expect(outcome.status, SEAM_GAP).toBe("completed");
+      expect((outcome.raw as WebWaitForRaw).satisfied).toBe(true);
+      expect(expressions).toHaveLength(2);
+      for (const expression of expressions) expect(expression).toContain("__reactProps$");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -7161,33 +7310,47 @@ describe("web executor — settled, overlay-free evidence screenshots", () => {
   });
 
   it("takesTheScreenshotOnlyAfterAFiniteAnimationEnds", async () => {
-    const log: string[] = [];
-    const { exec } = await buildReal(
-      fakeDriver({
-        capture: scriptedPage([{ animating: 1 }, { animating: 1 }, { animating: 0 }], log),
-        screenshot: shot(log),
-      }),
-    );
-    const outcome = await exec.execute(webExecutor.actions.act("open the consent card"), ctx());
-    expect(outcome.status).toBe("completed");
-    expect(log).toEqual(["hide", "settle", "settle", "settle", "screenshot", "restore"]);
-    expect(unsettled(outcome)).toEqual([]);
+    vi.useFakeTimers();
+    try {
+      const log: string[] = [];
+      const { exec } = await buildReal(
+        fakeDriver({
+          capture: scriptedPage([{ animating: 1 }, { animating: 1 }, { animating: 0 }], log),
+          screenshot: shot(log),
+        }),
+      );
+      const pending = exec.execute(webExecutor.actions.act("open the consent card"), ctx());
+      await vi.runAllTimersAsync();
+      const outcome = await pending;
+      expect(outcome.status).toBe("completed");
+      expect(log).toEqual(["hide", "settle", "settle", "settle", "screenshot", "restore"]);
+      expect(unsettled(outcome)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("waitsForTheNetworkToGoQuietBeforeTheScreenshot", async () => {
-    const log: string[] = [];
-    let quietReads = 0;
-    const { exec } = await buildReal(
-      fakeDriver({
-        capture: scriptedPage([{}], log),
-        // In flight for the first two looks, then quiet well past the window.
-        networkQuietMs: () => (++quietReads <= 2 ? 0 : 1_000),
-        screenshot: shot(log),
-      }),
-    );
-    const outcome = await exec.execute(webExecutor.actions.goto("/team"), ctx());
-    expect(log).toEqual(["hide", "settle", "settle", "settle", "screenshot", "restore"]);
-    expect(unsettled(outcome)).toEqual([]);
+    vi.useFakeTimers();
+    try {
+      const log: string[] = [];
+      let quietReads = 0;
+      const { exec } = await buildReal(
+        fakeDriver({
+          capture: scriptedPage([{}], log),
+          // In flight for the first two looks, then quiet well past the window.
+          networkQuietMs: () => (++quietReads <= 2 ? 0 : 1_000),
+          screenshot: shot(log),
+        }),
+      );
+      const pending = exec.execute(webExecutor.actions.goto("/team"), ctx());
+      await vi.runAllTimersAsync();
+      const outcome = await pending;
+      expect(log).toEqual(["hide", "settle", "settle", "settle", "screenshot", "restore"]);
+      expect(unsettled(outcome)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([
@@ -7517,26 +7680,33 @@ describe("web executor — settled, overlay-free evidence screenshots", () => {
   });
 
   it("takesNoScreenshotButStillRestoresWhenTheInvocationAbortsMidSettle", async () => {
-    const controller = new AbortController();
-    const log: string[] = [];
-    const page = scriptedPage([{ busy: 1 }], log);
-    let reads = 0;
-    const { exec } = await buildReal(
-      fakeDriver({
-        capture: async (expression) => {
-          if (expression.includes("getAnimations") && ++reads === 2) controller.abort();
-          return page(expression);
-        },
-        screenshot: shot(log),
-      }),
-    );
-    const outcome = await exec.execute(webExecutor.actions.goto("/team"), ctx(controller.signal));
-    // The aborted outcome returns at once; the abandoned capture path then
-    // stops at its next look and still hands the page back.
-    await vi.waitFor(() => expect(log.at(-1)).toBe("restore"));
-    expect(log).not.toContain("screenshot");
-    expect(outcome.evidence ?? []).toEqual([]);
-    expect(unsettled(outcome)).toEqual([]);
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const log: string[] = [];
+      const page = scriptedPage([{ busy: 1 }], log);
+      let reads = 0;
+      const { exec } = await buildReal(
+        fakeDriver({
+          capture: async (expression) => {
+            if (expression.includes("getAnimations") && ++reads === 2) controller.abort();
+            return page(expression);
+          },
+          screenshot: shot(log),
+        }),
+      );
+      const pending = exec.execute(webExecutor.actions.goto("/team"), ctx(controller.signal));
+      await vi.runAllTimersAsync();
+      const outcome = await pending;
+      // The aborted outcome returns at once; the abandoned capture path then
+      // stops at its next look and still hands the page back.
+      expect(log.at(-1)).toBe("restore");
+      expect(log).not.toContain("screenshot");
+      expect(outcome.evidence ?? []).toEqual([]);
+      expect(unsettled(outcome)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -8000,19 +8170,32 @@ describe("web executor — views", () => {
   });
 
   it("eachViewStartsFromTheDeviceProfileNotFromTheViewBeforeIt", async () => {
-    const calls: Array<string | null> = [];
-    const { exec } = await buildReal(
-      fakeDriver({
-        emulateView: async (view) => {
-          calls.push(view);
-        },
-        pageFacts: async () => FACTS,
-        evaluate: async () => true,
-      }),
-      { browser: { runOn: ["desktop"], views: ["dark", "wide"] } },
-    );
-    await exec.execute(webExecutor.actions.goto("/home"), ctx());
-    // a restore between the views keeps "wide" from inheriting "dark", whatever the array order
-    expect(calls).toEqual(["dark", null, "wide", null]);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const calls: Array<string | null> = [];
+      const { exec } = await buildReal(
+        fakeDriver({
+          emulateView: async (view) => {
+            calls.push(view);
+          },
+          pageFacts: async () => FACTS,
+          evaluate: async () => true,
+        }),
+        { browser: { runOn: ["desktop"], views: ["dark", "wide"] } },
+      );
+      let done = false;
+      const pending = exec.execute(webExecutor.actions.goto("/home"), ctx()).finally(() => {
+        done = true;
+      });
+      while (!done) {
+        if (vi.getTimerCount() > 0) await vi.advanceTimersByTimeAsync(200);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      await pending;
+      // a restore between the views keeps "wide" from inheriting "dark", whatever the array order
+      expect(calls).toEqual(["dark", null, "wide", null]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
