@@ -410,18 +410,28 @@ const EXPECTED_PATHS = [
 let paths: string[];
 let modes: Record<string, number>;
 let tmp: string;
-let distCliMtimeBeforePack: number;
-let distCliMtimeAfterPack: number;
+let distCliMtimeBeforePack: number | undefined;
+let distCliMtimeAfterPack: number | undefined;
+
+function distCliMtimeOrUndefined(): number | undefined {
+  try {
+    return statSync(join(repoRoot, "dist", "cli.js")).mtimeMs;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw err;
+  }
+}
 
 beforeAll(() => {
   tmp = mkdtempSync(join(tmpdir(), "attest-pack-"));
-  // Capture dist/cli.js mtime around the single packTarball run so the
-  // non-rewrite guard proves the same invariant without a second full build.
-  distCliMtimeBeforePack = statSync(join(repoRoot, "dist", "cli.js")).mtimeMs;
+  // Capture dist/cli.js mtime (or absence on a clean checkout) around the
+  // single packTarball run so the non-rewrite guard proves the same invariant
+  // without a second full build or failing beforeAll when dist/ is absent.
+  distCliMtimeBeforePack = distCliMtimeOrUndefined();
   // packTarball builds into a staging copy, so the manifest reflects current
   // src even when a stale dist/ is on disk.
   ({ paths, modes } = packTarball(repoRoot, tmp));
-  distCliMtimeAfterPack = statSync(join(repoRoot, "dist", "cli.js")).mtimeMs;
+  distCliMtimeAfterPack = distCliMtimeOrUndefined();
   // 130s is a wedge detector, not a performance budget: the staged build plus
   // `npm pack` has been measured near 90s on a cold, loaded CI runner.
 }, 130_000);
