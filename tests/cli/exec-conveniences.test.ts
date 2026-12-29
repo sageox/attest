@@ -738,20 +738,19 @@ ${fence}
 `,
         );
         await compiled(dir);
-        const [everything, suite, rerun] = await Promise.all([
-          // Control: selected, it does block the run.
-          runCli(dir, ["exec"]),
-          runCli(dir, ["exec", "--suite", "casey"]),
-          runCli(dir, ["exec", "--rerun", firstRun]),
-        ]);
+        // Control: selected, it does block the run.
+        const everything = await runCli(dir, ["exec"]);
         expect(everything.status).toBe(2);
         expect(everything.stderr).toContain("fails the RunPlan v1 contract");
 
+        // Run sequentially: both `exec` calls materialize into the same `.attest/cache/bundle`.
+        const suite = await runCli(dir, ["exec", "--suite", "casey"]);
         expect(suite.status, suite.stderr).toBe(0);
         expect(reportOf(dir, finalRun(suite)).scenarios.map((s) => s.report.scenario)).toEqual([
           CASEY,
         ]);
 
+        const rerun = await runCli(dir, ["exec", "--rerun", firstRun]);
         expect(rerun.status, rerun.stderr).toBe(0);
         expect(
           reportOf(dir, finalRun(rerun))
