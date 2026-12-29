@@ -215,10 +215,15 @@ describe("a response cursor's budgets", () => {
     const watch = createResponseWatch();
     const cursor = watch.begin(REACT);
     const waiting = cursor.wait(100, signal());
-    const long = `https://app.example/${"x".repeat(100_000)}`;
-    for (let i = 0; i < 10_000; i += 1)
+    // Enough requests to overflow both OTHER_IN_FLIGHT_CAP and SEEN_CAP
+    // several times without parsing a gigabyte of synthetic URLs.
+    const floodCount = OTHER_IN_FLIGHT_CAP * 4;
+    const long = `https://app.example/${"x".repeat(CAPTURED_URL_MAX * 2)}`;
+    for (let i = 0; i < floodCount - 1; i += 1)
       watch.requestWillBeSent(sent(`p${i}`, `${long}/${i}`, "GET"));
-    watch.responseReceived(answered("p9999", 200));
+    const huge = `https://app.example/${"x".repeat(100_000)}/${floodCount - 1}`;
+    watch.requestWillBeSent(sent(`p${floodCount - 1}`, huge, "GET"));
+    watch.responseReceived(answered(`p${floodCount - 1}`, 200));
     await vi.advanceTimersByTimeAsync(100);
     const answer = await waiting;
     expect(answer.matched).toBe(false);

@@ -410,12 +410,28 @@ const EXPECTED_PATHS = [
 let paths: string[];
 let modes: Record<string, number>;
 let tmp: string;
+let distCliMtimeBeforePack: number | undefined;
+let distCliMtimeAfterPack: number | undefined;
+
+function distCliMtimeOrUndefined(): number | undefined {
+  try {
+    return statSync(join(repoRoot, "dist", "cli.js")).mtimeMs;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw err;
+  }
+}
 
 beforeAll(() => {
   tmp = mkdtempSync(join(tmpdir(), "attest-pack-"));
+  // Capture dist/cli.js mtime (or absence on a clean checkout) around the
+  // single packTarball run so the non-rewrite guard proves the same invariant
+  // without a second full build or failing beforeAll when dist/ is absent.
+  distCliMtimeBeforePack = distCliMtimeOrUndefined();
   // packTarball builds into a staging copy, so the manifest reflects current
   // src even when a stale dist/ is on disk.
   ({ paths, modes } = packTarball(repoRoot, tmp));
+  distCliMtimeAfterPack = distCliMtimeOrUndefined();
   // 130s is a wedge detector, not a performance budget: the staged build plus
   // `npm pack` has been measured near 90s on a cold, loaded CI runner.
 }, 130_000);
@@ -432,16 +448,8 @@ describe("pack guard: tarball contents", () => {
   it("packingNeverRewritesTheSharedDistOtherSuitesAreExecuting", () => {
     // Other suites spawn `node dist/cli.js` in parallel; a build that rewrote
     // dist/ in place would have them import half-written modules.
-    const before = statSync(join(repoRoot, "dist", "cli.js")).mtimeMs;
-    const scratch = mkdtempSync(join(tmpdir(), "attest-pack-notouch-"));
-    try {
-      packTarball(repoRoot, scratch);
-      expect(statSync(join(repoRoot, "dist", "cli.js")).mtimeMs).toBe(before);
-    } finally {
-      rmSync(scratch, { recursive: true, force: true });
-    }
-    // Runs a second full staged build-and-pack.
-  }, 130_000);
+    expect(distCliMtimeAfterPack).toBe(distCliMtimeBeforePack);
+  });
 
   it("shipsNoSourceMaps: the published dashboard bundle carries no map", () => {
     expect(paths.filter((p) => p.endsWith(".map"))).toEqual([]);

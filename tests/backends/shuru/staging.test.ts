@@ -27,7 +27,10 @@ import type { SessionFile } from "../../../src/index.js";
 import { makeManifest } from "../../runtime/harness.js";
 
 const cleanup: Array<() => void> = [];
+let sharedStagingRoot: string | undefined;
+
 afterAll(() => {
+  discardSharedStaging();
   for (const fn of cleanup) fn();
 });
 
@@ -35,6 +38,11 @@ function tempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
+}
+
+function getSharedStagingRoot(): string {
+  sharedStagingRoot ??= tempDir("shuru-staging-shared-");
+  return sharedStagingRoot;
 }
 
 const BUNDLE_FILES: SessionFile[] = [
@@ -55,8 +63,10 @@ function stage(files: readonly SessionFile[] = BUNDLE_FILES, realBrowser = false
     sessionId: "stage-test",
     files,
     // The adapter's runtime is derived inside stageSession, so these tests
-    // stage the real `dist/`, which the `pretest` hook builds.
-    stagingRoot: tempDir("shuru-staging-"),
+    // stage the real `dist/`, which the `pretest` hook builds. Reusing one
+    // stagingRoot across read-only tests lets stageSession share the lean and
+    // browser runtime closures instead of recopying thousands of files per test.
+    stagingRoot: getSharedStagingRoot(),
     sessionDir: "/attest/session",
     descriptorFilename: "session.json",
     realBrowser,
@@ -273,7 +283,7 @@ describe("one staged runtime per process, shared by its sessions", () => {
   });
 
   it("keepsTheBrowserRuntimeApartFromTheLeanOne", () => {
-    const root = tempDir("shuru-variants-");
+    const root = getSharedStagingRoot();
     const lean = stageIn(root, "sid-lean");
     const browser = stageIn(root, "sid-browser", true);
     expect(browser.runtimeDir).not.toBe(lean.runtimeDir);
