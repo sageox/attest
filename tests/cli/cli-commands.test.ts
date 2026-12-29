@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   appendFileSync,
   chmodSync,
@@ -17,7 +17,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { initCommand } from "../../src/cli/init.js";
 import { PlanArtifactSchema, sha256ContentHashForFile } from "../../src/compiler/index.js";
@@ -53,20 +53,49 @@ const webFixture = fileURLToPath(new URL("../fixtures/cli-web-app/", import.meta
 const gangFixture = fileURLToPath(new URL("../fixtures/cli-gang-app/", import.meta.url));
 const noBackendFixture = fileURLToPath(new URL("../fixtures/no-backend-app/", import.meta.url));
 
-let stageRoot: string;
+// Shared read-only templates compiled once in beforeAll so individual tests
+// don't repeat identical `compile` / baseline `exec` subprocesses.
+let templateRoot: string;
+let compiledTemplates: Map<string, string>;
+let executedBoardTemplate: { dir: string; runName: string };
+const createdDirs: string[] = [];
 
-// Symlinks `@sageox/attest` to the repo so the fixture resolves the framework by its published
-// specifier while running the current build.
-function stage(fixtureDir: string): string {
-  const dir = mkdtempSync(join(stageRoot, "proj-"));
+function makeTempDir(prefix = "attest-cli-"): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  createdDirs.push(dir);
+  return dir;
+}
+
+function stageInto(fixtureDir: string, dir: string): string {
   cpSync(fixtureDir, dir, { recursive: true });
   mkdirSync(join(dir, "node_modules", "@sageox"), { recursive: true });
   symlinkSync(repoRoot, join(dir, "node_modules", "@sageox", "attest"), "dir");
   return dir;
 }
 
+// Symlinks `@sageox/attest` to the repo so the fixture resolves the framework by its published
+// specifier while running the current build.
+function stage(fixtureDir: string, parentDir?: string): string {
+  const dir = parentDir ? mkdtempSync(join(parentDir, "proj-")) : makeTempDir("attest-cli-proj-");
+  return stageInto(fixtureDir, dir);
+}
+
+function stageCompiled(fixtureDir: string): string {
+  const tpl = compiledTemplates.get(fixtureDir);
+  if (tpl === undefined) throw new Error(`no compiled template for ${fixtureDir}`);
+  const dir = makeTempDir("attest-cli-proj-");
+  cpSync(tpl, dir, { recursive: true, verbatimSymlinks: true });
+  return dir;
+}
+
+function stageExecutedBoard(): { dir: string; runDir: string } {
+  const dir = makeTempDir("attest-cli-proj-");
+  cpSync(executedBoardTemplate.dir, dir, { recursive: true, verbatimSymlinks: true });
+  return { dir, runDir: join(dir, ".attest", "runs", executedBoardTemplate.runName) };
+}
+
 function stageEmpty(): string {
-  const dir = mkdtempSync(join(stageRoot, "empty-"));
+  const dir = makeTempDir("attest-cli-empty-");
   mkdirSync(join(dir, "node_modules", "@sageox"), { recursive: true });
   symlinkSync(repoRoot, join(dir, "node_modules", "@sageox", "attest"), "dir");
   return dir;
@@ -89,24 +118,42 @@ interface CliResult {
   stderr: string;
 }
 
-// `spawnSync`, not `execFileSync`: the throwing variant returns stderr only on failure, and
-// some cases assert on the stderr of a command that succeeds.
-function runCli(dir: string, args: string[], env: Record<string, string> = {}): CliResult {
-  const result = spawnSync("node", [cliEntry, ...args], {
-    cwd: dir,
-    encoding: "utf8",
-    timeout: 60_000,
-    env: { ...process.env, ...env },
+// Async `spawn` rather than `spawnSync` so concurrent tests overlap child processes across cores.
+function runCli(dir: string, args: string[], env: Record<string, string> = {}): Promise<CliResult> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("node", [cliEntry, ...args], {
+      cwd: dir,
+      env: { ...process.env, ...env },
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error(`attest ${args.join(" ")} timed out after 60s`));
+    }, 60_000);
+    child.once("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      resolve({ status: code ?? -1, stdout, stderr });
+    });
   });
-  return {
-    status: result.status ?? -1,
-    stdout: result.stdout ?? "",
-    stderr: result.stderr ?? "",
-  };
 }
 
-function runCliOk(dir: string, args: string[], env: Record<string, string> = {}): CliResult {
-  const result = runCli(dir, args, env);
+async function runCliOk(
+  dir: string,
+  args: string[],
+  env: Record<string, string> = {},
+): Promise<CliResult> {
+  const result = await runCli(dir, args, env);
   if (result.status !== 0) {
     throw new Error(
       `attest ${args.join(" ")} exited ${result.status}\n--- stderr ---\n${result.stderr}\n--- stdout ---\n${result.stdout}`,
@@ -130,24 +177,48 @@ function reportPathOf(result: CliResult): string {
   return (match as RegExpMatchArray)[1];
 }
 
-beforeEach(() => {
-  stageRoot = mkdtempSync(join(tmpdir(), "attest-cli-"));
+beforeAll(async () => {
+  templateRoot = mkdtempSync(join(tmpdir(), "attest-cli-tpl-"));
+  const fixtures = [
+    ["board", boardFixture],
+    ["web", webFixture],
+    ["gang", gangFixture],
+  ] as const;
+  compiledTemplates = new Map();
+  await Promise.all(
+    fixtures.map(async ([name, fixtureDir]) => {
+      const dir = join(templateRoot, `compiled-${name}`);
+      stageInto(fixtureDir, dir);
+      await runCliOk(dir, ["compile"]);
+      compiledTemplates.set(fixtureDir, dir);
+    }),
+  );
+  const execDir = join(templateRoot, "executed-board");
+  cpSync(compiledTemplates.get(boardFixture) as string, execDir, {
+    recursive: true,
+    verbatimSymlinks: true,
+  });
+  const execRes = await runCliOk(execDir, ["exec"]);
+  executedBoardTemplate = { dir: execDir, runName: basename(dirname(reportPathOf(execRes))) };
 });
 
-afterEach(() => {
-  rmSync(stageRoot, { recursive: true, force: true });
+afterAll(() => {
+  rmSync(templateRoot, { recursive: true, force: true });
+  for (const dir of createdDirs) {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
-describe("attest CLI porcelain", () => {
-  it("compileEmitsArtifactsAndManifest: compile exits 0 and names the emitted paths", () => {
+describe.concurrent("attest CLI porcelain", () => {
+  it("compileEmitsArtifactsAndManifest: compile exits 0 and names the emitted paths", async () => {
     const dir = stage(boardFixture);
-    const result = runCli(dir, ["compile"]);
+    const result = await runCli(dir, ["compile"]);
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("compiled compiled/greeting.plan.json");
     expect(result.stdout).toContain("manifest compiled/selection.manifest.json");
   });
 
-  it("compile warns about every unmatched scenario while retaining the matched selection", () => {
+  it("compile warns about every unmatched scenario while retaining the matched selection", async () => {
     const dir = stage(boardFixture);
     appendFileSync(
       join(dir, "acceptance/features/greeting.feature"),
@@ -163,7 +234,7 @@ describe("attest CLI porcelain", () => {
     When Casey confirms with a passkey
 `,
     );
-    const result = runCliOk(dir, ["compile"]);
+    const result = await runCliOk(dir, ["compile"]);
     expect(result.stderr).toContain("WARNING: 2 scenario(s) excluded");
     expect(result.stderr).toContain(
       'features/greeting.feature: scenario "Missing email alias" excluded (unmatched-step): "Casey changes her email"',
@@ -191,9 +262,8 @@ describe("attest CLI porcelain", () => {
 
   it.each([false, true])(
     "strict compile refuses unmatched exclusions before writing (existing artifacts: %s)",
-    (existing) => {
-      const dir = stage(boardFixture);
-      if (existing) runCliOk(dir, ["compile"]);
+    async (existing) => {
+      const dir = existing ? stageCompiled(boardFixture) : stage(boardFixture);
       const compiledDir = join(dir, "acceptance/compiled");
       const oldFiles = existing
         ? new Map(
@@ -207,7 +277,7 @@ describe("attest CLI porcelain", () => {
     When Casey changes her email
 `,
       );
-      const result = runCli(dir, ["compile", "--strict"]);
+      const result = await runCli(dir, ["compile", "--strict"]);
       expect(result.status).toBe(2);
       expect(result.stderr).toContain("strict compilation failed");
       expect(result.stderr).toContain(
@@ -226,7 +296,7 @@ describe("attest CLI porcelain", () => {
     },
   );
 
-  it("strict compile preserves configured pending and wip exclusions", () => {
+  it("strict compile preserves configured pending and wip exclusions", async () => {
     const dir = stage(boardFixture);
     const app = join(dir, "attest.server.ts");
     writeFileSync(
@@ -248,7 +318,7 @@ describe("attest CLI porcelain", () => {
     When Casey changes her email
 `,
     );
-    const result = runCliOk(dir, ["compile", "--strict"]);
+    const result = await runCliOk(dir, ["compile", "--strict"]);
     expect(result.stderr).toBe("");
     expect(result.stdout).toContain("scenarios: 1 selected, 2 excluded (2 by tag, 0 unmatched)");
     const artifact = PlanArtifactSchema.parse(
@@ -261,7 +331,7 @@ describe("attest CLI porcelain", () => {
     ]);
   });
 
-  it("compile rejects invalid alias structure with its source path", () => {
+  it("compile rejects invalid alias structure with its source path", async () => {
     const dir = stage(boardFixture);
     const doc = join(dir, "acceptance/business-actions/post-greeting.md");
     writeFileSync(
@@ -272,7 +342,7 @@ aliases:
 ---
 `,
     );
-    const result = runCli(dir, ["compile"]);
+    const result = await runCli(dir, ["compile"]);
     expect(result.status).toBe(2);
     expect(result.stderr).toContain(`${doc}: invalid YAML frontmatter:`);
     expect(result.stderr).toContain(
@@ -281,35 +351,32 @@ aliases:
     expect(existsSync(join(dir, "acceptance/compiled"))).toBe(false);
   });
 
-  it("rejects --strict on commands that cannot enforce it", () => {
-    const result = runCli(stageEmpty(), ["verify", "--strict"]);
+  it("rejects --strict on commands that cannot enforce it", async () => {
+    const result = await runCli(stageEmpty(), ["verify", "--strict"]);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("--strict is a compile option");
   });
 
-  it("verifyFreshExitsZero: a just-compiled corpus verifies fresh", () => {
-    const dir = stage(boardFixture);
-    runCliOk(dir, ["compile"]);
-    const result = runCli(dir, ["verify"]);
+  it("verifyFreshExitsZero: a just-compiled corpus verifies fresh", async () => {
+    const dir = stageCompiled(boardFixture);
+    const result = await runCli(dir, ["verify"]);
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("fresh");
   });
 
-  it("verifyStaleArtifactsExitsThreeWithPerClassDetail: drift a feature → verify exits 3", () => {
-    const dir = stage(boardFixture);
-    runCliOk(dir, ["compile"]);
+  it("verifyStaleArtifactsExitsThreeWithPerClassDetail: drift a feature → verify exits 3", async () => {
+    const dir = stageCompiled(boardFixture);
     appendFileSync(join(dir, "acceptance", "features", "greeting.feature"), "\n# drift\n");
 
-    const result = runCli(dir, ["verify"]);
+    const result = await runCli(dir, ["verify"]);
     expect(result.status).toBe(3);
     expect(result.stderr).toContain("stale");
     expect(result.stderr).toContain("[feature]");
   });
 
-  it("execHappyPathRunsThroughFakeProviderAndWritesReport: exit 0 + passed report", () => {
-    const dir = stage(boardFixture);
-    runCliOk(dir, ["compile"]);
-    const result = runCli(dir, ["exec", "--base-url", "http://localhost"]);
+  it("execHappyPathRunsThroughFakeProviderAndWritesReport: exit 0 + passed report", async () => {
+    const dir = stageCompiled(boardFixture);
+    const result = await runCli(dir, ["exec", "--base-url", "http://localhost"]);
     expect(result.status).toBe(0);
 
     const reportPath = reportPathOf(result);
@@ -336,11 +403,10 @@ aliases:
     });
   });
 
-  it("execWithTheGateOffAndNoManifestStatesANullCorpusHash: no committed corpus is a stated fact", () => {
-    const dir = stage(boardFixture);
-    runCliOk(dir, ["compile"]);
+  it("execWithTheGateOffAndNoManifestStatesANullCorpusHash: no committed corpus is a stated fact", async () => {
+    const dir = stageCompiled(boardFixture);
     rmSync(join(dir, "acceptance", "compiled", "selection.manifest.json"));
-    const result = runCli(dir, ["exec", "--base-url", "http://localhost"], {
+    const result = await runCli(dir, ["exec", "--base-url", "http://localhost"], {
       ATTEST_FIXTURE_GATE_OFF: "1",
     });
     expect(result.status, result.stderr).toBe(0);
@@ -349,12 +415,12 @@ aliases:
     expect(report.engine.corpusRoot).toBe("acceptance");
   });
 
-  it("execWithNoConfiguredBackendFailsInsteadOfRunningInTheHostProcess: exit 2 naming the remedy (ADR-004 D11)", () => {
+  it("execWithNoConfiguredBackendFailsInsteadOfRunningInTheHostProcess: exit 2 naming the remedy (ADR-004 D11)", async () => {
     const dir = stage(noBackendFixture);
     // Compile first, so the refusal below cannot be a corpus problem: the only thing wrong with
     // this project is that it configures no backend.
-    runCliOk(dir, ["compile"]);
-    const result = runCli(dir, ["exec"]);
+    await runCliOk(dir, ["compile"]);
+    const result = await runCli(dir, ["exec"]);
     expect(result.status).toBe(2);
     expect(result.stderr).toContain("no session backend is configured");
     expect(result.stderr).toContain("useSessionProvider");
@@ -364,19 +430,18 @@ aliases:
     expect(existsSync(join(dir, ".attest", "runs"))).toBe(false);
   });
 
-  it("execRefusesAMissingBackendBeforeTheFreshnessGate: the configuration error is the one the user is told about", () => {
+  it("execRefusesAMissingBackendBeforeTheFreshnessGate: the configuration error is the one the user is told about", async () => {
     // This fixture is never compiled, so the stale-artifact gate would refuse first (exit 3) if
     // the backend check ran after it.
     const dir = stage(noBackendFixture);
-    const result = runCli(dir, ["exec"]);
+    const result = await runCli(dir, ["exec"]);
     expect(result.status).toBe(2);
     expect(result.stderr).not.toContain("stale");
   });
 
-  it("execRefusesADeclaredAllowlistTheLocalBackendCannotEnforce: exit 2 before any session starts", () => {
-    const dir = stage(boardFixture);
-    runCliOk(dir, ["compile"]);
-    const result = runCli(dir, ["exec", "--base-url", "http://localhost"], {
+  it("execRefusesADeclaredAllowlistTheLocalBackendCannotEnforce: exit 2 before any session starts", async () => {
+    const dir = stageCompiled(boardFixture);
+    const result = await runCli(dir, ["exec", "--base-url", "http://localhost"], {
       ATTEST_FIXTURE_ALLOW_HOSTS: "api.example.com,cdn.example.com",
     });
 
@@ -387,14 +452,13 @@ aliases:
     expect(result.stdout).not.toContain("report ");
   });
 
-  it("execRoutesSubprocEvidenceUnderTheRunDirectory: subprocess logs land next to the run report, not in os tmpdir", () => {
+  it("execRoutesSubprocEvidenceUnderTheRunDirectory: subprocess logs land next to the run report, not in os tmpdir", async () => {
     // Proves the subproc log is written under <artifactsRoot>/<runId>/<sessionId>/subproc, not that
     // the CLI routes evidence: it sits beside run-report.json only because the fixture points its
     // adapter's `artifactsRoot` at the same runs root (ADR-004 D7). `--runs-root` relocates the run
     // report only, so no flag is passed.
-    const dir = stage(boardFixture);
-    runCliOk(dir, ["compile"]);
-    const result = runCli(dir, ["exec"]);
+    const dir = stageCompiled(boardFixture);
+    const result = await runCli(dir, ["exec"]);
     expect(result.status).toBe(0);
 
     const reportPath = reportPathOf(result);
@@ -410,15 +474,14 @@ aliases:
     expect(readFileSync(subprocLogs[0], "utf8")).toContain("# subproc invocation");
   });
 
-  it("execRelocatesCapturedEvidenceWithTheRunsRootFlag: --runs-root moves the evidence, not just the report", () => {
+  it("execRelocatesCapturedEvidenceWithTheRunsRootFlag: --runs-root moves the evidence, not just the report", async () => {
     // The fixture's adapter is pointed at a third directory (its own artifactsRoot, ADR-004 D7), so
     // co-location cannot make this pass: the only path from the guest's bytes to the runs root is the pull.
-    const dir = stage(boardFixture);
-    runCliOk(dir, ["compile"]);
-    const backendRoot = mkdtempSync(join(stageRoot, "backend-artifacts-"));
-    const runsRoot = mkdtempSync(join(stageRoot, "relocated-runs-"));
+    const dir = stageCompiled(boardFixture);
+    const backendRoot = makeTempDir("backend-artifacts-");
+    const runsRoot = makeTempDir("relocated-runs-");
 
-    const result = runCli(dir, ["exec", "--runs-root", runsRoot], {
+    const result = await runCli(dir, ["exec", "--runs-root", runsRoot], {
       ATTEST_CLI_RUNS_ROOT: backendRoot,
     });
     expect(result.status).toBe(0);
@@ -452,12 +515,11 @@ aliases:
     ).toEqual([]);
   });
 
-  it("execRefusesStaleArtifactsWithVerifyExitCode: mutate a feature → exec exits 3", () => {
-    const dir = stage(boardFixture);
-    runCliOk(dir, ["compile"]);
+  it("execRefusesStaleArtifactsWithVerifyExitCode: mutate a feature → exec exits 3", async () => {
+    const dir = stageCompiled(boardFixture);
     appendFileSync(join(dir, "acceptance", "features", "greeting.feature"), "\n# drift\n");
 
-    const result = runCli(dir, ["exec"]);
+    const result = await runCli(dir, ["exec"]);
     expect(result.status).toBe(3);
     expect(result.stderr).toContain("stale");
     expect(result.stderr).toContain("[feature]");
@@ -468,10 +530,9 @@ aliases:
     expect(result.stderr).toContain("refusing to run");
   });
 
-  it("execScenarioFailureExitsRunFailedNotInfra: a failed assertion → exit 4", () => {
-    const dir = stage(boardFixture);
-    runCliOk(dir, ["compile"]);
-    const result = runCli(dir, ["exec"], { ATTEST_FIXTURE_FAIL_POST: "1" });
+  it("execScenarioFailureExitsRunFailedNotInfra: a failed assertion → exit 4", async () => {
+    const dir = stageCompiled(boardFixture);
+    const result = await runCli(dir, ["exec"], { ATTEST_FIXTURE_FAIL_POST: "1" });
     expect(result.status).toBe(4);
     expect(result.stdout).toContain("failed");
 
@@ -481,10 +542,9 @@ aliases:
     expect(report.scenarios[0].report.steps[0].status).toBe("failed");
   });
 
-  it("execBootstrapFaultExitsInfraNotRunFailed: a provider/daemon standup fault → exit 2", () => {
-    const dir = stage(boardFixture);
-    runCliOk(dir, ["compile"]);
-    const result = runCli(dir, ["exec"], { ATTEST_FIXTURE_FAIL_BOOT: "1" });
+  it("execBootstrapFaultExitsInfraNotRunFailed: a provider/daemon standup fault → exit 2", async () => {
+    const dir = stageCompiled(boardFixture);
+    const result = await runCli(dir, ["exec"], { ATTEST_FIXTURE_FAIL_BOOT: "1" });
     expect(result.status).toBe(2);
     expect(result.stderr).toContain("bootstrap failed");
 
@@ -499,10 +559,9 @@ aliases:
     expect(scenario.report.steps.every((s) => s.status === "skipped")).toBe(true);
   });
 
-  it("execTeardownFaultOnPassingRunExitsInfraNotRunFailed: an all-passing run whose session teardown throws → exit 2, not 4", () => {
-    const dir = stage(boardFixture);
-    runCliOk(dir, ["compile"]);
-    const result = runCli(dir, ["exec"], { ATTEST_FIXTURE_FAIL_TEARDOWN: "1" });
+  it("execTeardownFaultOnPassingRunExitsInfraNotRunFailed: an all-passing run whose session teardown throws → exit 2, not 4", async () => {
+    const dir = stageCompiled(boardFixture);
+    const result = await runCli(dir, ["exec"], { ATTEST_FIXTURE_FAIL_TEARDOWN: "1" });
     expect(result.status).toBe(2);
     expect(result.stderr).toContain("session lifecycle/teardown fault");
 
@@ -513,11 +572,10 @@ aliases:
     expect(report.scenarios[0].report.steps.every((s) => s.status === "passed")).toBe(true);
   });
 
-  it("execHonorsAbsoluteRunsRoot: an absolute --runs-root receives the run report verbatim, not a cwd-mirrored phantom", () => {
-    const dir = stage(boardFixture);
-    runCliOk(dir, ["compile"]);
-    const runsRoot = mkdtempSync(join(stageRoot, "runs-"));
-    const result = runCli(dir, ["exec", "--runs-root", runsRoot]);
+  it("execHonorsAbsoluteRunsRoot: an absolute --runs-root receives the run report verbatim, not a cwd-mirrored phantom", async () => {
+    const dir = stageCompiled(boardFixture);
+    const runsRoot = makeTempDir("runs-");
+    const result = await runCli(dir, ["exec", "--runs-root", runsRoot]);
     expect(result.status).toBe(0);
 
     const reportPath = reportPathOf(result);
@@ -550,27 +608,27 @@ aliases:
     return parseRunReport(JSON.parse(readFileSync(reportPathOf(result), "utf8")));
   }
 
-  it("execPositionalFeatureRunsOnlyThatFeature: `attest exec <file.feature>` narrows the run to that feature", () => {
+  it("execPositionalFeatureRunsOnlyThatFeature: `attest exec <file.feature>` narrows the run to that feature", async () => {
     const dir = stage(boardFixture);
     addTaggedFeature(dir);
-    runCliOk(dir, ["compile"]);
+    await runCliOk(dir, ["compile"]);
     // Baseline: unscoped, both features run.
-    expect(reportOf(runCliOk(dir, ["exec"])).scenarios).toHaveLength(2);
+    expect(reportOf(await runCliOk(dir, ["exec"])).scenarios).toHaveLength(2);
 
     for (const scope of ["greeting.feature", "acceptance/features/greeting.feature"]) {
-      const report = reportOf(runCliOk(dir, ["exec", scope]));
+      const report = reportOf(await runCliOk(dir, ["exec", scope]));
       expect(report.finalizeStatus).toBe("passed");
       expect(report.scenarios.map((s) => s.feature)).toEqual(["features/greeting.feature"]);
     }
   });
 
-  it("execDoubleStarGlobReachesTopLevelFeatures: `features/**/*.feature` selects a flat tree's features too", () => {
+  it("execDoubleStarGlobReachesTopLevelFeatures: `features/**/*.feature` selects a flat tree's features too", async () => {
     // `**/` means zero or more directories, so it must match on a flat tree.
     const dir = stage(boardFixture);
     addTaggedFeature(dir);
-    runCliOk(dir, ["compile"]);
+    await runCliOk(dir, ["compile"]);
     for (const scope of ["features/**/*.feature", "**/*.feature"]) {
-      const report = reportOf(runCliOk(dir, ["exec", scope]));
+      const report = reportOf(await runCliOk(dir, ["exec", scope]));
       expect(report.scenarios.map((s) => s.feature).sort()).toEqual([
         "features/greeting.feature",
         "features/tagged.feature",
@@ -578,35 +636,34 @@ aliases:
     }
   });
 
-  it("execScopeThatNamesNothingExitsInfra: a feature path that does not exist refuses the run", () => {
-    const dir = stage(boardFixture);
-    runCliOk(dir, ["compile"]);
-    const result = runCli(dir, ["exec", "no-such.feature"]);
+  it("execScopeThatNamesNothingExitsInfra: a feature path that does not exist refuses the run", async () => {
+    const dir = stageCompiled(boardFixture);
+    const result = await runCli(dir, ["exec", "no-such.feature"]);
     expect(result.status).toBe(2);
     expect(result.stderr).toContain('no feature file "no-such.feature"');
     expect(result.stdout).not.toContain("run ");
     expect(existsSync(join(dir, ".attest", "runs"))).toBe(false);
   });
 
-  it("execTagFilterSelectsByTag: --tag runs only tagged scenarios, with the leading @ optional", () => {
+  it("execTagFilterSelectsByTag: --tag runs only tagged scenarios, with the leading @ optional", async () => {
     const dir = stage(boardFixture);
     addTaggedFeature(dir);
-    runCliOk(dir, ["compile"]);
+    await runCliOk(dir, ["compile"]);
     for (const tag of ["smoke", "@smoke"]) {
-      const result = runCliOk(dir, ["exec", "--tag", tag]);
+      const result = await runCliOk(dir, ["exec", "--tag", tag]);
       expect(result.stdout).toContain("selected --tag @smoke: 1 scenario(s)\n");
       const report = reportOf(result);
       expect(report.scenarios.map((s) => s.report.scenario)).toEqual([TAGGED_SCENARIO]);
     }
   });
 
-  it("execStatesWhatEachSelectorAdmitted: composed selectors each print their scenario count before the run line", () => {
+  it("execStatesWhatEachSelectorAdmitted: composed selectors each print their scenario count before the run line", async () => {
     // The --scenario count is taken under the --tag it ANDs with and counts scenario instances,
     // not expanded plans: the tagged scenario has two steps, so a plan count would print 2.
     const dir = stage(boardFixture);
     addTaggedFeature(dir);
-    runCliOk(dir, ["compile"]);
-    const result = runCliOk(dir, ["exec", "--tag", "smoke", "--scenario", TAGGED_SCENARIO]);
+    await runCliOk(dir, ["compile"]);
+    const result = await runCliOk(dir, ["exec", "--tag", "smoke", "--scenario", TAGGED_SCENARIO]);
     const lines = result.stdout.split("\n");
     const tagLine = lines.indexOf("selected --tag @smoke: 1 scenario(s)");
     const nameLine = lines.indexOf(`selected --scenario "${TAGGED_SCENARIO}": 1 scenario(s)`);
@@ -616,11 +673,11 @@ aliases:
     expect(runLine).toBeGreaterThan(nameLine);
   });
 
-  it("execTagZeroMatchExitsInfraListingTagsInScope: a tag matching nothing dispatches nothing", () => {
+  it("execTagZeroMatchExitsInfraListingTagsInScope: a tag matching nothing dispatches nothing", async () => {
     const dir = stage(boardFixture);
     addTaggedFeature(dir);
-    runCliOk(dir, ["compile"]);
-    const result = runCli(dir, ["exec", "--tag", "nope"]);
+    await runCliOk(dir, ["compile"]);
+    const result = await runCli(dir, ["exec", "--tag", "nope"]);
     expect(result.status).toBe(2);
     expect(result.stderr).toContain("--tag @nope matched no runnable scenario in scope");
     expect(result.stderr).toContain("tags in scope: @smoke");
@@ -628,18 +685,17 @@ aliases:
     expect(existsSync(join(dir, ".attest", "runs"))).toBe(false);
   });
 
-  it("execScenarioFilterSelectsTheExactName: --scenario runs only the named scenario", () => {
-    const dir = stage(gangFixture);
-    runCliOk(dir, ["compile"]);
-    expect(reportOf(runCliOk(dir, ["exec"])).scenarios).toHaveLength(2);
-    const result = runCliOk(dir, ["exec", "--scenario", "Casey posts a greeting"]);
+  it("execScenarioFilterSelectsTheExactName: --scenario runs only the named scenario", async () => {
+    const dir = stageCompiled(gangFixture);
+    expect(reportOf(await runCliOk(dir, ["exec"])).scenarios).toHaveLength(2);
+    const result = await runCliOk(dir, ["exec", "--scenario", "Casey posts a greeting"]);
     expect(result.stdout).toContain(
       'selected --scenario "Casey posts a greeting": 1 scenario(s)\n',
     );
     const report = reportOf(result);
     expect(report.scenarios.map((s) => s.report.scenario)).toEqual(["Casey posts a greeting"]);
 
-    const both = runCliOk(dir, [
+    const both = await runCliOk(dir, [
       "exec",
       "--scenario",
       "Drew posts a greeting",
@@ -652,10 +708,9 @@ aliases:
     );
   });
 
-  it("execUnmatchedScenarioNameExitsInfraEvenWhenASiblingMatched: per-name, not run-wide", () => {
-    const dir = stage(gangFixture);
-    runCliOk(dir, ["compile"]);
-    const result = runCli(dir, [
+  it("execUnmatchedScenarioNameExitsInfraEvenWhenASiblingMatched: per-name, not run-wide", async () => {
+    const dir = stageCompiled(gangFixture);
+    const result = await runCli(dir, [
       "exec",
       "--scenario",
       "Casey posts a greeting",
@@ -671,11 +726,17 @@ aliases:
     expect(existsSync(join(dir, ".attest", "runs"))).toBe(false);
   });
 
-  it("execScenarioFilterCannotResurrectATagExcludedScenario: --scenario ANDs with --tag", () => {
+  it("execScenarioFilterCannotResurrectATagExcludedScenario: --scenario ANDs with --tag", async () => {
     const dir = stage(boardFixture);
     addTaggedFeature(dir);
-    runCliOk(dir, ["compile"]);
-    const result = runCli(dir, ["exec", "--tag", "smoke", "--scenario", "Casey posts a greeting"]);
+    await runCliOk(dir, ["compile"]);
+    const result = await runCli(dir, [
+      "exec",
+      "--tag",
+      "smoke",
+      "--scenario",
+      "Casey posts a greeting",
+    ]);
     expect(result.status).toBe(2);
     expect(result.stderr).toContain('matched no runnable scenario for "Casey posts a greeting"');
     const inScope = result.stderr.split("\n").find((line) => line.includes("scenarios in scope"));
@@ -700,35 +761,35 @@ aliases:
     );
   }
 
-  it("execSelectorsCannotResurrectACompileTimeExclusion: a @wip scenario is neither selectable nor in scope", () => {
+  it("execSelectorsCannotResurrectACompileTimeExclusion: a @wip scenario is neither selectable nor in scope", async () => {
     // excludedTags drops the scenario from the artifact at compile time, so no selector can see it.
     const dir = stage(boardFixture);
     addWipFeature(dir);
-    runCliOk(dir, ["compile"]);
+    await runCliOk(dir, ["compile"]);
 
-    const byName = runCli(dir, ["exec", "--scenario", WIP_SCENARIO]);
+    const byName = await runCli(dir, ["exec", "--scenario", WIP_SCENARIO]);
     expect(byName.status).toBe(2);
     expect(byName.stderr).toContain(`matched no runnable scenario for "${WIP_SCENARIO}"`);
     const inScope = byName.stderr.split("\n").find((line) => line.includes("scenarios in scope:"));
     expect(inScope).toBe('  scenarios in scope: "Casey posts a greeting"');
 
-    const byTag = runCli(dir, ["exec", "--tag", "wip"]);
+    const byTag = await runCli(dir, ["exec", "--tag", "wip"]);
     expect(byTag.status).toBe(2);
     expect(byTag.stderr).toContain("tags in scope: (none)");
     expect(byTag.stderr).toContain(
       "@wip is excluded at compile time by compiler.excludedTags in the app file",
     );
-    const typo = runCli(dir, ["exec", "--tag", "wipp"]);
+    const typo = await runCli(dir, ["exec", "--tag", "wipp"]);
     expect(typo.status).toBe(2);
     expect(typo.stderr).not.toContain("excluded at compile time");
     expect(existsSync(join(dir, ".attest", "runs"))).toBe(false);
   });
 
-  it("execUnfilteredEmptySelectionIsRefusedBeforeAnySession: a scope whose every scenario is compile-time excluded", () => {
+  it("execUnfilteredEmptySelectionIsRefusedBeforeAnySession: a scope whose every scenario is compile-time excluded", async () => {
     const dir = stage(boardFixture);
     addWipFeature(dir);
-    runCliOk(dir, ["compile"]);
-    const result = runCli(dir, ["exec", "wip.feature"]);
+    await runCliOk(dir, ["compile"]);
+    const result = await runCli(dir, ["exec", "wip.feature"]);
     expect(result.status).toBe(2);
     expect(result.stderr).toContain("no runnable scenario selected — nothing to run");
     expect(result.stderr).toContain("compiler.excludedTags");
@@ -737,7 +798,7 @@ aliases:
     expect(existsSync(join(dir, ".attest", "runs"))).toBe(false);
     expect(findFiles(dir, (name) => name === CORPUS_SNAPSHOT_FILENAME)).toEqual([]);
     // A failing warm-up is armed to prove the refusal comes ahead of it.
-    const warmed = runCli(dir, ["exec", "wip.feature"], { ATTEST_FIXTURE_WARMUP: "fail" });
+    const warmed = await runCli(dir, ["exec", "wip.feature"], { ATTEST_FIXTURE_WARMUP: "fail" });
     expect(warmed.status).toBe(2);
     expect(warmed.stderr).toContain("no runnable scenario selected — nothing to run");
     expect(warmed.stderr).not.toContain("blocked");
@@ -745,14 +806,14 @@ aliases:
     expect(existsSync(join(dir, ".attest", "runs"))).toBe(false);
   });
 
-  it("execRecordsTheReferencesTheAppNames: each first-parent commit carries what the app's pattern captures", () => {
+  it("execRecordsTheReferencesTheAppNames: each first-parent commit carries what the app's pattern captures", async () => {
     const dir = stage(boardFixture);
     const git = (...args: string[]) => {
       const result = spawnSync("git", args, { cwd: dir, encoding: "utf8" });
       expect(result.status, `git ${args.join(" ")}: ${result.stderr}`).toBe(0);
       return result.stdout.trim();
     };
-    runCliOk(dir, ["compile"]);
+    await runCliOk(dir, ["compile"]);
     // History is recorded only from a clean checkout, so the run's own files stay ignored.
     writeFileSync(join(dir, ".gitignore"), ".attest/\nnode_modules/\n");
     git("init", "--initial-branch=main");
@@ -764,7 +825,7 @@ aliases:
     );
     const head = git("rev-parse", "HEAD");
 
-    const result = runCliOk(dir, ["exec", "--base-url", "http://localhost"], {
+    const result = await runCliOk(dir, ["exec", "--base-url", "http://localhost"], {
       ATTEST_FIXTURE_FIRST_PARENT_REFERENCES: "Refs: (\\S+)",
     });
     const admission = parseRunAdmission(
@@ -776,25 +837,26 @@ aliases:
   });
 
   it("execAdmitsRunsUnderAStableCorpusScope: published scenario keys survive a corpus edit between runs", async () => {
-    const dir = stage(boardFixture);
+    const repoDir = makeTempDir("attest-cli-git-");
+    const dir = stage(boardFixture, repoDir);
     const git = (...args: string[]) => {
-      const result = spawnSync("git", args, { cwd: stageRoot, encoding: "utf8" });
+      const result = spawnSync("git", args, { cwd: repoDir, encoding: "utf8" });
       expect(result.status, `git ${args.join(" ")}: ${result.stderr}`).toBe(0);
     };
     git("init", "--initial-branch=main");
     git("remote", "add", "origin", "git@github.com:example-org/board-repo.git");
     const corpusKey = `attest:example-org/board-repo:${basename(dir)}/acceptance/features`;
     const runAndExport = async () => {
-      runCliOk(dir, ["compile"]);
+      await runCliOk(dir, ["compile"]);
       const runDir = dirname(
-        reportPathOf(runCliOk(dir, ["exec", "--base-url", "http://localhost"])),
+        reportPathOf(await runCliOk(dir, ["exec", "--base-url", "http://localhost"])),
       );
       const admission = parseRunAdmission(
         JSON.parse(readFileSync(join(runDir, RUN_ADMISSION_FILENAME), "utf8")),
       );
       const { run } = await exportFrozenRun({
         runDir,
-        outDir: mkdtempSync(join(stageRoot, "export-")),
+        outDir: makeTempDir("export-"),
       });
       return { admission, run };
     };
@@ -829,10 +891,9 @@ aliases:
     expect(keys(second.run)).toEqual(keys(first.run));
   });
 
-  it("execWritesTheCorpusSnapshotBesideTheRunReport: the whole corpus, stamped with the run id and the report's corpus hash", () => {
-    const dir = stage(boardFixture);
-    runCliOk(dir, ["compile"]);
-    const result = runCliOk(dir, ["exec", "--base-url", "http://localhost"]);
+  it("execWritesTheCorpusSnapshotBesideTheRunReport: the whole corpus, stamped with the run id and the report's corpus hash", async () => {
+    const dir = stageCompiled(boardFixture);
+    const result = await runCliOk(dir, ["exec", "--base-url", "http://localhost"]);
     const reportPath = reportPathOf(result);
     const report = parseRunReport(JSON.parse(readFileSync(reportPath, "utf8")));
     const snapshot = snapshotBeside(reportPath);
@@ -863,11 +924,11 @@ aliases:
     expect(snapshot.diagnostics).toEqual([]);
   });
 
-  it("execScopedRunSnapshotsTheWholeCorpusAndRecordsTheScope: the out-of-scope feature is in the snapshot, not the report", () => {
+  it("execScopedRunSnapshotsTheWholeCorpusAndRecordsTheScope: the out-of-scope feature is in the snapshot, not the report", async () => {
     const dir = stage(boardFixture);
     addTaggedFeature(dir);
-    runCliOk(dir, ["compile"]);
-    const scoped = runCliOk(dir, ["exec", "greeting.feature"]);
+    await runCliOk(dir, ["compile"]);
+    const scoped = await runCliOk(dir, ["exec", "greeting.feature"]);
     const report = reportOf(scoped);
     const snapshot = snapshotBeside(reportPathOf(scoped));
     expect(report.scenarios.map((s) => s.feature)).toEqual(["features/greeting.feature"]);
@@ -886,7 +947,7 @@ aliases:
       tagged?.scenarioInstanceId,
     );
 
-    const filtered = runCliOk(dir, ["exec", "--tag", "smoke", "--scenario", TAGGED_SCENARIO]);
+    const filtered = await runCliOk(dir, ["exec", "--tag", "smoke", "--scenario", TAGGED_SCENARIO]);
     expect(snapshotBeside(reportPathOf(filtered)).selection).toEqual({
       features: [],
       tags: ["@smoke"],
@@ -894,11 +955,11 @@ aliases:
     });
   });
 
-  it("execWipScenarioIsSnapshottedAsExcludedTag: a compile-time exclusion is a pending fact in the snapshot", () => {
+  it("execWipScenarioIsSnapshottedAsExcludedTag: a compile-time exclusion is a pending fact in the snapshot", async () => {
     const dir = stage(boardFixture);
     addWipFeature(dir);
-    runCliOk(dir, ["compile"]);
-    const result = runCliOk(dir, ["exec"]);
+    await runCliOk(dir, ["compile"]);
+    const result = await runCliOk(dir, ["exec"]);
     const snapshot = snapshotBeside(reportPathOf(result));
     const wip = snapshot.features.find((f) => f.path === "features/wip.feature");
     expect(wip?.plan.status).toBe("present");
@@ -912,10 +973,9 @@ aliases:
     ]);
   });
 
-  it("execFailedRunStillHasTheSnapshot: written before dispatch, so the exit-4 run carries it too", () => {
-    const dir = stage(boardFixture);
-    runCliOk(dir, ["compile"]);
-    const result = runCli(dir, ["exec"], { ATTEST_FIXTURE_FAIL_POST: "1" });
+  it("execFailedRunStillHasTheSnapshot: written before dispatch, so the exit-4 run carries it too", async () => {
+    const dir = stageCompiled(boardFixture);
+    const result = await runCli(dir, ["exec"], { ATTEST_FIXTURE_FAIL_POST: "1" });
     expect(result.status).toBe(4);
     const reportPath = reportPathOf(result);
     const report = parseRunReport(JSON.parse(readFileSync(reportPath, "utf8")));
@@ -923,11 +983,10 @@ aliases:
     expect(snapshotBeside(reportPath).runId).toBe(report.runId);
   });
 
-  it("execNeverFoldsVarValuesIntoTheSnapshot: --var seeds substitutions and lands in no committed-shaped file", () => {
+  it("execNeverFoldsVarValuesIntoTheSnapshot: --var seeds substitutions and lands in no committed-shaped file", async () => {
     const SECRET = "hunter2-k9q";
-    const dir = stage(boardFixture);
-    runCliOk(dir, ["compile"]);
-    const result = runCliOk(dir, ["exec", "--var", `SECRET=${SECRET}`]);
+    const dir = stageCompiled(boardFixture);
+    const result = await runCliOk(dir, ["exec", "--var", `SECRET=${SECRET}`]);
     const reportPath = reportPathOf(result);
     // The raw-bytes check covers the whole artifact (keys, diagnostics text), which a typed walk
     // of known fields cannot.
@@ -938,12 +997,12 @@ aliases:
     expect(bytes).not.toContain("SECRET");
   });
 
-  it("execFreshnessGateStillFiresUnderAScope: drift OUTSIDE the scope still refuses the scoped run", () => {
+  it("execFreshnessGateStillFiresUnderAScope: drift OUTSIDE the scope still refuses the scoped run", async () => {
     const dir = stage(boardFixture);
     addTaggedFeature(dir);
-    runCliOk(dir, ["compile"]);
+    await runCliOk(dir, ["compile"]);
     appendFileSync(join(dir, "acceptance", "features", "tagged.feature"), "\n# drift\n");
-    const result = runCli(dir, ["exec", "greeting.feature"]);
+    const result = await runCli(dir, ["exec", "greeting.feature"]);
     expect(result.status).toBe(3);
     expect(result.stderr).toContain("compiled artifacts are stale");
     expect(existsSync(join(dir, ".attest", "runs"))).toBe(false);
@@ -955,10 +1014,9 @@ aliases:
   const WARMUP_SCENARIO = "Warm the greeting board";
   const WARMUP_CHECK = "the board echoes a greeting before scenarios begin";
 
-  it("execFailingWarmupBlocksTheRoundBeforeAnyVisibleRun: exit 2, the failed check named, nothing dispatched", () => {
-    const dir = stage(boardFixture);
-    runCliOk(dir, ["compile"]);
-    const result = runCli(dir, ["exec"], { ATTEST_FIXTURE_WARMUP: "fail" });
+  it("execFailingWarmupBlocksTheRoundBeforeAnyVisibleRun: exit 2, the failed check named, nothing dispatched", async () => {
+    const dir = stageCompiled(boardFixture);
+    const result = await runCli(dir, ["exec"], { ATTEST_FIXTURE_WARMUP: "fail" });
     expect(result.status).toBe(2);
     expect(result.stderr).toContain(`blocked: warm-up "${WARMUP_SCENARIO}" failed — `);
     expect(result.stderr).toContain(WARMUP_CHECK);
@@ -969,10 +1027,9 @@ aliases:
     expect(findFiles(join(dir, ".attest", "runs"), (n) => n === "events.jsonl")).toEqual([]);
   });
 
-  it("execRefusesAWarmupWhoseCallAddressResolvesToNoDriverVerb: exit 2 naming the address, before any session", () => {
-    const dir = stage(boardFixture);
-    runCliOk(dir, ["compile"]);
-    const result = runCli(dir, ["exec"], { ATTEST_FIXTURE_WARMUP: "typo" });
+  it("execRefusesAWarmupWhoseCallAddressResolvesToNoDriverVerb: exit 2 naming the address, before any session", async () => {
+    const dir = stageCompiled(boardFixture);
+    const result = await runCli(dir, ["exec"], { ATTEST_FIXTURE_WARMUP: "typo" });
     expect(result.status).toBe(2);
     expect(result.stderr).toContain(`warm-up "${WARMUP_SCENARIO}" calls board/greetings/postt`);
     expect(result.stderr).toContain("resolves to no registered driver verb");
@@ -982,10 +1039,9 @@ aliases:
     expect(existsSync(join(dir, ".attest", "runs"))).toBe(false);
   });
 
-  it("execBlockedWarmupNamesTheSessionFaultBesideTheFailedCheck: a verb that threw is attributed to the verb, not the route", () => {
-    const dir = stage(boardFixture);
-    runCliOk(dir, ["compile"]);
-    const result = runCli(dir, ["exec"], { ATTEST_FIXTURE_WARMUP: "throw" });
+  it("execBlockedWarmupNamesTheSessionFaultBesideTheFailedCheck: a verb that threw is attributed to the verb, not the route", async () => {
+    const dir = stageCompiled(boardFixture);
+    const result = await runCli(dir, ["exec"], { ATTEST_FIXTURE_WARMUP: "throw" });
     expect(result.status).toBe(2);
     expect(result.stderr).toContain(`blocked: warm-up "${WARMUP_SCENARIO}" failed — `);
     expect(result.stderr).toContain(WARMUP_CHECK);
@@ -995,10 +1051,9 @@ aliases:
     expect(findFiles(join(dir, ".attest", "runs"), (n) => n === "run-report.json")).toEqual([]);
   });
 
-  it("execPassingWarmupLeavesTheVisibleRunUntouched: one INFO line, and the report never lists it", () => {
-    const dir = stage(boardFixture);
-    runCliOk(dir, ["compile"]);
-    const result = runCliOk(dir, ["exec"], { ATTEST_FIXTURE_WARMUP: "pass" });
+  it("execPassingWarmupLeavesTheVisibleRunUntouched: one INFO line, and the report never lists it", async () => {
+    const dir = stageCompiled(boardFixture);
+    const result = await runCliOk(dir, ["exec"], { ATTEST_FIXTURE_WARMUP: "pass" });
     expect(result.stdout).toContain(`warm-up "${WARMUP_SCENARIO}": passed`);
     const report = reportOf(result);
     expect(report.finalizeStatus).toBe("passed");
@@ -1025,21 +1080,21 @@ aliases:
     }
   }
 
-  it("execSkipsAWebWarmupWhenNoSelectedScenarioTakesTheWebPath: a selection with no web step skips a web-shaped warm-up, visibly", () => {
+  it("execSkipsAWebWarmupWhenNoSelectedScenarioTakesTheWebPath: a selection with no web step skips a web-shaped warm-up, visibly", async () => {
     const dir = stage(boardFixture);
     addWebFeature(dir);
     const env = { ATTEST_FIXTURE_WEB: "1", ATTEST_FIXTURE_WARMUP: "web" };
-    runCliOk(dir, ["compile"], env);
+    await runCliOk(dir, ["compile"], env);
     // Control: with the web scenario selected the warm-up runs through the simulator. The board
     // fixture's backend declares no real browser, so --dry-run is the only way a web selection can run.
-    const full = runCliOk(dir, ["exec", "--dry-run"], env);
+    const full = await runCliOk(dir, ["exec", "--dry-run"], env);
     expect(full.stdout).toContain(`warm-up "${WEB_WARMUP_SCENARIO}": passed`);
     expect(
       reportOf(full)
         .scenarios.map((s) => s.report.scenario)
         .sort(),
     ).toEqual(["Casey opens the home page", "Casey posts a greeting"]);
-    const scoped = runCliOk(dir, ["exec", "greeting.feature"], env);
+    const scoped = await runCliOk(dir, ["exec", "greeting.feature"], env);
     expect(scoped.stdout).toContain(
       `warm-up "${WEB_WARMUP_SCENARIO}": skipped — it warms the web path, and no selected scenario takes it`,
     );
@@ -1050,60 +1105,54 @@ aliases:
     expect(report.browser).toBeUndefined();
   });
 
-  it("execWithoutAWarmupDeclaredNeitherRunsNorMentionsOne: the undeclared shape is today's exec", () => {
-    const dir = stage(boardFixture);
-    runCliOk(dir, ["compile"]);
-    const result = runCliOk(dir, ["exec"]);
+  it("execWithoutAWarmupDeclaredNeitherRunsNorMentionsOne: the undeclared shape is today's exec", async () => {
+    const dir = stageCompiled(boardFixture);
+    const result = await runCliOk(dir, ["exec"]);
     expect(result.stdout).not.toContain("warm-up");
     expect(reportOf(result).scenarios.map((s) => s.report.scenario)).toEqual([
       "Casey posts a greeting",
     ]);
   });
 
-  it("warmupSeamRefusesAnUnknownKindRatherThanReadingAsNoWarmup: a typo'd ATTEST_FIXTURE_WARMUP fails the app load, in both fixtures", () => {
+  it("warmupSeamRefusesAnUnknownKindRatherThanReadingAsNoWarmup: a typo'd ATTEST_FIXTURE_WARMUP fails the app load, in both fixtures", async () => {
     // Guards the seam itself: an unchecked typo in the env value would declare a passing warm-up
     // or none, and the warm-up tests would go green having done nothing.
     for (const fixture of [boardFixture, webFixture]) {
       const dir = stage(fixture);
-      const result = runCli(dir, ["compile"], { ATTEST_FIXTURE_WARMUP: "pas" });
+      const result = await runCli(dir, ["compile"], { ATTEST_FIXTURE_WARMUP: "pas" });
       expect(result.status).toBe(2);
       expect(result.stderr).toContain('ATTEST_FIXTURE_WARMUP="pas"');
       expect(result.stdout).not.toContain("compiled ");
     }
   });
 
-  it("subcommandVersionPrintsVersion: `exec --version` prints the version and exits 0 without running", () => {
+  it("subcommandVersionPrintsVersion: `exec --version` prints the version and exits 0 without running", async () => {
     const dir = stage(boardFixture);
-    const result = runCli(dir, ["exec", "--version"]);
+    const result = await runCli(dir, ["exec", "--version"]);
     expect(result.status).toBe(0);
     expect(result.stdout.trim()).toMatch(/^\d+\.\d+\.\d+/);
     expect(result.stdout).not.toContain("run ");
   });
 
-  it("reportPrintsLatestRunSummary: report exits 0 and names the newest run", () => {
-    const dir = stage(boardFixture);
-    runCliOk(dir, ["compile"]);
-    runCliOk(dir, ["exec"]);
-    const result = runCli(dir, ["report"]);
+  it("reportPrintsLatestRunSummary: report exits 0 and names the newest run", async () => {
+    const { dir } = stageExecutedBoard();
+    const result = await runCli(dir, ["report"]);
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("run-report.json");
     expect(result.stdout).toContain("scenarios 1/1 passed");
   });
 
-  it("reportRendersAnExplicitRunDirectoryWithNoProjectInSight: an unpacked artifact needs no attest.server.ts", () => {
-    const dir = stage(boardFixture);
-    runCliOk(dir, ["compile"]);
-    const execResult = runCliOk(dir, ["exec"]);
-    const runDir = dirname(reportPathOf(execResult));
+  it("reportRendersAnExplicitRunDirectoryWithNoProjectInSight: an unpacked artifact needs no attest.server.ts", async () => {
+    const { runDir } = stageExecutedBoard();
 
-    const artifactRoot = join(stageRoot, "artifact");
+    const artifactRoot = makeTempDir("artifact-");
     const unpacked = join(artifactRoot, "run_unpacked");
     cpSync(runDir, unpacked, { recursive: true });
     // Precondition: nothing above the artifact is a project, so a passing render cannot be an
     // app found by the upward search.
     expect(findFiles(artifactRoot, (n) => n === "attest.server.ts")).toEqual([]);
 
-    const result = runCli(artifactRoot, ["report", unpacked]);
+    const result = await runCli(artifactRoot, ["report", unpacked]);
     expect(
       result.status,
       `report <runDir> failed:\n${result.stderr}\n--- stdout ---\n${result.stdout}`,
@@ -1115,18 +1164,15 @@ aliases:
     expect(htmlPath.startsWith(unpacked)).toBe(true);
     expect(readFileSync(htmlPath, "utf8")).toContain("<!doctype html>");
 
-    const summaryOnly = runCli(artifactRoot, ["report", unpacked, "--no-html"]);
+    const summaryOnly = await runCli(artifactRoot, ["report", unpacked, "--no-html"]);
     expect(summaryOnly.status).toBe(0);
     expect(summaryOnly.stdout).toContain("scenarios 1/1 passed");
     expect(summaryOnly.stdout).not.toMatch(/^html /m);
   });
 
-  it("reportResolvesARunIdUnderAnExplicitRunsRootWithoutAnApp: --runs-root answers the only question the app was for", () => {
-    const dir = stage(boardFixture);
-    runCliOk(dir, ["compile"]);
-    const execResult = runCliOk(dir, ["exec"]);
-    const artifactRoot = join(stageRoot, "runs-root-artifact");
-    const producedRun = dirname(reportPathOf(execResult));
+  it("reportResolvesARunIdUnderAnExplicitRunsRootWithoutAnApp: --runs-root answers the only question the app was for", async () => {
+    const { runDir: producedRun } = stageExecutedBoard();
+    const artifactRoot = makeTempDir("runs-root-artifact-");
     const copiedRun = join(artifactRoot, "run_copied");
     cpSync(producedRun, copiedRun, { recursive: true });
     // A second finished run, so "the newest run" is not satisfied by any resolution strategy.
@@ -1137,65 +1183,63 @@ aliases:
     const newerReport = join(newerRun, "run-report.json");
     const later = new Date(statSync(join(copiedRun, "run-report.json")).mtimeMs + 60_000);
     utimesSync(newerReport, later, later);
-    const bareCwd = mkdtempSync(join(stageRoot, "bare-"));
+    const bareCwd = makeTempDir("bare-");
 
     // The run id in the headline comes from the copied report body, which both copies share, so
     // only the path distinguishes the two.
-    const newest = runCli(bareCwd, ["report", "--runs-root", artifactRoot]);
+    const newest = await runCli(bareCwd, ["report", "--runs-root", artifactRoot]);
     expect(newest.status, `--runs-root report failed:\n${newest.stderr}`).toBe(0);
     expect(reportPathOf(newest)).toBe(newerReport);
     expect(newest.stdout).toContain("scenarios 1/1 passed");
 
-    const byId = runCli(bareCwd, ["report", "run_copied", "--runs-root", artifactRoot]);
+    const byId = await runCli(bareCwd, ["report", "run_copied", "--runs-root", artifactRoot]);
     expect(byId.status, `--runs-root report by id failed:\n${byId.stderr}`).toBe(0);
     expect(byId.stdout).toContain("scenarios 1/1 passed");
   });
 
-  it("reportWithoutARunDirectoryStillNeedsTheProject: a bare report outside a project exits 2 and says how to render one anyway", () => {
-    const bareCwd = mkdtempSync(join(stageRoot, "noproject-"));
-    const result = runCli(bareCwd, ["report"]);
+  it("reportWithoutARunDirectoryStillNeedsTheProject: a bare report outside a project exits 2 and says how to render one anyway", async () => {
+    const bareCwd = makeTempDir("noproject-");
+    const result = await runCli(bareCwd, ["report"]);
     expect(result.status).toBe(2);
     expect(result.stderr).toContain("attest report:");
     expect(result.stderr).toContain("no attest.server.ts found");
     expect(result.stderr).toContain("attest report <runDir>");
 
-    const byId = runCli(bareCwd, ["report", "run_nonexistent"]);
+    const byId = await runCli(bareCwd, ["report", "run_nonexistent"]);
     expect(byId.status).toBe(2);
     expect(byId.stderr).toContain("is not a run directory");
     expect(byId.stderr).toContain("--runs-root");
   });
 
-  it("execAndCompileWithoutAnAppExitInfra: no discoverable attest.server.ts → exit 2 with actionable stderr", () => {
-    const emptyDir = mkdtempSync(join(stageRoot, "noapp-"));
+  it("execAndCompileWithoutAnAppExitInfra: no discoverable attest.server.ts → exit 2 with actionable stderr", async () => {
+    const emptyDir = makeTempDir("noapp-");
 
-    const exec = runCli(emptyDir, ["exec"]);
+    const exec = await runCli(emptyDir, ["exec"]);
     expect(exec.status).toBe(2);
     expect(exec.stderr).toContain("attest exec:");
 
-    const compile = runCli(emptyDir, ["compile"]);
+    const compile = await runCli(emptyDir, ["compile"]);
     expect(compile.status).toBe(2);
     expect(compile.stderr).toContain("attest compile:");
   });
 
-  it("reportRejectsMalformedRunReportJson: a garbled report on disk → exit 2 with a strict-parse diagnostic", () => {
-    const dir = stage(boardFixture);
-    runCliOk(dir, ["compile"]);
-    const execResult = runCli(dir, ["exec"]);
+  it("reportRejectsMalformedRunReportJson: a garbled report on disk → exit 2 with a strict-parse diagnostic", async () => {
+    const dir = stageCompiled(boardFixture);
+    const execResult = await runCli(dir, ["exec"]);
     expect(execResult.status).toBe(0);
     const reportPath = reportPathOf(execResult);
 
     // Valid JSON but not a RunReport shape, so the failure is the strict parse, not unreadable bytes.
     writeFileSync(reportPath, '{"runId": 42, "not": "a report"}');
 
-    const result = runCli(dir, ["report"]);
+    const result = await runCli(dir, ["report"]);
     expect(result.status).toBe(2);
     expect(result.stderr).toContain("not a valid run report");
   });
 
-  it("defaultExecRefusesRealModeAgainstANonDeclaringBackend: exit 2 naming supportsRealBrowser and --dry-run", () => {
-    const dir = stage(webFixture);
-    runCliOk(dir, ["compile"]);
-    const result = runCli(dir, ["exec"]);
+  it("defaultExecRefusesRealModeAgainstANonDeclaringBackend: exit 2 naming supportsRealBrowser and --dry-run", async () => {
+    const dir = stageCompiled(webFixture);
+    const result = await runCli(dir, ["exec"]);
     expect(result.status).toBe(2);
     expect(result.stderr).toContain("supportsRealBrowser");
     expect(result.stderr).toContain("--dry-run");
@@ -1203,18 +1247,17 @@ aliases:
     expect(result.stdout).not.toContain("run ");
   });
 
-  it("defaultExecAllowsARealWebRunWithNoDeclaredModel: deterministic actions need no model", () => {
-    const dir = stage(webFixture);
-    runCliOk(dir, ["compile"]);
-    const result = runCli(dir, ["exec"], { ATTEST_FIXTURE_REAL_BROWSER: "1" });
+  it("defaultExecAllowsARealWebRunWithNoDeclaredModel: deterministic actions need no model", async () => {
+    const dir = stageCompiled(webFixture);
+    const result = await runCli(dir, ["exec"], { ATTEST_FIXTURE_REAL_BROWSER: "1" });
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("passed");
   });
 
-  it("defaultExecRefusesARealWebRunWhoseProviderHostIsNotAllowlisted: exit 2 naming the exact entry", () => {
+  it("defaultExecRefusesARealWebRunWhoseProviderHostIsNotAllowlisted: exit 2 naming the exact entry", async () => {
     const dir = stage(webFixture);
-    runCliOk(dir, ["compile"], { ATTEST_FIXTURE_WEB_MODEL: "anthropic/claude-sonnet-5" });
-    const result = runCli(dir, ["exec"], {
+    await runCliOk(dir, ["compile"], { ATTEST_FIXTURE_WEB_MODEL: "anthropic/claude-sonnet-5" });
+    const result = await runCli(dir, ["exec"], {
       ATTEST_FIXTURE_REAL_BROWSER: "1",
       ATTEST_FIXTURE_WEB_MODEL: "anthropic/claude-sonnet-5",
     });
@@ -1224,29 +1267,29 @@ aliases:
     expect(result.stdout).not.toContain("run ");
   });
 
-  it("defaultExecRefusesARealWebRunWhoseProviderKeyNameIsNotApproved: exit 2 naming the secretNames entry", () => {
+  it("defaultExecRefusesARealWebRunWhoseProviderKeyNameIsNotApproved: exit 2 naming the secretNames entry", async () => {
     const dir = stage(webFixture);
     const env = {
       ATTEST_FIXTURE_WEB_MODEL: "anthropic/claude-sonnet-5",
       ATTEST_FIXTURE_ALLOW_HOSTS: "api.anthropic.com",
     };
-    runCliOk(dir, ["compile"], env);
-    const result = runCli(dir, ["exec"], { ...env, ATTEST_FIXTURE_REAL_BROWSER: "1" });
+    await runCliOk(dir, ["compile"], env);
+    const result = await runCli(dir, ["exec"], { ...env, ATTEST_FIXTURE_REAL_BROWSER: "1" });
     expect(result.status).toBe(2);
     expect(result.stderr).toContain('session: { secretNames: ["ANTHROPIC_API_KEY"] }');
     expect(result.stderr).toContain("--dry-run");
     expect(result.stdout).not.toContain("run ");
   });
 
-  it("defaultExecRefusesAPlainHttpBaseUrlUnderAnArmedAllowlist: exit 2 naming HTTPS-or-allowAllHosts", () => {
+  it("defaultExecRefusesAPlainHttpBaseUrlUnderAnArmedAllowlist: exit 2 naming HTTPS-or-allowAllHosts", async () => {
     const dir = stage(webFixture);
     const env = {
       ATTEST_FIXTURE_WEB_MODEL: "anthropic/claude-sonnet-5",
       ATTEST_FIXTURE_ALLOW_HOSTS: "api.anthropic.com,sut.example.com",
       ATTEST_FIXTURE_SECRET_NAMES: "ANTHROPIC_API_KEY",
     };
-    runCliOk(dir, ["compile"], env);
-    const result = runCli(dir, ["exec", "--base-url", "http://sut.example.com:8080"], {
+    await runCliOk(dir, ["compile"], env);
+    const result = await runCli(dir, ["exec", "--base-url", "http://sut.example.com:8080"], {
       ...env,
       ATTEST_FIXTURE_REAL_BROWSER: "1",
     });
@@ -1258,7 +1301,7 @@ aliases:
     expect(result.stdout).not.toContain("run ");
   });
 
-  it("execRefusesAPlainHttpWarmupTargetUnderAnArmedAllowlist: the warm-up's web step bodies face the SNI gate too", () => {
+  it("execRefusesAPlainHttpWarmupTargetUnderAnArmedAllowlist: the warm-up's web step bodies face the SNI gate too", async () => {
     const dir = stage(webFixture);
     const env = {
       ATTEST_FIXTURE_WEB_MODEL: "anthropic/claude-sonnet-5",
@@ -1266,8 +1309,8 @@ aliases:
       ATTEST_FIXTURE_SECRET_NAMES: "ANTHROPIC_API_KEY",
       ATTEST_FIXTURE_WARMUP: "plain-http",
     };
-    runCliOk(dir, ["compile"], env);
-    const result = runCli(dir, ["exec", "--base-url", "https://sut.example.com"], {
+    await runCliOk(dir, ["compile"], env);
+    const result = await runCli(dir, ["exec", "--base-url", "https://sut.example.com"], {
       ...env,
       ATTEST_FIXTURE_REAL_BROWSER: "1",
     });
@@ -1279,12 +1322,12 @@ aliases:
     expect(result.stdout).not.toContain("run ");
   });
 
-  it("execRefusesAllowAllHostsAgainstANonEnforcingBackend: exit 2, exactly like a non-empty list", () => {
+  it("execRefusesAllowAllHostsAgainstANonEnforcingBackend: exit 2, exactly like a non-empty list", async () => {
     // Under --dry-run, so the browser gates cannot mask the network gate.
     const dir = stage(webFixture);
     const env = { ATTEST_FIXTURE_ALLOW_ALL_HOSTS: "1" };
-    runCliOk(dir, ["compile"], env);
-    const result = runCli(dir, ["exec", "--dry-run"], env);
+    await runCliOk(dir, ["compile"], env);
+    const result = await runCli(dir, ["exec", "--dry-run"], env);
     expect(result.status).toBe(2);
     expect(result.stderr).toContain("allowAllHosts");
     expect(result.stderr).toContain("enforcesNetworkAllowlist");
@@ -1292,11 +1335,11 @@ aliases:
     expect(result.stdout).not.toContain("run ");
   });
 
-  it("dryRunIgnoresTheRealModeConfig: a declared model neither requires nor triggers a preflight", () => {
+  it("dryRunIgnoresTheRealModeConfig: a declared model neither requires nor triggers a preflight", async () => {
     const dir = stage(webFixture);
     const env = { ATTEST_FIXTURE_WEB_MODEL: "anthropic/claude-sonnet-5" };
-    runCliOk(dir, ["compile"], env);
-    const result = runCli(dir, ["exec", "--dry-run"], env);
+    await runCliOk(dir, ["compile"], env);
+    const result = await runCli(dir, ["exec", "--dry-run"], env);
     expect(result.status).toBe(0);
     const reportPath = reportPathOf(result);
     expect(parseRunReport(JSON.parse(readFileSync(reportPath, "utf8"))).browser).toEqual({
@@ -1304,10 +1347,9 @@ aliases:
     });
   });
 
-  it("dryRunWebScenarioRunsWithoutABrowserAndTheReportSaysSimulated", () => {
-    const dir = stage(webFixture);
-    runCliOk(dir, ["compile"]);
-    const result = runCli(dir, ["exec", "--dry-run"]);
+  it("dryRunWebScenarioRunsWithoutABrowserAndTheReportSaysSimulated", async () => {
+    const dir = stageCompiled(webFixture);
+    const result = await runCli(dir, ["exec", "--dry-run"]);
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("passed");
     const reportPath = reportPathOf(result);
@@ -1315,20 +1357,20 @@ aliases:
     expect(report.browser).toEqual({ mode: "simulated" });
   });
 
-  it("realBrowserFlagIsGone: exec --real-browser is a usage error, not a mode", () => {
+  it("realBrowserFlagIsGone: exec --real-browser is a usage error, not a mode", async () => {
     const dir = stage(webFixture);
-    const result = runCli(dir, ["exec", "--real-browser"]);
+    const result = await runCli(dir, ["exec", "--real-browser"]);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("--real-browser");
   });
 
-  it("execHonorsAbsoluteConfigRunsRoot: an absolute evidence.runsRoot (config default, no --runs-root) is honored verbatim, not mirrored under the app dir", () => {
+  it("execHonorsAbsoluteConfigRunsRoot: an absolute evidence.runsRoot (config default, no --runs-root) is honored verbatim, not mirrored under the app dir", async () => {
     // The cli-app fixture reads evidence.runsRoot from ATTEST_CLI_RUNS_ROOT so this test can point
     // it at an absolute temp dir.
     const dir = stage(boardFixture);
-    const absRuns = mkdtempSync(join(stageRoot, "cfgruns-"));
-    runCliOk(dir, ["compile"]);
-    const result = runCli(dir, ["exec"], { ATTEST_CLI_RUNS_ROOT: absRuns });
+    const absRuns = makeTempDir("cfgruns-");
+    await runCliOk(dir, ["compile"]);
+    const result = await runCli(dir, ["exec"], { ATTEST_CLI_RUNS_ROOT: absRuns });
     expect(result.status).toBe(0);
 
     const reportPath = reportPathOf(result);
@@ -1337,14 +1379,13 @@ aliases:
     expect(existsSync(join(dir, absRuns))).toBe(false);
   });
 
-  it("execRedactsApprovedHostEnvSecretFromPersistedEvidence: a config-approved host secret is masked in every on-disk artifact", () => {
+  it("execRedactsApprovedHostEnvSecretFromPersistedEvidence: a config-approved host secret is masked in every on-disk artifact", async () => {
     // The secret is opaque (no credential shape), so only value-based env-binding redaction can
     // remove it. This covers the CLI wiring that decides which env vars become secrets;
     // redaction.test.ts injects the secret resolver and cannot.
     const SECRET = "FAKE-OPAQUEVALUE-not-a-real-secret-91827364";
-    const dir = stage(boardFixture);
-    runCliOk(dir, ["compile"]);
-    const result = runCli(dir, ["exec"], { FIXTURE_API_KEY: SECRET });
+    const dir = stageCompiled(boardFixture);
+    const result = await runCli(dir, ["exec"], { FIXTURE_API_KEY: SECRET });
     expect(result.status).toBe(0);
 
     const reportPath = reportPathOf(result);
@@ -1362,12 +1403,11 @@ aliases:
     expect(logBytes).toContain("<redacted-secret>");
   });
 
-  it("execMixedBootstrapAndAssertionFailureExitsRunFailed: one scenario fails on bootstrap, another on a business assertion → exit 4, not 2", () => {
+  it("execMixedBootstrapAndAssertionFailureExitsRunFailed: one scenario fails on bootstrap, another on a business assertion → exit 4, not 2", async () => {
     // Bootstrap faults map to infra (2) only when they are the only thing wrong; a genuine
     // business failure beside them makes the run 4.
-    const dir = stage(gangFixture);
-    runCliOk(dir, ["compile"]);
-    const result = runCli(dir, ["exec"], {
+    const dir = stageCompiled(gangFixture);
+    const result = await runCli(dir, ["exec"], {
       ATTEST_FIXTURE_FAIL_POST: "1",
       ATTEST_FIXTURE_FAIL_BOOT_PERSONA: "drew",
     });
@@ -1392,10 +1432,9 @@ aliases:
     expect(bootstrap[0].report.steps.every((s) => s.status === "skipped")).toBe(true);
   });
 
-  it("provisionFailureKeepsItsDiagnosticWhenSecretNamesAreDeclared: end to end, through the CLI", () => {
-    const dir = stage(gangFixture);
-    runCliOk(dir, ["compile"]);
-    const result = runCli(dir, ["exec"], { ATTEST_FIXTURE_FAIL_BOOT_PERSONA: "drew" });
+  it("provisionFailureKeepsItsDiagnosticWhenSecretNamesAreDeclared: end to end, through the CLI", async () => {
+    const dir = stageCompiled(gangFixture);
+    const result = await runCli(dir, ["exec"], { ATTEST_FIXTURE_FAIL_BOOT_PERSONA: "drew" });
 
     const reportPath = reportPathOf(result);
     const report = parseRunReport(JSON.parse(readFileSync(reportPath, "utf8")));
@@ -1408,11 +1447,11 @@ aliases:
     }
   });
 
-  it("execHandsAConfiguredAdapterTheCoreResolvedFileList: the project's bundle arrives on the SPEC, not from adapter config (ADR-004 D3)", () => {
+  it("execHandsAConfiguredAdapterTheCoreResolvedFileList: the project's bundle arrives on the SPEC, not from adapter config (ADR-004 D3)", async () => {
     const dir = stage(boardFixture);
     const recordPath = join(dir, "received-files.json");
-    runCliOk(dir, ["compile"]);
-    const result = runCli(dir, ["exec", "--base-url", "http://localhost:1"], {
+    await runCliOk(dir, ["compile"]);
+    const result = await runCli(dir, ["exec", "--base-url", "http://localhost:1"], {
       ATTEST_FIXTURE_RECORD_FILES: recordPath,
     });
     expect(result.status).toBe(0);
@@ -1437,13 +1476,12 @@ aliases:
     expect(manifest.envAllowlist).toEqual(["FIXTURE_API_KEY"]);
   });
 
-  it("execRunsAProjectRegisteringABuiltInExecutor: a `@sageox/attest` factory is bound by the session runtime, not bundled", () => {
+  it("execRunsAProjectRegisteringABuiltInExecutor: a `@sageox/attest` factory is bound by the session runtime, not bundled", async () => {
     // ADR-004 D10: the adapter supplies the session runtime, so a built-in's factory is already
     // inside the session and the bundle carries only its declaration. The daemon instantiates every
     // manifest executor at session boot, so exit 0 is only reachable if the declaration is bound.
-    const dir = stage(boardFixture);
-    runCliOk(dir, ["compile"]);
-    const result = runCli(dir, ["exec"], { ATTEST_FIXTURE_BUILTIN_EXECUTOR: "1" });
+    const dir = stageCompiled(boardFixture);
+    const result = await runCli(dir, ["exec"], { ATTEST_FIXTURE_BUILTIN_EXECUTOR: "1" });
     expect(result.status).toBe(0);
 
     const reportPath = reportPathOf(result);
@@ -1465,15 +1503,15 @@ aliases:
     expect(existsSync(join(bundleDir, "modules", "executors", "echo.js"))).toBe(true);
   });
 
-  it("execBindsAnExecutorPackageInstalledInTheProject: declared, shipped as content, staged and bound", () => {
+  it("execBindsAnExecutorPackageInstalledInTheProject: declared, shipped as content, staged and bound", async () => {
     // Every manifest executor is instantiated at session boot, so exit 0 is only
     // reachable if the package was collected from THIS project's node_modules,
     // staged by the backend and bound at its installed version.
     const dir = stage(boardFixture);
     installEchoPackage(dir);
     const recordPath = join(dir, "received-files.json");
-    runCliOk(dir, ["compile"]);
-    const result = runCli(dir, ["exec"], {
+    await runCliOk(dir, ["compile"]);
+    const result = await runCli(dir, ["exec"], {
       ATTEST_FIXTURE_EXECUTOR_PACKAGE: "1",
       ATTEST_FIXTURE_RECORD_FILES: recordPath,
     });
@@ -1489,20 +1527,19 @@ aliases:
     });
   });
 
-  it("execRefusesAnExecutorPackageTheProjectHasNotInstalled: exit 2 naming the install command", () => {
-    const dir = stage(boardFixture);
-    runCliOk(dir, ["compile"]);
-    const result = runCli(dir, ["exec"], { ATTEST_FIXTURE_EXECUTOR_PACKAGE: "1" });
+  it("execRefusesAnExecutorPackageTheProjectHasNotInstalled: exit 2 naming the install command", async () => {
+    const dir = stageCompiled(boardFixture);
+    const result = await runCli(dir, ["exec"], { ATTEST_FIXTURE_EXECUTOR_PACKAGE: "1" });
     expect(result.status).toBe(2);
     expect(result.stderr).toContain("could not build the session bundle");
     expect(result.stderr).toContain(`npm install --save-dev ${ECHO_PACKAGE}`);
   });
 
-  it("execRefusesAnExecutorPackageOnABackendThatCannotStageIt: one message before any session", () => {
+  it("execRefusesAnExecutorPackageOnABackendThatCannotStageIt: one message before any session", async () => {
     const dir = stage(boardFixture);
     installEchoPackage(dir);
-    runCliOk(dir, ["compile"]);
-    const result = runCli(dir, ["exec"], {
+    await runCliOk(dir, ["compile"]);
+    const result = await runCli(dir, ["exec"], {
       ATTEST_FIXTURE_EXECUTOR_PACKAGE: "1",
       ATTEST_FIXTURE_NO_PACKAGE_SUPPORT: "1",
     });
@@ -1512,11 +1549,11 @@ aliases:
     expect(result.stdout).not.toContain("run ");
   });
 
-  it("execAsksForARenderOnlyBrowserWhenADrawingExecutorIsRegistered", () => {
+  it("execAsksForARenderOnlyBrowserWhenADrawingExecutorIsRegistered", async () => {
     const dir = stage(boardFixture);
     const recordPath = join(dir, "received-files.json");
-    runCliOk(dir, ["compile"]);
-    const drawing = runCli(dir, ["exec"], {
+    await runCliOk(dir, ["compile"]);
+    const drawing = await runCli(dir, ["exec"], {
       ATTEST_FIXTURE_SCREEN: "1",
       ATTEST_FIXTURE_RECORD_FILES: recordPath,
       ATTEST_FIXTURE_RECORD_CLAIMS_BROWSER: "1",
@@ -1526,7 +1563,7 @@ aliases:
       { mode: "render" },
     );
 
-    const plain = runCli(dir, ["exec"], {
+    const plain = await runCli(dir, ["exec"], {
       ATTEST_FIXTURE_RECORD_FILES: recordPath,
       ATTEST_FIXTURE_RECORD_CLAIMS_BROWSER: "1",
     });
@@ -1536,10 +1573,9 @@ aliases:
     ).toBeNull();
   });
 
-  it("legacyProviderHandleIsRefusedInsteadOfSilentlyIgnored: a non-adapter `{ passEnv }` object fails the run", () => {
-    const dir = stage(boardFixture);
-    runCliOk(dir, ["compile"]);
-    const result = runCli(dir, ["exec"], { ATTEST_FIXTURE_LEGACY_PROVIDER: "1" });
+  it("legacyProviderHandleIsRefusedInsteadOfSilentlyIgnored: a non-adapter `{ passEnv }` object fails the run", async () => {
+    const dir = stageCompiled(boardFixture);
+    const result = await runCli(dir, ["exec"], { ATTEST_FIXTURE_LEGACY_PROVIDER: "1" });
 
     expect(result.status).toBe(2);
     expect(result.stderr).toContain("does not implement the backend contract");
@@ -1549,15 +1585,14 @@ aliases:
 
   it.skipIf((process.getuid?.() ?? 0) === 0)(
     "reportIoFaultMapsToInfraNotUnhandledRejection: an unreadable runs dir surfaces exit 2 with a diagnostic, never Node's exit 1",
-    () => {
+    async () => {
       // Skipped when running as root (root bypasses the permission bit).
-      const dir = stage(boardFixture);
-      runCliOk(dir, ["compile"]);
-      runCliOk(dir, ["exec"]);
+      const dir = stageCompiled(boardFixture);
+      await runCliOk(dir, ["exec"]);
       const runsDir = join(dir, ".attest", "runs");
       chmodSync(runsDir, 0o000);
       try {
-        const result = runCli(dir, ["report"]);
+        const result = await runCli(dir, ["report"]);
         expect(result.status).toBe(2);
         expect(result.stderr).toContain("attest:");
       } finally {
@@ -1567,57 +1602,57 @@ aliases:
     },
   );
 
-  it("pruneInvokesTheConfiguredBackendsCleanupAndPrintsItsReport", () => {
+  it("pruneInvokesTheConfiguredBackendsCleanupAndPrintsItsReport", async () => {
     const dir = stage(boardFixture);
-    const log = join(stageRoot, "cleanup.log");
-    const result = runCli(dir, ["prune"], { ATTEST_FIXTURE_CLEANUP_LOG: log });
+    const log = join(makeTempDir("cleanup-"), "cleanup.log");
+    const result = await runCli(dir, ["prune"], { ATTEST_FIXTURE_CLEANUP_LOG: log });
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("reclaimed 2 leftover instances");
     expect(readFileSync(log, "utf8")).toBe("cleanup\n");
   });
 
-  it("execNeverPrunesTheBackendOnItsOwn: cleanup runs only when a human asks", () => {
+  it("execNeverPrunesTheBackendOnItsOwn: cleanup runs only when a human asks", async () => {
     // `shuru prune` cannot tell a leftover from a concurrent run's live VM, so an automatic prune
     // at startup would kill another run's session mid-scenario.
     const dir = stage(boardFixture);
-    const log = join(stageRoot, "never-called.log");
-    runCliOk(dir, ["compile"], { ATTEST_FIXTURE_CLEANUP_LOG: log });
-    runCliOk(dir, ["exec", "--base-url", "http://localhost"], {
+    const log = join(makeTempDir("never-called-"), "never-called.log");
+    await runCliOk(dir, ["compile"], { ATTEST_FIXTURE_CLEANUP_LOG: log });
+    await runCliOk(dir, ["exec", "--base-url", "http://localhost"], {
       ATTEST_FIXTURE_CLEANUP_LOG: log,
     });
     expect(existsSync(log)).toBe(false);
   });
 
-  it("pruneOnABackendWithNothingToReclaimSaysSoInsteadOfFakingSuccess", () => {
+  it("pruneOnABackendWithNothingToReclaimSaysSoInsteadOfFakingSuccess", async () => {
     const dir = stage(boardFixture);
-    const result = runCli(dir, ["prune"]);
+    const result = await runCli(dir, ["prune"]);
     expect(result.status).toBe(0);
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain("no cleanup to perform");
   });
 
-  it("pruneWithNoConfiguredBackendFailsInsteadOfReportingNothingToDo", () => {
+  it("pruneWithNoConfiguredBackendFailsInsteadOfReportingNothingToDo", async () => {
     const dir = stage(noBackendFixture);
-    const result = runCli(dir, ["prune"]);
+    const result = await runCli(dir, ["prune"]);
     expect(result.status).toBe(2);
     expect(result.stderr).toContain("no session backend is configured");
     expect(result.stdout).toBe("");
   });
 
-  it("pruneIsDocumentedInHelpWithItsConcurrencyWarning", () => {
+  it("pruneIsDocumentedInHelpWithItsConcurrencyWarning", async () => {
     const dir = stage(boardFixture);
-    const result = runCli(dir, ["--help"]);
+    const result = await runCli(dir, ["--help"]);
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("prune");
     expect(result.stdout).toContain("NEVER run automatically");
   });
 
-  it("initScaffoldsAProjectThatCompiles: empty dir → attest init → attest compile exits 0", () => {
+  it("initScaffoldsAProjectThatCompiles: empty dir → attest init → attest compile exits 0", async () => {
     const dir = stageEmpty();
-    const init = runCliOk(dir, ["init"]);
+    const init = await runCliOk(dir, ["init"]);
     expect(init.stdout).toContain("created tests/bdd/attest.server.ts");
 
-    const compiled = runCliOk(dir, ["compile", "--app", "tests/bdd"]);
+    const compiled = await runCliOk(dir, ["compile", "--app", "tests/bdd"]);
     expect(compiled.stdout).toContain("compiled compiled/session-sanity.plan.json");
     expect(compiled.stdout).toContain("compiled compiled/app-home.plan.json");
     expect(compiled.stdout).toContain("manifest compiled/selection.manifest.json");
@@ -1642,7 +1677,7 @@ aliases:
       { index: 0, name: "Robin opens the app's home page", reason: "tag", tags: ["@web"] },
     ]);
 
-    expect(runCliOk(dir, ["verify", "--app", "tests/bdd"]).stdout).toContain("fresh");
+    expect((await runCliOk(dir, ["verify", "--app", "tests/bdd"])).stdout).toContain("fresh");
 
     const appFile = join(dir, "tests", "bdd", "attest.server.ts");
     const appSource = readFileSync(appFile, "utf8");
@@ -1651,7 +1686,7 @@ aliases:
       appFile,
       appSource.replace('excludedTags: ["@wip", "@web"]', 'excludedTags: ["@wip"]'),
     );
-    runCliOk(dir, ["compile", "--app", "tests/bdd"]);
+    await runCliOk(dir, ["compile", "--app", "tests/bdd"]);
     const enabled = PlanArtifactSchema.parse(JSON.parse(readFileSync(webPlanPath, "utf8")));
     expect(enabled.excluded).toEqual([]);
     expect(enabled.scenarios[0]?.steps.map((step) => step.source.l2File)).toEqual([
@@ -1672,89 +1707,117 @@ aliases:
     }
   });
 
-  it("initScaffoldLoadsForEveryAppUrlShape: an IP-literal or unparseable APP_URL never lands in allowHosts", () => {
+  it("initScaffoldLoadsForEveryAppUrlShape: an IP-literal or unparseable APP_URL never lands in allowHosts", async () => {
     const dir = stageEmpty();
-    runCliOk(dir, ["init"]);
-    for (const appUrl of [
+    await runCliOk(dir, ["init"]);
+    const compileUrls = [
       "https://[2001:db8::1]/",
       "https://192.0.2.10:8443/",
       "https://app.example.test/",
       "http://app.example.test:3000/",
       "not a url",
-    ]) {
-      const result = runCli(dir, ["compile", "--app", "tests/bdd"], { APP_URL: appUrl });
-      expect(result.status, `APP_URL=${appUrl}\n${result.stderr}`).toBe(0);
-    }
+    ];
+    await Promise.all(
+      compileUrls.map(async (appUrl) => {
+        const copy = makeTempDir("attest-cli-init-url-");
+        cpSync(dir, copy, { recursive: true, verbatimSymlinks: true });
+        const result = await runCli(copy, ["compile", "--app", "tests/bdd"], { APP_URL: appUrl });
+        expect(result.status, `APP_URL=${appUrl}\n${result.stderr}`).toBe(0);
+      }),
+    );
 
     const appEntry = join(dir, "tests", "bdd", "attest.server.ts");
-    const allowHostsFor = (appUrl: string): unknown => {
-      const probe = spawnSync(
-        "node",
-        [
-          "--input-type=module",
-          "-e",
-          `const { loadApp } = await import(${JSON.stringify(pathToFileURL(join(repoRoot, "dist", "cli", "load-app.js")).href)});
-           const { registry } = await loadApp(process.argv[1]);
-           console.log(JSON.stringify(registry.config.session.allowHosts));`,
-          appEntry,
-        ],
-        { encoding: "utf8", env: { ...process.env, APP_URL: appUrl } },
-      );
-      expect(probe.status, probe.stderr).toBe(0);
-      return z.array(z.string()).parse(JSON.parse(probe.stdout.trim().split("\n").at(-1) ?? ""));
-    };
-    expect(allowHostsFor("HTTPS://App.Example.test/")).toEqual(["app.example.test"]);
-    expect(allowHostsFor("https://[2001:db8::1]/")).toEqual([]);
-    expect(allowHostsFor("https://192.0.2.10:8443/")).toEqual([]);
-    expect(allowHostsFor("http://app.example.test:3000/")).toEqual([]);
-    expect(allowHostsFor("https://app.example.test/")).toEqual(["app.example.test"]);
-    expect(allowHostsFor("not a url")).toEqual([]);
+    const allowHostsFor = (appUrl: string): Promise<string[]> =>
+      new Promise((resolve, reject) => {
+        const child = spawn(
+          "node",
+          [
+            "--input-type=module",
+            "-e",
+            `const { loadApp } = await import(${JSON.stringify(pathToFileURL(join(repoRoot, "dist", "cli", "load-app.js")).href)});
+             const { registry } = await loadApp(process.argv[1]);
+             console.log(JSON.stringify(registry.config.session.allowHosts));`,
+            appEntry,
+          ],
+          { env: { ...process.env, APP_URL: appUrl } },
+        );
+        let stdout = "";
+        let stderr = "";
+        child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+          stdout += chunk;
+        });
+        child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+          stderr += chunk;
+        });
+        child.once("error", reject);
+        child.once("close", (status) => {
+          try {
+            expect(status, stderr).toBe(0);
+            resolve(z.array(z.string()).parse(JSON.parse(stdout.trim().split("\n").at(-1) ?? "")));
+          } catch (err) {
+            reject(err);
+          }
+        });
+      });
+
+    const probeCases: Array<[string, string[]]> = [
+      ["HTTPS://App.Example.test/", ["app.example.test"]],
+      ["https://[2001:db8::1]/", []],
+      ["https://192.0.2.10:8443/", []],
+      ["http://app.example.test:3000/", []],
+      ["https://app.example.test/", ["app.example.test"]],
+      ["not a url", []],
+    ];
+    const results = await Promise.all(probeCases.map(([url]) => allowHostsFor(url)));
+    for (let i = 0; i < probeCases.length; i++) {
+      expect(results[i]).toEqual(probeCases[i][1]);
+    }
   });
 
-  it("initTakesADirectoryOperand: `attest init ./dir` scaffolds there, not in the cwd", () => {
+  it("initTakesADirectoryOperand: `attest init ./dir` scaffolds there, not in the cwd", async () => {
     const dir = stageEmpty();
-    runCliOk(dir, ["init", "./acceptance-tests"]);
+    await runCliOk(dir, ["init", "./acceptance-tests"]);
     expect(existsSync(join(dir, "acceptance-tests", "tests", "bdd", "attest.server.ts"))).toBe(
       true,
     );
     expect(existsSync(join(dir, "tests", "bdd", "attest.server.ts"))).toBe(false);
     // Node resolves node_modules upward, so the nested project finds the linked framework.
-    runCliOk(join(dir, "acceptance-tests", "tests", "bdd"), ["compile"]);
+    await runCliOk(join(dir, "acceptance-tests", "tests", "bdd"), ["compile"]);
   });
 
-  it("initRefusesToClobberAnExistingProject: a rerun exits 2 and leaves the app file alone", () => {
+  it("initRefusesToClobberAnExistingProject: a rerun exits 2 and leaves the app file alone", async () => {
     const dir = stageEmpty();
-    runCliOk(dir, ["init"]);
+    await runCliOk(dir, ["init"]);
     const appPath = join(dir, "tests", "bdd", "attest.server.ts");
     appendFileSync(appPath, "\n// a registration the user added by hand\n");
     const before = readFileSync(appPath, "utf8");
 
-    const result = runCli(dir, ["init"]);
+    const result = await runCli(dir, ["init"]);
     expect(result.status).toBe(2);
     expect(result.stderr).toContain("refusing to overwrite");
     expect(readFileSync(appPath, "utf8")).toBe(before);
   });
 
-  it("initLeavesNoAppEntryWhenAWriteFails: a blocked scaffold is finished by a rerun, not refused forever", () => {
+  it("initLeavesNoAppEntryWhenAWriteFails: a blocked scaffold is finished by a rerun, not refused forever", async () => {
     // A regular file named `tests/bdd/scripts` makes the mkdir for
     // tests/bdd/scripts/session-image.sh throw mid-scaffold.
     const dir = stageEmpty();
     mkdirSync(join(dir, "tests", "bdd"), { recursive: true });
     writeFileSync(join(dir, "tests", "bdd", "scripts"), "a file where the scaffold needs a dir\n");
 
-    const blocked = runCli(dir, ["init"]);
+    const blocked = await runCli(dir, ["init"]);
     expect(blocked.status).toBe(2);
     expect(blocked.stderr).toContain("INCOMPLETE");
     expect(blocked.stderr).toContain("run `attest init` again");
     expect(existsSync(join(dir, "tests", "bdd", "attest.server.ts"))).toBe(false);
 
     rmSync(join(dir, "tests", "bdd", "scripts"));
-    const rerun = runCli(dir, ["init"]);
+    const rerun = await runCli(dir, ["init"]);
     expect(rerun.status).toBe(0);
     expect(rerun.stdout).toContain("created tests/bdd/attest.server.ts");
     expect(rerun.stdout).toContain("kept tests/bdd/README.md (already present)");
-    runCliOk(dir, ["compile", "--app", "tests/bdd"]);
-    expect(runCliOk(dir, ["verify", "--app", "tests/bdd"]).stdout).toContain("fresh");
+    await runCliOk(dir, ["compile", "--app", "tests/bdd"]);
+    expect((await runCliOk(dir, ["verify", "--app", "tests/bdd"])).stdout).toContain("fresh");
   });
 
   it("initOnAnUnsupportedPlatformEmitsAProjectThatStillCompiles: authoring works everywhere", async () => {
@@ -1780,8 +1843,8 @@ aliases:
     expect(readFileSync(join(dir, "tests", "bdd", "README.md"), "utf8")).not.toContain(
       "brew tap superhq-ai/tap",
     );
-    runCliOk(dir, ["compile", "--app", "tests/bdd"]);
-    const exec = runCli(dir, ["exec", "--app", "tests/bdd"]);
+    await runCliOk(dir, ["compile", "--app", "tests/bdd"]);
+    const exec = await runCli(dir, ["exec", "--app", "tests/bdd"]);
     expect(exec.status).toBe(2);
     expect(exec.stderr).toContain("no session backend is configured");
   });
@@ -1806,14 +1869,14 @@ aliases:
       "app.useSessionProvider(shuruProvider({}));",
     );
     // Constructing the provider does no platform probing, so the emission loads anywhere.
-    runCliOk(dir, ["compile", "--app", "tests/bdd"]);
+    await runCliOk(dir, ["compile", "--app", "tests/bdd"]);
     expect(out).toContain("brew install superhq-ai/tap/shuru");
     expect(out).toContain("attest-base/build.sh");
   });
 
-  it("unknownCommandUnchanged: an unrecognized command exits 1 with a help pointer", () => {
+  it("unknownCommandUnchanged: an unrecognized command exits 1 with a help pointer", async () => {
     const dir = stage(boardFixture);
-    const result = runCli(dir, ["frob"]);
+    const result = await runCli(dir, ["frob"]);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("unknown command 'frob'");
     expect(result.stderr).toContain("--help");
