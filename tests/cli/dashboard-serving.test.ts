@@ -193,21 +193,6 @@ describe.concurrent("attest exec dashboard flags", () => {
     expect(portWithoutServer.stderr).toContain("--serve-port");
   });
 
-  it("aPinnedPortIsTheUrlThatGetsPrinted", async () => {
-    const dir = stageFrom(compiledTemplate);
-    const port = await freePort();
-    const result = await runCli(dir, [
-      "exec",
-      "--base-url",
-      "http://localhost",
-      "--serve-port",
-      String(port),
-    ]);
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain(`dashboard http://127.0.0.1:${port}\n`);
-    expect(result.stdout).toContain("report ");
-  });
-
   it("aPortThatIsNotAPortIsAUsageErrorRatherThanACoercion", async () => {
     const dir = stageFrom(uncompiledTemplate);
     // `0` is the ephemeral port the flag exists to avoid, so it is refused too.
@@ -241,6 +226,24 @@ describe.concurrent("attest exec dashboard flags", () => {
     } finally {
       await held.release();
     }
+  });
+});
+
+// Kept sequential so `freePort()` never races with another test binding an ephemeral port.
+describe("attest exec --serve-port", () => {
+  it("aPinnedPortIsTheUrlThatGetsPrinted", async () => {
+    const dir = stageFrom(compiledTemplate);
+    const port = await freePort();
+    const result = await runCli(dir, [
+      "exec",
+      "--base-url",
+      "http://localhost",
+      "--serve-port",
+      String(port),
+    ]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain(`dashboard http://127.0.0.1:${port}\n`);
+    expect(result.stdout).toContain("report ");
   });
 });
 
