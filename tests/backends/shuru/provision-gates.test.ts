@@ -15,7 +15,7 @@ import {
 import { type Server, type ServerResponse, createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { ATTEST_BASE_REVISION } from "../../../src/backends/shuru/base-image.js";
@@ -121,6 +121,20 @@ type FakeChild = EventEmitter & {
 };
 
 const cleanups: (() => void)[] = [];
+
+// Shared across tests that do not assert on run-root isolation or tear down
+// host resources: `stageSession` caches the staged lean/browser runtime
+// closures per staging root, avoiding ~100 redundant node_modules copies.
+let sharedStagingRoot = "";
+
+beforeAll(() => {
+  sharedStagingRoot = mkdtempSync(join(tmpdir(), "shuru-gate-shared-"));
+});
+
+afterAll(() => {
+  releaseHostResources();
+  rmSync(sharedStagingRoot, { recursive: true, force: true });
+});
 
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
@@ -314,7 +328,7 @@ function provider(daemon: FakeDaemon, config: Record<string, unknown> = {}) {
   // consumer who can write an object literal, whatever the exported types say.
   return shuruProviderWithLauncher(
     {
-      stagingRoot: tempDirWithAFile("shuru-gate-staging-"),
+      stagingRoot: sharedStagingRoot,
       // Every failure below is immediate; the ceiling only bounds a wedged case.
       bootTimeoutMs: 15_000,
       ...config,
@@ -787,7 +801,7 @@ describe("provisioning diagnostics carry the substrate version", () => {
     const inner = fakeLauncher(daemon);
     const flaky: ShuruLauncher = { ...inner, version };
     const providerUnderTest = shuruProviderWithLauncher(
-      { stagingRoot: tempDirWithAFile("shuru-gate-version-retry-"), bootTimeoutMs: 15_000 },
+      { stagingRoot: sharedStagingRoot, bootTimeoutMs: 15_000 },
       flaky,
     );
 
@@ -818,7 +832,7 @@ describe("the browser mode crosses the VM boundary in the descriptor", () => {
   }
 
   it("writesBrowserIntoTheDescriptorAndStagesTheStagehandClosureForARealModeSpec", async () => {
-    const stagingRoot = tempDirWithAFile("shuru-gate-browser-");
+    const stagingRoot = sharedStagingRoot;
     const daemon: FakeDaemon = {
       helloFor: (sid) => ({ ...freshHello(sid), browser: { mode: "real" } }),
     };
@@ -845,7 +859,7 @@ describe("the browser mode crosses the VM boundary in the descriptor", () => {
   it("writesARenderOnlyRequestThroughWithoutTheWebOnlyRefusals: a loopback baseUrl is never visited", async () => {
     // Every web-only gate would refuse this spec under real mode: a loopback
     // address the VM cannot reach. A render-only browser navigates nothing.
-    const stagingRoot = tempDirWithAFile("shuru-gate-browser-render-");
+    const stagingRoot = sharedStagingRoot;
     const daemon: FakeDaemon = {
       helloFor: (sid) => ({ ...freshHello(sid), browser: { mode: "real" } }),
     };
@@ -893,7 +907,7 @@ describe("the fake-microphone WAV crosses the VM boundary as a read-only fixture
   }
 
   it("stagesTheConfiguredWavAndMountsItReadOnlyAtTheGuestFixtureRootForARealModeSpec", async () => {
-    const stagingRoot = tempDirWithAFile("shuru-gate-wav-");
+    const stagingRoot = sharedStagingRoot;
     const wav = writeSyntheticWav(tempDirWithAFile("shuru-gate-wav-src-"));
     const argv: string[][] = [];
     const session = await provider(
@@ -922,7 +936,7 @@ describe("the fake-microphone WAV crosses the VM boundary as a read-only fixture
   });
 
   it("stagesNothingAndMountsNothingForASessionWithoutARealBrowser", async () => {
-    const stagingRoot = tempDirWithAFile("shuru-gate-wav-plain-");
+    const stagingRoot = sharedStagingRoot;
     const wav = writeSyntheticWav(tempDirWithAFile("shuru-gate-wav-plain-src-"));
     const argv: string[][] = [];
     const session = await provider(
@@ -941,7 +955,7 @@ describe("the fake-microphone WAV crosses the VM boundary as a read-only fixture
   });
 
   it("refusesAnUnreadableWavNamingThePathWithNoVmSpawnedAndNoStagingTreeLeft", async () => {
-    const stagingRoot = tempDirWithAFile("shuru-gate-wav-missing-");
+    const stagingRoot = sharedStagingRoot;
     const missing = join(stagingRoot, "no-such.wav");
     const argv: string[][] = [];
     let thrown: Error | undefined;
@@ -961,7 +975,7 @@ describe("the fake-microphone WAV crosses the VM boundary as a read-only fixture
   });
 
   it("refusesAFileThatIsNotAWavRatherThanBootingASilentMicrophone", async () => {
-    const stagingRoot = tempDirWithAFile("shuru-gate-wav-format-");
+    const stagingRoot = sharedStagingRoot;
     const notWav = join(tempDirWithAFile("shuru-gate-wav-format-src-"), "speech.mp3");
     // An ID3v2 header, the bytes an MP3 starts with, spelled as escapes so
     // this source file stays text.
@@ -1015,7 +1029,7 @@ describe("the fake-microphone WAV crosses the VM boundary as a read-only fixture
   ])(
     "refusesAWavWhoseStructureChromiumCannotPlayEvenThoughItsSignatureIsRight ($shape)",
     async ({ shape, bytes, reason }) => {
-      const stagingRoot = tempDirWithAFile(`shuru-gate-wav-shape-${shape}-`);
+      const stagingRoot = sharedStagingRoot;
       const file = join(tempDirWithAFile("shuru-gate-wav-shape-src-"), `${shape}.wav`);
       writeFileSync(file, bytes);
       const argv: string[][] = [];
@@ -1033,7 +1047,7 @@ describe("the fake-microphone WAV crosses the VM boundary as a read-only fixture
   it("acceptsAnExtensibleWavWhoseSubFormatResolvesToPcm", async () => {
     // WAVE_FORMAT_EXTENSIBLE (0xFFFE) carries the real format code in the
     // sub-format GUID; PCM there is playable.
-    const stagingRoot = tempDirWithAFile("shuru-gate-wav-shape-ext-");
+    const stagingRoot = sharedStagingRoot;
     const ext = join(tempDirWithAFile("shuru-gate-wav-shape-ext-src-"), "extensible.wav");
     writeFileSync(ext, syntheticWavBytesShaped({ formatCode: 0xfffe, channels: 2 }));
     const argv: string[][] = [];
@@ -1047,7 +1061,7 @@ describe("the fake-microphone WAV crosses the VM boundary as a read-only fixture
 
   it("acceptsAWavWithMetadataChunksAheadOfFmt_theWalkSkipsByDeclaredSize", async () => {
     // The `LIST` chunk's size is odd here so the pad byte arithmetic is exercised.
-    const stagingRoot = tempDirWithAFile("shuru-gate-wav-shape-list-");
+    const stagingRoot = sharedStagingRoot;
     const listed = join(tempDirWithAFile("shuru-gate-wav-shape-list-src-"), "with-list.wav");
     writeFileSync(listed, syntheticWavBytesShaped({ leadingListChunkBytes: 37 }));
     const argv: string[][] = [];
@@ -1060,7 +1074,7 @@ describe("the fake-microphone WAV crosses the VM boundary as a read-only fixture
   });
 
   it("refusesADirectoryByTypeWithTheSameWordingAsAnyOtherNonRegularSource", async () => {
-    const stagingRoot = tempDirWithAFile("shuru-gate-wav-dir-");
+    const stagingRoot = sharedStagingRoot;
     const dir = tempDirWithAFile("shuru-gate-wav-dir-src-");
     await expect(
       provider({ helloFor: REAL_HELLO }, { stagingRoot, fakeAudioCaptureFile: dir }).provision(
@@ -1075,7 +1089,7 @@ describe("the fake-microphone WAV crosses the VM boundary as a read-only fixture
     // the guard: the open returns at once and the positioned header read fails
     // with ESPIPE, a different refusal message. A pipe with no writer would
     // block in a synchronous open that no timeout can interrupt.
-    const stagingRoot = tempDirWithAFile("shuru-gate-wav-fifo-");
+    const stagingRoot = sharedStagingRoot;
     const fifo = join(tempDirWithAFile("shuru-gate-wav-fifo-src-"), "speech.wav");
     // Skipped where POSIX `mkfifo` is absent; any other mkfifo failure is a real
     // fault.
@@ -1114,7 +1128,7 @@ describe("the fake-microphone WAV crosses the VM boundary as a read-only fixture
     // The fixture root is reserved like `/attest/runtime`: a list entry resolved
     // there would mount at the same guest path as the WAV, and whichever Shuru
     // applies last shadows the other.
-    const stagingRoot = tempDirWithAFile("shuru-gate-wav-collide-");
+    const stagingRoot = sharedStagingRoot;
     const wav = writeSyntheticWav(tempDirWithAFile("shuru-gate-wav-collide-src-"));
     const argv: string[][] = [];
     const files: SessionFile[] = [
@@ -1226,7 +1240,7 @@ describe("the hello browser-launch gate (ADR-002 amendment)", () => {
 
 describe("a VM that dies or stalls while booting is the one failure retried", () => {
   it("aVmThatExitsDuringBootIsReapedBeforeTheRetryBootsAFreshOne_andTheSessionComesUp", async () => {
-    const stagingRoot = tempDirWithAFile("shuru-gate-boot-retry-");
+    const stagingRoot = sharedStagingRoot;
     const trackedBefore = trackedSessionCount();
     const launched: FakeChild[] = [];
     // What the host held at the moment the retry's VM was launched.
@@ -1282,7 +1296,7 @@ describe("a VM that dies or stalls while booting is the one failure retried", ()
   });
 
   it("aBootThatNeverAnswersIsMarkedRetryable_withItsVmKilledAndItsStagingDiscarded", async () => {
-    const stagingRoot = tempDirWithAFile("shuru-gate-boot-timeout-");
+    const stagingRoot = sharedStagingRoot;
     const daemon: FakeDaemon = {
       helloFor: (sid) => freshHello(sid),
       helloReady: () => false,
@@ -2024,7 +2038,7 @@ describe("the shuru version floor", () => {
     };
     await expect(
       shuruProviderWithLauncher(
-        { stagingRoot: tempDirWithAFile("shuru-shim-cwd-"), bootTimeoutMs: 15_000 },
+        { stagingRoot: sharedStagingRoot, bootTimeoutMs: 15_000 },
         shim,
       ).provision(spec("gate-shim-cwd")),
     ).rejects.toThrow(/requires shuru 0\.7\.0 or later/);
@@ -2051,7 +2065,7 @@ describe("the shuru version floor", () => {
     const version = versionProbe(async () => ({ stdout: `${installed}\n` }));
     const daemon: FakeDaemon = { helloFor: freshHello };
     const provider = shuruProviderWithLauncher(
-      { stagingRoot: tempDirWithAFile("shuru-min-version-swap-"), bootTimeoutMs: 15_000 },
+      { stagingRoot: sharedStagingRoot, bootTimeoutMs: 15_000 },
       { ...fakeLauncher(daemon), version },
     );
     await expect(provider.provision(spec("gate-swap-old"))).rejects.toThrow(
@@ -2088,7 +2102,7 @@ describe("the shuru version floor", () => {
     [undefined, true],
   ] as const) {
     it(`${refused ? "refuses" : "launches"} a substrate answering ${String(answer)}`, async () => {
-      const stagingRoot = tempDirWithAFile("shuru-min-version-");
+      const stagingRoot = sharedStagingRoot;
       const launched: FakeChild[] = [];
       const daemon: FakeDaemon = { helloFor: freshHello, launched };
       const launcher: ShuruLauncher = { ...fakeLauncher(daemon), version: async () => answer };

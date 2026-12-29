@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import {
   cpSync,
   existsSync,
@@ -12,7 +12,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { shouldServeDashboard } from "../../src/cli/commands.js";
@@ -43,70 +43,104 @@ const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const cliEntry = join(repoRoot, "dist", "cli.js");
 const boardFixture = fileURLToPath(new URL("../fixtures/cli-app/", import.meta.url));
 
-let stageRoot: string;
+// Shared templates built once in beforeAll so individual tests don't repeat
+// identical `compile` subprocesses before exercising `exec`.
+let templateRoot: string;
+let uncompiledTemplate: string;
+let compiledTemplate: string;
 // Killed even when a test throws before opening its gate; otherwise a parked `exec` keeps
 // its port for the rest of the suite.
 const liveChildren: ChildProcess[] = [];
 
-beforeEach(() => {
-  stageRoot = mkdtempSync(join(tmpdir(), "attest-dash-cli-"));
-});
-
-afterEach(() => {
-  for (const child of liveChildren.splice(0)) child.kill("SIGKILL");
-  rmSync(stageRoot, { recursive: true, force: true });
-});
-
-function stage(): string {
-  const dir = mkdtempSync(join(stageRoot, "proj-"));
-  cpSync(boardFixture, dir, { recursive: true });
-  mkdirSync(join(dir, "node_modules", "@sageox"), { recursive: true });
-  symlinkSync(repoRoot, join(dir, "node_modules", "@sageox", "attest"), "dir");
-  return dir;
+interface CliResult {
+  status: number;
+  stdout: string;
+  stderr: string;
 }
 
-function runCli(dir: string, args: string[]): { status: number; stdout: string; stderr: string } {
-  const result = spawnSync("node", [cliEntry, ...args], {
-    cwd: dir,
-    encoding: "utf8",
-    timeout: 60_000,
+function spawnNode(dir: string, nodeArgs: string[], timeoutMs = 60_000): Promise<CliResult> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("node", nodeArgs, {
+      cwd: dir,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, timeoutMs);
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ status: timedOut ? -1 : (code ?? -1), stdout, stderr });
+    });
   });
-  return { status: result.status ?? -1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+}
+
+function runCli(dir: string, args: string[]): Promise<CliResult> {
+  return spawnNode(dir, [cliEntry, ...args]);
 }
 
 // Runs the CLI in a child whose stdout claims to be a terminal. The child imports the shipped
 // `main` and calls it as the bin does; only `process.stdout.isTTY` is stubbed.
-function runCliAsIfATerminal(
-  dir: string,
-  args: string[],
-): { status: number; stdout: string; stderr: string } {
+function runCliAsIfATerminal(dir: string, args: string[]): Promise<CliResult> {
   const script = [
     'Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });',
     `const { main } = await import(${JSON.stringify(pathToFileURL(cliEntry).href)});`,
     `process.exitCode = await main(${JSON.stringify(args)});`,
   ].join("\n");
-  const result = spawnSync("node", ["--input-type=module", "-e", script], {
-    cwd: dir,
-    encoding: "utf8",
-    timeout: 60_000,
-  });
-  return { status: result.status ?? -1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+  return spawnNode(dir, ["--input-type=module", "-e", script]);
 }
 
-describe("attest exec dashboard flags", () => {
-  it("aPipedRunStartsNoListenerAndSaysNothingAboutADashboard", () => {
-    const dir = stage();
-    expect(runCli(dir, ["compile"]).status).toBe(0);
-    const result = runCli(dir, ["exec", "--base-url", "http://localhost"]);
+function stageFrom(template: string): string {
+  const dir = mkdtempSync(join(templateRoot, "proj-"));
+  cpSync(template, dir, { recursive: true, verbatimSymlinks: true });
+  return dir;
+}
+
+beforeAll(async () => {
+  templateRoot = mkdtempSync(join(tmpdir(), "attest-dash-cli-"));
+  uncompiledTemplate = join(templateRoot, "template-uncompiled");
+  cpSync(boardFixture, uncompiledTemplate, { recursive: true });
+  mkdirSync(join(uncompiledTemplate, "node_modules", "@sageox"), { recursive: true });
+  symlinkSync(repoRoot, join(uncompiledTemplate, "node_modules", "@sageox", "attest"), "dir");
+
+  compiledTemplate = join(templateRoot, "template-compiled");
+  cpSync(uncompiledTemplate, compiledTemplate, { recursive: true, verbatimSymlinks: true });
+  const compiled = await runCli(compiledTemplate, ["compile"]);
+  if (compiled.status !== 0) {
+    throw new Error(`template compile failed (${compiled.status}):\n${compiled.stderr}`);
+  }
+});
+
+afterAll(() => {
+  for (const child of liveChildren.splice(0)) child.kill("SIGKILL");
+  rmSync(templateRoot, { recursive: true, force: true });
+});
+
+describe.concurrent("attest exec dashboard flags", () => {
+  it("aPipedRunStartsNoListenerAndSaysNothingAboutADashboard", async () => {
+    const dir = stageFrom(compiledTemplate);
+    const result = await runCli(dir, ["exec", "--base-url", "http://localhost"]);
     expect(result.status).toBe(0);
     expect(result.stdout).not.toContain("dashboard ");
     expect(result.stdout).toContain("report ");
   });
 
-  it("serveHostsTheDashboardEvenWithNoTerminalAndPrintsALoopbackUrl", () => {
-    const dir = stage();
-    expect(runCli(dir, ["compile"]).status).toBe(0);
-    const result = runCli(dir, ["exec", "--base-url", "http://localhost", "--serve"]);
+  it("serveHostsTheDashboardEvenWithNoTerminalAndPrintsALoopbackUrl", async () => {
+    const dir = stageFrom(compiledTemplate);
+    const result = await runCli(dir, ["exec", "--base-url", "http://localhost", "--serve"]);
     expect(result.status).toBe(0);
     const url = /^dashboard (http:\/\/127\.0\.0\.1:\d+)$/m.exec(result.stdout);
     expect(url, `no dashboard line in stdout:\n${result.stdout}`).not.toBeNull();
@@ -115,10 +149,9 @@ describe("attest exec dashboard flags", () => {
     expect(stdout).toContain("report ");
   });
 
-  it("aTerminalRunGetsADashboardWithoutBeingAskedTwice", () => {
-    const dir = stage();
-    expect(runCli(dir, ["compile"]).status).toBe(0);
-    const result = runCliAsIfATerminal(dir, ["exec", "--base-url", "http://localhost"]);
+  it("aTerminalRunGetsADashboardWithoutBeingAskedTwice", async () => {
+    const dir = stageFrom(compiledTemplate);
+    const result = await runCliAsIfATerminal(dir, ["exec", "--base-url", "http://localhost"]);
     expect(result.status, result.stderr).toBe(0);
     expect(
       /^dashboard http:\/\/127\.0\.0\.1:\d+$/m.test(result.stdout),
@@ -127,70 +160,58 @@ describe("attest exec dashboard flags", () => {
     expect(result.stdout).toContain("report ");
   });
 
-  it("aRefusedRunPrintsNoUrlAndStillEXITS: no listener outlives a gate that returned", () => {
+  it("aRefusedRunPrintsNoUrlAndStillEXITS: no listener outlives a gate that returned", async () => {
     // `cli.ts` sets `process.exitCode` and never calls `process.exit`, so a port bound before a
     // refusal gate would hold the event loop open and the refusal would hang. An uncompiled
     // project trips the freshness gate while serving is on.
-    const dir = stage();
-    const result = runCli(dir, ["exec", "--base-url", "http://localhost", "--serve"]);
-    // `status: -1` here means spawnSync's timeout fired: the process never
+    const dir = stageFrom(uncompiledTemplate);
+    const result = await runCli(dir, ["exec", "--base-url", "http://localhost", "--serve"]);
+    // `status: -1` here means the timeout fired: the process never
     // returned, which is the failure this case exists for.
     expect(result.status, `attest exec --serve did not exit:\n${result.stderr}`).toBe(3);
     expect(result.stdout).not.toContain("dashboard ");
   });
 
-  it("noServeSuppressesTheDashboardAndTheContradictionsAreUsageErrors", () => {
-    const dir = stage();
-    expect(runCli(dir, ["compile"]).status).toBe(0);
-    const suppressed = runCli(dir, ["exec", "--base-url", "http://localhost", "--no-serve"]);
+  it("noServeSuppressesTheDashboardAndTheContradictionsAreUsageErrors", async () => {
+    const dir = stageFrom(compiledTemplate);
+    const [suppressed, both, openWithoutServer, portWithoutServer] = await Promise.all([
+      runCli(dir, ["exec", "--base-url", "http://localhost", "--no-serve"]),
+      runCli(dir, ["exec", "--serve", "--no-serve"]),
+      runCli(dir, ["exec", "--open", "--no-serve"]),
+      runCli(dir, ["exec", "--serve-port", "4173", "--no-serve"]),
+    ]);
     expect(suppressed.status).toBe(0);
     expect(suppressed.stdout).not.toContain("dashboard ");
 
-    const both = runCli(dir, ["exec", "--serve", "--no-serve"]);
     expect(both.status).toBe(1);
     expect(both.stderr).toContain("contradict");
 
-    const openWithoutServer = runCli(dir, ["exec", "--open", "--no-serve"]);
     expect(openWithoutServer.status).toBe(1);
     expect(openWithoutServer.stderr).toContain("--open");
 
-    const portWithoutServer = runCli(dir, ["exec", "--serve-port", "4173", "--no-serve"]);
     expect(portWithoutServer.status).toBe(1);
     expect(portWithoutServer.stderr).toContain("--serve-port");
   });
 
-  it("aPinnedPortIsTheUrlThatGetsPrinted", async () => {
-    const dir = stage();
-    expect(runCli(dir, ["compile"]).status).toBe(0);
-    const port = await freePort();
-    const result = runCli(dir, [
-      "exec",
-      "--base-url",
-      "http://localhost",
-      "--serve-port",
-      String(port),
-    ]);
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain(`dashboard http://127.0.0.1:${port}\n`);
-    expect(result.stdout).toContain("report ");
-  });
-
-  it("aPortThatIsNotAPortIsAUsageErrorRatherThanACoercion", () => {
-    const dir = stage();
+  it("aPortThatIsNotAPortIsAUsageErrorRatherThanACoercion", async () => {
+    const dir = stageFrom(uncompiledTemplate);
     // `0` is the ephemeral port the flag exists to avoid, so it is refused too.
-    for (const raw of ["80x0", "0", "70000", "3000.5"]) {
-      const result = runCli(dir, ["exec", "--serve-port", raw]);
-      expect(result.status, `--serve-port ${raw} was accepted`).toBe(1);
+    const raws = ["80x0", "0", "70000", "3000.5"];
+    const results = await Promise.all(
+      raws.map((raw) => runCli(dir, ["exec", "--serve-port", raw])),
+    );
+    for (let i = 0; i < raws.length; i++) {
+      const result = results[i] as CliResult;
+      expect(result.status, `--serve-port ${raws[i]} was accepted`).toBe(1);
       expect(result.stderr).toContain("1-65535");
     }
   });
 
   it("aPortAlreadyInUseCostsTheViewAndNotTheRun", async () => {
-    const dir = stage();
-    expect(runCli(dir, ["compile"]).status).toBe(0);
+    const dir = stageFrom(compiledTemplate);
     const held = await occupiedPort();
     try {
-      const result = runCli(dir, [
+      const result = await runCli(dir, [
         "exec",
         "--base-url",
         "http://localhost",
@@ -205,6 +226,24 @@ describe("attest exec dashboard flags", () => {
     } finally {
       await held.release();
     }
+  });
+});
+
+// Kept sequential so `freePort()` never races with another test binding an ephemeral port.
+describe("attest exec --serve-port", () => {
+  it("aPinnedPortIsTheUrlThatGetsPrinted", async () => {
+    const dir = stageFrom(compiledTemplate);
+    const port = await freePort();
+    const result = await runCli(dir, [
+      "exec",
+      "--base-url",
+      "http://localhost",
+      "--serve-port",
+      String(port),
+    ]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain(`dashboard http://127.0.0.1:${port}\n`);
+    expect(result.stdout).toContain("report ");
   });
 });
 
@@ -302,9 +341,8 @@ describe("the URL attest exec prints serves the run that printed it", () => {
     // The fixture run finishes in milliseconds, so `ATTEST_FIXTURE_STEP_GATE` parks the driver's
     // first verb until this test creates the file: the run holds after `step-started`, with a
     // session provisioned and a pool slot held.
-    const dir = stage();
-    expect(runCli(dir, ["compile"]).status).toBe(0);
-    const gate = join(stageRoot, "step-gate");
+    const dir = stageFrom(compiledTemplate);
+    const gate = join(dir, "step-gate");
     const run = spawnCli(dir, ["exec", "--base-url", "http://localhost", "--serve"], {
       ATTEST_FIXTURE_STEP_GATE: gate,
     });
