@@ -2,7 +2,7 @@
 // is not observable in stdout, and the shim records each launch as a file on disk. It also
 // keeps the suite from opening a real browser window.
 
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import {
   chmodSync,
   cpSync,
@@ -20,7 +20,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { parseRunReport } from "../../src/index.js";
 
@@ -29,39 +29,12 @@ const cliEntry = join(repoRoot, "dist", "cli.js");
 const boardFixture = fileURLToPath(new URL("../fixtures/cli-app/", import.meta.url));
 const RUNS_ROOT = join(".attest", "runs");
 
-let stageRoot: string;
-let openerDir: string;
-let openerLog: string;
+// Shared read-only templates built once in beforeAll so individual tests don't
+// repeat identical `compile` and `exec` subprocesses before exercising `report`.
+let templateRoot: string;
+let compiledTemplate: string;
+let executedTemplate: string;
 let ttyPreload: string;
-
-beforeEach(() => {
-  stageRoot = mkdtempSync(join(tmpdir(), "attest-report-html-"));
-  openerDir = join(stageRoot, "bin");
-  openerLog = join(stageRoot, "opened.txt");
-  ttyPreload = join(stageRoot, "force-tty.mjs");
-  mkdirSync(openerDir, { recursive: true });
-  // `--import`, not a wrapper script: cli.ts only runs `main` when `process.argv[1]` is the CLI entry.
-  writeFileSync(ttyPreload, "process.stdout.isTTY = true;\n");
-  // Every name commands.ts can reach for, so a missed opener name shows up as a real browser
-  // window, not a silently passing test.
-  for (const name of ["open", "xdg-open", "cmd"]) {
-    const shim = join(openerDir, name);
-    writeFileSync(shim, `#!/bin/sh\nprintf '%s\\n' "$@" >> ${JSON.stringify(openerLog)}\n`);
-    chmodSync(shim, 0o755);
-  }
-});
-
-afterEach(() => {
-  rmSync(stageRoot, { recursive: true, force: true });
-});
-
-function stage(): string {
-  const dir = mkdtempSync(join(stageRoot, "proj-"));
-  cpSync(boardFixture, dir, { recursive: true });
-  mkdirSync(join(dir, "node_modules", "@sageox"), { recursive: true });
-  symlinkSync(repoRoot, join(dir, "node_modules", "@sageox", "attest"), "dir");
-  return dir;
-}
 
 interface CliResult {
   status: number;
@@ -69,34 +42,142 @@ interface CliResult {
   stderr: string;
 }
 
-function runCli(dir: string, args: string[]): CliResult {
-  return spawnCli(dir, [cliEntry, ...args]);
-}
-
-// A spawned child's stdout is a pipe, so the preload flips `process.stdout.isTTY` to reach
-// the interactive arm without a pty.
-function runCliTty(dir: string, args: string[]): CliResult {
-  return spawnCli(dir, ["--import", pathToFileURL(ttyPreload).href, cliEntry, ...args]);
-}
-
-function spawnCli(dir: string, nodeArgs: string[]): CliResult {
-  const result = spawnSync("node", nodeArgs, {
-    cwd: dir,
-    encoding: "utf8",
-    timeout: 60_000,
-    env: { ...process.env, PATH: `${openerDir}${delimiter}${process.env.PATH ?? ""}` },
+function spawnCli(
+  dir: string,
+  nodeArgs: string[],
+  env: Record<string, string | undefined> = process.env,
+): Promise<CliResult> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("node", nodeArgs, { cwd: dir, env });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error(`node ${nodeArgs.join(" ")} timed out after 60s`));
+    }, 60_000);
+    child.once("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.once("close", (code) => {
+      clearTimeout(timer);
+      resolve({ status: code ?? -1, stdout, stderr });
+    });
   });
-  return { status: result.status ?? -1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
 }
 
-function runCliOk(dir: string, args: string[]): CliResult {
-  const result = runCli(dir, args);
+async function runCliRawOk(dir: string, args: string[]): Promise<CliResult> {
+  const result = await spawnCli(dir, [cliEntry, ...args]);
   if (result.status !== 0) {
     throw new Error(
       `attest ${args.join(" ")} exited ${result.status}\n--- stderr ---\n${result.stderr}\n--- stdout ---\n${result.stdout}`,
     );
   }
   return result;
+}
+
+beforeAll(async () => {
+  templateRoot = mkdtempSync(join(tmpdir(), "attest-report-html-tpl-"));
+  ttyPreload = join(templateRoot, "force-tty.mjs");
+  // `--import`, not a wrapper script: cli.ts only runs `main` when `process.argv[1]` is the CLI entry.
+  writeFileSync(ttyPreload, "process.stdout.isTTY = true;\n");
+
+  compiledTemplate = join(templateRoot, "compiled");
+  cpSync(boardFixture, compiledTemplate, { recursive: true });
+  mkdirSync(join(compiledTemplate, "node_modules", "@sageox"), { recursive: true });
+  symlinkSync(repoRoot, join(compiledTemplate, "node_modules", "@sageox", "attest"), "dir");
+  await runCliRawOk(compiledTemplate, ["compile"]);
+
+  executedTemplate = join(templateRoot, "executed");
+  cpSync(compiledTemplate, executedTemplate, { recursive: true, verbatimSymlinks: true });
+  await runCliRawOk(executedTemplate, ["exec"]);
+});
+
+afterAll(() => {
+  rmSync(templateRoot, { recursive: true, force: true });
+});
+
+interface TestEnv {
+  dir: string;
+  runCli: (args: string[]) => Promise<CliResult>;
+  runCliOk: (args: string[]) => Promise<CliResult>;
+  runCliTty: (args: string[]) => Promise<CliResult>;
+  openedUrls: (waitMs?: number) => Promise<string[]>;
+}
+
+// The opener child is detached and unref'd, so its write can land after the CLI exits: poll.
+// A case asserting no launch pays the whole window on every pass, so it uses the short one;
+// any launch is already in flight when the CLI exits.
+const OPEN_WAIT_MS = 3_000;
+const NO_OPEN_WAIT_MS = 400;
+
+async function withProject(
+  kind: "raw" | "compiled" | "executed",
+  fn: (env: TestEnv) => Promise<void>,
+): Promise<void> {
+  const root = mkdtempSync(join(tmpdir(), "attest-report-html-"));
+  const openerDir = join(root, "bin");
+  const openerLog = join(root, "opened.txt");
+  const dir = join(root, "proj");
+  mkdirSync(openerDir, { recursive: true });
+  // Every name commands.ts can reach for, so a missed opener name shows up as a real browser
+  // window, not a silently passing test.
+  for (const name of ["open", "xdg-open", "cmd"]) {
+    const shim = join(openerDir, name);
+    writeFileSync(shim, `#!/bin/sh\nprintf '%s\\n' "$@" >> ${JSON.stringify(openerLog)}\n`);
+    chmodSync(shim, 0o755);
+  }
+  if (kind === "raw") {
+    cpSync(boardFixture, dir, { recursive: true });
+    mkdirSync(join(dir, "node_modules", "@sageox"), { recursive: true });
+    symlinkSync(repoRoot, join(dir, "node_modules", "@sageox", "attest"), "dir");
+  } else {
+    cpSync(kind === "compiled" ? compiledTemplate : executedTemplate, dir, {
+      recursive: true,
+      verbatimSymlinks: true,
+    });
+  }
+
+  const childEnv = { ...process.env, PATH: `${openerDir}${delimiter}${process.env.PATH ?? ""}` };
+  const runCli = (args: string[]) => spawnCli(dir, [cliEntry, ...args], childEnv);
+  // A spawned child's stdout is a pipe, so the preload flips `process.stdout.isTTY` to reach
+  // the interactive arm without a pty.
+  const runCliTty = (args: string[]) =>
+    spawnCli(dir, ["--import", pathToFileURL(ttyPreload).href, cliEntry, ...args], childEnv);
+  const runCliOk = async (args: string[]) => {
+    const result = await runCli(args);
+    if (result.status !== 0) {
+      throw new Error(
+        `attest ${args.join(" ")} exited ${result.status}\n--- stderr ---\n${result.stderr}\n--- stdout ---\n${result.stdout}`,
+      );
+    }
+    return result;
+  };
+  const openedUrls = async (waitMs: number = OPEN_WAIT_MS): Promise<string[]> => {
+    const deadline = Date.now() + waitMs;
+    while (Date.now() < deadline) {
+      if (existsSync(openerLog)) {
+        const lines = readFileSync(openerLog, "utf8")
+          .split("\n")
+          .filter((l) => l.length > 0);
+        if (lines.length > 0) return lines;
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    return [];
+  };
+
+  try {
+    await fn({ dir, runCli, runCliOk, runCliTty, openedUrls });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 }
 
 function htmlPathOf(result: CliResult): string {
@@ -156,181 +237,140 @@ function setMtime(file: string, epochMs: number): void {
   utimesSync(file, when, when);
 }
 
-// The opener child is detached and unref'd, so its write can land after the CLI exits: poll.
-// A case asserting no launch pays the whole window on every pass, so it uses the short one;
-// any launch is already in flight when `spawnSync` returns.
-const OPEN_WAIT_MS = 3_000;
-const NO_OPEN_WAIT_MS = 400;
+describe.concurrent("attest report builds the page and opens it only for a human", () => {
+  it("reportWritesTheHtmlInsideTheRunAndKeepsTheSummaryItAlwaysPrinted", () =>
+    withProject("executed", async ({ dir, runCliOk }) => {
+      const result = await runCliOk(["report"]);
+      expect(result.stdout).toContain("run-report.json");
+      expect(result.stdout).toContain("scenarios 1/1 passed");
 
-function openedUrls(waitMs: number = OPEN_WAIT_MS): string[] {
-  const deadline = Date.now() + waitMs;
-  while (Date.now() < deadline) {
-    if (existsSync(openerLog)) {
-      const lines = readFileSync(openerLog, "utf8")
-        .split("\n")
-        .filter((l) => l.length > 0);
-      if (lines.length > 0) return lines;
-    }
-    // Synchronous wait: this helper is called from synchronous spawnSync tests.
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
-  }
-  return [];
-}
+      const html = htmlPathOf(result);
+      expect(html).toBe(join(soleRunDir(dir), "report", "index.html"));
+      const page = readFileSync(html, "utf8");
+      expect(page).toContain("<!doctype html>");
+      expect(page).toContain("Attest run ");
+      expect(page).not.toContain("<script");
+    }));
 
-describe("attest report builds the page and opens it only for a human", () => {
-  it("reportWritesTheHtmlInsideTheRunAndKeepsTheSummaryItAlwaysPrinted", () => {
-    const dir = stage();
-    runCliOk(dir, ["compile"]);
-    runCliOk(dir, ["exec"]);
+  it("reportWritesOneScenarioPagePerInstanceBesideIndexAndPrintsWhereTheyAre", () =>
+    withProject("executed", async ({ dir, runCliOk }) => {
+      const runDir = soleRunDir(dir);
 
-    const result = runCliOk(dir, ["report"]);
-    expect(result.stdout).toContain("run-report.json");
-    expect(result.stdout).toContain("scenarios 1/1 passed");
+      const result = await runCliOk(["report"]);
+      const pagesDir = pagesDirOf(result);
+      expect(pagesDir).toBe(join(runDir, "report", "scenarios"));
+      const ids = scenarioIdsOf(runDir);
+      expect(ids.length).toBeGreaterThan(0);
+      expect(readdirSync(pagesDir).sort()).toEqual(ids.map((id) => `${id}.html`).sort());
+      const index = readFileSync(htmlPathOf(result), "utf8");
+      for (const id of ids) expect(index).toContain(`href="scenarios/${id}.html"`);
+      expect(result.stdout.indexOf("html ")).toBeLessThan(result.stdout.indexOf("pages "));
+    }));
 
-    const html = htmlPathOf(result);
-    expect(html).toBe(join(soleRunDir(dir), "report", "index.html"));
-    const page = readFileSync(html, "utf8");
-    expect(page).toContain("<!doctype html>");
-    expect(page).toContain("Attest run ");
-    expect(page).not.toContain("<script");
-  });
+  it("noTtyMeansThePathIsPrintedAndNoBrowserIsLaunched", () =>
+    withProject("executed", async ({ runCliOk, openedUrls }) => {
+      const result = await runCliOk(["report"]);
 
-  it("reportWritesOneScenarioPagePerInstanceBesideIndexAndPrintsWhereTheyAre", () => {
-    const dir = stage();
-    runCliOk(dir, ["compile"]);
-    runCliOk(dir, ["exec"]);
-    const runDir = soleRunDir(dir);
+      expect(htmlPathOf(result).length).toBeGreaterThan(0);
+      expect(await openedUrls(NO_OPEN_WAIT_MS)).toEqual([]);
+    }));
 
-    const result = runCliOk(dir, ["report"]);
-    const pagesDir = pagesDirOf(result);
-    expect(pagesDir).toBe(join(runDir, "report", "scenarios"));
-    const ids = scenarioIdsOf(runDir);
-    expect(ids.length).toBeGreaterThan(0);
-    expect(readdirSync(pagesDir).sort()).toEqual(ids.map((id) => `${id}.html`).sort());
-    const index = readFileSync(htmlPathOf(result), "utf8");
-    for (const id of ids) expect(index).toContain(`href="scenarios/${id}.html"`);
-    expect(result.stdout.indexOf("html ")).toBeLessThan(result.stdout.indexOf("pages "));
-  });
+  it("aTerminalGetsThePageOpenedWithoutTypingAnyFlag", () =>
+    withProject("executed", async ({ runCliTty, openedUrls }) => {
+      const result = await runCliTty(["report"]);
+      expect(result.status, result.stderr).toBe(0);
+      const opened = await openedUrls();
+      const url = opened.find((u) => u.startsWith("file://"));
+      expect(url, `opener saw ${JSON.stringify(opened)}`).toBeDefined();
+      expect(decodeURIComponent(url as string)).toContain(htmlPathOf(result));
+    }));
 
-  it("noTtyMeansThePathIsPrintedAndNoBrowserIsLaunched", () => {
-    const dir = stage();
-    runCliOk(dir, ["compile"]);
-    runCliOk(dir, ["exec"]);
-    const result = runCliOk(dir, ["report"]);
+  it("aTerminalThatAskedForNoPageOpensNothingItDoesNotHave", () =>
+    withProject("executed", async ({ runCliTty, openedUrls }) => {
+      const result = await runCliTty(["report", "--no-html"]);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toContain("scenarios 1/1 passed");
+      expect(await openedUrls(NO_OPEN_WAIT_MS)).toEqual([]);
+    }));
 
-    expect(htmlPathOf(result).length).toBeGreaterThan(0);
-    expect(openedUrls(NO_OPEN_WAIT_MS)).toEqual([]);
-  });
+  it("openAsksThePlatformOpenerForTheFileUrlOfTheBuiltPage", () =>
+    withProject("executed", async ({ runCliOk, openedUrls }) => {
+      const result = await runCliOk(["report", "--open"]);
 
-  it("aTerminalGetsThePageOpenedWithoutTypingAnyFlag", () => {
-    const dir = stage();
-    runCliOk(dir, ["compile"]);
-    runCliOk(dir, ["exec"]);
+      const opened = await openedUrls();
+      expect(opened.length).toBeGreaterThan(0);
+      // A `file://` URL, not a path: some openers treat a path as a search term.
+      const url = opened.find((u) => u.startsWith("file://"));
+      expect(url, `opener saw ${JSON.stringify(opened)}`).toBeDefined();
+      expect(decodeURIComponent(url as string)).toContain(htmlPathOf(result));
+    }));
 
-    const result = runCliTty(dir, ["report"]);
-    expect(result.status, result.stderr).toBe(0);
-    const opened = openedUrls();
-    const url = opened.find((u) => u.startsWith("file://"));
-    expect(url, `opener saw ${JSON.stringify(opened)}`).toBeDefined();
-    expect(decodeURIComponent(url as string)).toContain(htmlPathOf(result));
-  });
+  it("reportNamesItsRunByIdOrByDirectory", () =>
+    withProject("executed", async ({ dir, runCliOk }) => {
+      const runDir = soleRunDir(dir);
+      const runId = basename(runDir);
 
-  it("aTerminalThatAskedForNoPageOpensNothingItDoesNotHave", () => {
-    const dir = stage();
-    runCliOk(dir, ["compile"]);
-    runCliOk(dir, ["exec"]);
+      expect(htmlPathOf(await runCliOk(["report", runId]))).toBe(
+        join(runDir, "report", "index.html"),
+      );
+      expect(htmlPathOf(await runCliOk(["report", runDir]))).toBe(
+        join(runDir, "report", "index.html"),
+      );
+    }));
 
-    const result = runCliTty(dir, ["report", "--no-html"]);
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain("scenarios 1/1 passed");
-    expect(openedUrls(NO_OPEN_WAIT_MS)).toEqual([]);
-  });
-
-  it("openAsksThePlatformOpenerForTheFileUrlOfTheBuiltPage", () => {
-    const dir = stage();
-    runCliOk(dir, ["compile"]);
-    runCliOk(dir, ["exec"]);
-    const result = runCliOk(dir, ["report", "--open"]);
-
-    const opened = openedUrls();
-    expect(opened.length).toBeGreaterThan(0);
-    // A `file://` URL, not a path: some openers treat a path as a search term.
-    const url = opened.find((u) => u.startsWith("file://"));
-    expect(url, `opener saw ${JSON.stringify(opened)}`).toBeDefined();
-    expect(decodeURIComponent(url as string)).toContain(htmlPathOf(result));
-  });
-
-  it("reportNamesItsRunByIdOrByDirectory", () => {
-    const dir = stage();
-    runCliOk(dir, ["compile"]);
-    runCliOk(dir, ["exec"]);
-    const runDir = soleRunDir(dir);
-    const runId = basename(runDir);
-
-    expect(htmlPathOf(runCliOk(dir, ["report", runId]))).toBe(join(runDir, "report", "index.html"));
-    expect(htmlPathOf(runCliOk(dir, ["report", runDir]))).toBe(
-      join(runDir, "report", "index.html"),
-    );
-  });
-
-  it("aNamedRunThatDoesNotExistIsAnInfraFaultWithBothPathsItLookedAt", () => {
-    const dir = stage();
-    runCliOk(dir, ["compile"]);
-    runCliOk(dir, ["exec"]);
-    const result = runCli(dir, ["report", "run_does_not_exist"]);
-    expect(result.status).toBe(2);
-    expect(result.stderr).toContain("run_does_not_exist");
-    expect(result.stderr).toContain(RUNS_ROOT);
-  });
+  it("aNamedRunThatDoesNotExistIsAnInfraFaultWithBothPathsItLookedAt", () =>
+    withProject("executed", async ({ runCli }) => {
+      const result = await runCli(["report", "run_does_not_exist"]);
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain("run_does_not_exist");
+      expect(result.stderr).toContain(RUNS_ROOT);
+    }));
 });
 
-describe("losing the page must not lose the run", () => {
-  it("aPageThatCannotBeWrittenCostsTheHtmlAndNothingElse", () => {
-    const dir = stage();
-    runCliOk(dir, ["compile"]);
-    runCliOk(dir, ["exec"]);
-    // A file takes the report directory's name, so the build renders and then cannot land: a
-    // read-only mount staged without chmod, which root ignores.
-    writeFileSync(join(soleRunDir(dir), "report"), "not a directory\n");
+describe.concurrent("losing the page must not lose the run", () => {
+  it("aPageThatCannotBeWrittenCostsTheHtmlAndNothingElse", () =>
+    withProject("executed", async ({ dir, runCli }) => {
+      // A file takes the report directory's name, so the build renders and then cannot land: a
+      // read-only mount staged without chmod, which root ignores.
+      writeFileSync(join(soleRunDir(dir), "report"), "not a directory\n");
 
-    const result = runCli(dir, ["report"]);
-    expect(result.stdout).toContain("run-report.json");
-    expect(result.stdout).toMatch(/^run .+: passed$/m);
-    expect(result.stdout).toContain("scenarios 1/1 passed");
-    expect(result.status).toBe(0);
-    expect(result.stderr).toContain("could not be written");
-    expect(result.stdout).not.toContain("html ");
-    expect(result.stdout).not.toContain("pages ");
-  });
+      const result = await runCli(["report"]);
+      expect(result.stdout).toContain("run-report.json");
+      expect(result.stdout).toMatch(/^run .+: passed$/m);
+      expect(result.stdout).toContain("scenarios 1/1 passed");
+      expect(result.status).toBe(0);
+      expect(result.stderr).toContain("could not be written");
+      expect(result.stdout).not.toContain("html ");
+      expect(result.stdout).not.toContain("pages ");
+    }));
 
-  it("noHtmlPrintsTheSummaryAndWritesNothingIntoTheRunDirectory", () => {
-    const dir = stage();
-    runCliOk(dir, ["compile"]);
-    runCliOk(dir, ["exec"]);
-    const runDir = soleRunDir(dir);
+  it("noHtmlPrintsTheSummaryAndWritesNothingIntoTheRunDirectory", () =>
+    withProject("executed", async ({ dir, runCliOk, openedUrls }) => {
+      const runDir = soleRunDir(dir);
 
-    const result = runCliOk(dir, ["report", "--no-html"]);
-    expect(result.stdout).toContain("scenarios 1/1 passed");
-    expect(result.stdout).not.toContain("html ");
-    expect(result.stdout).not.toContain("pages ");
-    expect(existsSync(join(runDir, "report"))).toBe(false);
-    expect(openedUrls(NO_OPEN_WAIT_MS)).toEqual([]);
-  });
+      const result = await runCliOk(["report", "--no-html"]);
+      expect(result.stdout).toContain("scenarios 1/1 passed");
+      expect(result.stdout).not.toContain("html ");
+      expect(result.stdout).not.toContain("pages ");
+      expect(existsSync(join(runDir, "report"))).toBe(false);
+      expect(await openedUrls(NO_OPEN_WAIT_MS)).toEqual([]);
+    }));
 
-  it("noHtmlContradictsTheFlagsThatAskForAPageRatherThanDroppingOne", () => {
-    const dir = stage();
-    expect(runCli(dir, ["report", "--no-html", "--open"]).status).toBe(1);
-    expect(runCli(dir, ["exec", "--report", "--no-html"]).status).toBe(1);
-  });
+  it("noHtmlContradictsTheFlagsThatAskForAPageRatherThanDroppingOne", () =>
+    withProject("raw", async ({ runCli }) => {
+      const [r1, r2] = await Promise.all([
+        runCli(["report", "--no-html", "--open"]),
+        runCli(["exec", "--report", "--no-html"]),
+      ]);
+      expect(r1.status).toBe(1);
+      expect(r2.status).toBe(1);
+    }));
 });
 
-describe("a bare `attest report` picks the run worth reading", () => {
+describe.concurrent("a bare `attest report` picks the run worth reading", () => {
   // A finished run plus a journal-only wreck that is strictly newer, so a plain
   // newest-by-mtime scan would pick the wreck.
-  function stageFinishedAndNewerWreck(): { dir: string; finished: string; wreck: string } {
-    const dir = stage();
-    runCliOk(dir, ["compile"]);
-    runCliOk(dir, ["exec"]);
+  function stageFinishedAndNewerWreck(dir: string): { finished: string; wreck: string } {
     const finished = soleRunDir(dir);
     const wreck = cloneRunAs(dir, finished, "run_wreckage");
     crashAfterLastStep(wreck);
@@ -338,89 +378,85 @@ describe("a bare `attest report` picks the run worth reading", () => {
     setMtime(join(finished, "run-report.json"), t0);
     setMtime(join(finished, "events.jsonl"), t0);
     setMtime(join(wreck, "events.jsonl"), t0 + 600_000);
-    return { dir, finished, wreck };
+    return { finished, wreck };
   }
 
-  it("aRunThatFINISHEDWinsOverANewerJournalOnlyWreck", () => {
-    // ADR-007: the presence of run-report.json, not its timestamp, decides which run is finished.
-    const { dir, finished } = stageFinishedAndNewerWreck();
+  it("aRunThatFINISHEDWinsOverANewerJournalOnlyWreck", () =>
+    withProject("executed", async ({ dir, runCliOk }) => {
+      // ADR-007: the presence of run-report.json, not its timestamp, decides which run is finished.
+      const { finished } = stageFinishedAndNewerWreck(dir);
 
-    const result = runCliOk(dir, ["report"]);
-    expect(htmlPathOf(result)).toBe(join(finished, "report", "index.html"));
-    expect(result.stdout).toContain("run-report.json");
-    expect(result.stdout).not.toContain("journal ");
-    expect(result.stdout).not.toContain("unfinished");
-  });
+      const result = await runCliOk(["report"]);
+      expect(htmlPathOf(result)).toBe(join(finished, "report", "index.html"));
+      expect(result.stdout).toContain("run-report.json");
+      expect(result.stdout).not.toContain("journal ");
+      expect(result.stdout).not.toContain("unfinished");
+    }));
 
-  it("withNoFinishedRunAtAllTheNewestWreckIsTheOnlyThingLeftToRead", () => {
-    const { dir, finished, wreck } = stageFinishedAndNewerWreck();
-    rmSync(join(finished, "run-report.json"));
+  it("withNoFinishedRunAtAllTheNewestWreckIsTheOnlyThingLeftToRead", () =>
+    withProject("executed", async ({ dir, runCliOk }) => {
+      const { finished, wreck } = stageFinishedAndNewerWreck(dir);
+      rmSync(join(finished, "run-report.json"));
 
-    const result = runCliOk(dir, ["report"]);
-    expect(htmlPathOf(result)).toBe(join(wreck, "report", "index.html"));
-    expect(result.stdout).toContain("journal ");
-    expect(result.stdout).toContain("unfinished");
-  });
+      const result = await runCliOk(["report"]);
+      expect(htmlPathOf(result)).toBe(join(wreck, "report", "index.html"));
+      expect(result.stdout).toContain("journal ");
+      expect(result.stdout).toContain("unfinished");
+    }));
 });
 
-describe("a crashed run renders from its journal (R6)", () => {
-  it("aRunThatDiedMidWalkStillOpensAsThePartialCrashedAfterStepView", () => {
-    const dir = stage();
-    runCliOk(dir, ["compile"]);
-    runCliOk(dir, ["exec"]);
-    crashAfterLastStep(soleRunDir(dir));
+describe.concurrent("a crashed run renders from its journal (R6)", () => {
+  it("aRunThatDiedMidWalkStillOpensAsThePartialCrashedAfterStepView", () =>
+    withProject("executed", async ({ dir, runCliOk }) => {
+      crashAfterLastStep(soleRunDir(dir));
 
-    const result = runCliOk(dir, ["report"]);
-    expect(result.stdout).toContain("journal ");
-    expect(result.stdout).toContain("unfinished");
-    const page = readFileSync(htmlPathOf(result), "utf8");
-    expect(page).toContain("Partial report");
-    expect(page).toContain(">UNFINISHED</span>");
-    expect(page).toMatch(/stopped after \d+ completed steps?/);
-    const pagesDir = pagesDirOf(result);
-    const scenarioPages = readdirSync(pagesDir);
-    expect(scenarioPages.length).toBeGreaterThan(0);
-    for (const file of scenarioPages) {
-      const scenarioPage = readFileSync(join(pagesDir, file), "utf8");
-      expect(scenarioPage).toContain("Partial report");
-      expect(scenarioPage).toContain("Gherkin steps");
-    }
-  });
+      const result = await runCliOk(["report"]);
+      expect(result.stdout).toContain("journal ");
+      expect(result.stdout).toContain("unfinished");
+      const page = readFileSync(htmlPathOf(result), "utf8");
+      expect(page).toContain("Partial report");
+      expect(page).toContain(">UNFINISHED</span>");
+      expect(page).toMatch(/stopped after \d+ completed steps?/);
+      const pagesDir = pagesDirOf(result);
+      const scenarioPages = readdirSync(pagesDir);
+      expect(scenarioPages.length).toBeGreaterThan(0);
+      for (const file of scenarioPages) {
+        const scenarioPage = readFileSync(join(pagesDir, file), "utf8");
+        expect(scenarioPage).toContain("Partial report");
+        expect(scenarioPage).toContain("Gherkin steps");
+      }
+    }));
 
-  it("aJournalThatReachedTheEndButPublishedNoReportSaysThatInstead", () => {
-    const dir = stage();
-    runCliOk(dir, ["compile"]);
-    runCliOk(dir, ["exec"]);
-    rmSync(join(soleRunDir(dir), "run-report.json"));
+  it("aJournalThatReachedTheEndButPublishedNoReportSaysThatInstead", () =>
+    withProject("executed", async ({ dir, runCliOk }) => {
+      rmSync(join(soleRunDir(dir), "run-report.json"));
 
-    const page = readFileSync(htmlPathOf(runCliOk(dir, ["report"])), "utf8");
-    expect(page).toContain("reached its final event but never published");
-    expect(page).not.toContain("stopped after");
-  });
+      const page = readFileSync(htmlPathOf(await runCliOk(["report"])), "utf8");
+      expect(page).toContain("reached its final event but never published");
+      expect(page).not.toContain("stopped after");
+    }));
 });
 
-describe("attest exec --report", () => {
-  it("theRunEndsAndTheSameBuilderProducesThePageBesideTheRecord", () => {
-    const dir = stage();
-    runCliOk(dir, ["compile"]);
-    const result = runCliOk(dir, ["exec", "--report"]);
+describe.concurrent("attest exec --report", () => {
+  it("theRunEndsAndTheSameBuilderProducesThePageBesideTheRecord", () =>
+    withProject("compiled", async ({ dir, runCliOk, openedUrls }) => {
+      const result = await runCliOk(["exec", "--report"]);
 
-    expect(result.stdout.indexOf("report ")).toBeLessThan(result.stdout.indexOf("html "));
-    const html = htmlPathOf(result);
-    const runDir = soleRunDir(dir);
-    expect(html).toBe(join(runDir, "report", "index.html"));
-    expect(readFileSync(html, "utf8")).toContain("Attest run ");
-    const pagesDir = pagesDirOf(result);
-    expect(pagesDir).toBe(join(runDir, "report", "scenarios"));
-    expect(readdirSync(pagesDir)).toEqual(scenarioIdsOf(runDir).map((id) => `${id}.html`));
-    expect(openedUrls(NO_OPEN_WAIT_MS)).toEqual([]);
-  });
+      expect(result.stdout.indexOf("report ")).toBeLessThan(result.stdout.indexOf("html "));
+      const html = htmlPathOf(result);
+      const runDir = soleRunDir(dir);
+      expect(html).toBe(join(runDir, "report", "index.html"));
+      expect(readFileSync(html, "utf8")).toContain("Attest run ");
+      const pagesDir = pagesDirOf(result);
+      expect(pagesDir).toBe(join(runDir, "report", "scenarios"));
+      expect(readdirSync(pagesDir)).toEqual(scenarioIdsOf(runDir).map((id) => `${id}.html`));
+      expect(await openedUrls(NO_OPEN_WAIT_MS)).toEqual([]);
+    }));
 
-  it("execWithoutTheFlagWritesNoPageAtAll", () => {
-    const dir = stage();
-    runCliOk(dir, ["compile"]);
-    const result = runCliOk(dir, ["exec"]);
-    expect(result.stdout).not.toContain("html ");
-    expect(existsSync(join(soleRunDir(dir), "report", "index.html"))).toBe(false);
-  });
+  it("execWithoutTheFlagWritesNoPageAtAll", () =>
+    withProject("compiled", async ({ dir, runCliOk }) => {
+      const result = await runCliOk(["exec"]);
+      expect(result.stdout).not.toContain("html ");
+      expect(existsSync(join(soleRunDir(dir), "report", "index.html"))).toBe(false);
+    }));
 });
