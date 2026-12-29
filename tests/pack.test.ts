@@ -410,12 +410,18 @@ const EXPECTED_PATHS = [
 let paths: string[];
 let modes: Record<string, number>;
 let tmp: string;
+let distCliMtimeBeforePack: number;
+let distCliMtimeAfterPack: number;
 
 beforeAll(() => {
   tmp = mkdtempSync(join(tmpdir(), "attest-pack-"));
+  // Capture dist/cli.js mtime around the single packTarball run so the
+  // non-rewrite guard proves the same invariant without a second full build.
+  distCliMtimeBeforePack = statSync(join(repoRoot, "dist", "cli.js")).mtimeMs;
   // packTarball builds into a staging copy, so the manifest reflects current
   // src even when a stale dist/ is on disk.
   ({ paths, modes } = packTarball(repoRoot, tmp));
+  distCliMtimeAfterPack = statSync(join(repoRoot, "dist", "cli.js")).mtimeMs;
   // 130s is a wedge detector, not a performance budget: the staged build plus
   // `npm pack` has been measured near 90s on a cold, loaded CI runner.
 }, 130_000);
@@ -432,16 +438,8 @@ describe("pack guard: tarball contents", () => {
   it("packingNeverRewritesTheSharedDistOtherSuitesAreExecuting", () => {
     // Other suites spawn `node dist/cli.js` in parallel; a build that rewrote
     // dist/ in place would have them import half-written modules.
-    const before = statSync(join(repoRoot, "dist", "cli.js")).mtimeMs;
-    const scratch = mkdtempSync(join(tmpdir(), "attest-pack-notouch-"));
-    try {
-      packTarball(repoRoot, scratch);
-      expect(statSync(join(repoRoot, "dist", "cli.js")).mtimeMs).toBe(before);
-    } finally {
-      rmSync(scratch, { recursive: true, force: true });
-    }
-    // Runs a second full staged build-and-pack.
-  }, 130_000);
+    expect(distCliMtimeAfterPack).toBe(distCliMtimeBeforePack);
+  });
 
   it("shipsNoSourceMaps: the published dashboard bundle carries no map", () => {
     expect(paths.filter((p) => p.endsWith(".map"))).toEqual([]);
