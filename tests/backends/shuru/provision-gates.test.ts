@@ -1627,10 +1627,15 @@ describe("every adapter throw reaches the core with its diagnostic and no secret
   });
 
   it("surfacesATeardownFailureWithItsDiagnosticIntact", async () => {
+    // Dedicated staging root: teardown intentionally fails before removing the
+    // session tree, so sharing `sharedStagingRoot` would leak that tree into
+    // shuffled sibling tests that assert an empty staging dir.
+    const stagingRoot = mkdtempSync(join(tmpdir(), "shuru-gate-teardown-fail-"));
+    cleanups.push(() => rmSync(stagingRoot, { recursive: true, force: true }));
     const session = await withSecretInEnv(() =>
       provider(
         { hello: freshHello("gate-teardown-fail"), killThrows: "EPERM: cannot kill the VM" },
-        secretConfig,
+        { ...secretConfig, stagingRoot },
       ).provision(secretSpec("gate-teardown-fail")),
     );
     const failure = await session.teardown().catch((err: unknown) => err);
