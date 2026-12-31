@@ -174,17 +174,28 @@ const CachedPackResultSchema = z.strictObject({
   modes: z.record(z.string(), z.number()),
 });
 
+export interface PackTarballOptions {
+  /** Force a fresh staged build and pack instead of reading the run-scoped cache.
+   *  Still populates the cache so subsequent callers in the same run can reuse it. */
+  bypassCache?: boolean;
+}
+
 // Packs a fresh build of current src, not whatever `dist/` holds. When Vitest's
 // run-scoped cache dir is set, the first caller builds and packs once and later
-// callers in the same run reuse the exact tarball and manifest.
-export function packTarball(cwd: string, destDir: string): PackResult {
+// callers in the same run reuse the exact tarball and manifest unless they
+// explicitly bypass the cache to assert on the build itself.
+export function packTarball(
+  cwd: string,
+  destDir: string,
+  options?: PackTarballOptions,
+): PackResult {
   return withBuildLock(() => {
     const cacheRoot = process.env.ATTEST_PACK_CACHE_DIR;
     if (cacheRoot && existsSync(cacheRoot)) {
       const key = createHash("sha256").update(realpathSync(cwd)).digest("hex").slice(0, 16);
       const entryDir = join(cacheRoot, key);
       const manifestPath = join(entryDir, "result.json");
-      if (existsSync(manifestPath)) {
+      if (!options?.bypassCache && existsSync(manifestPath)) {
         const cached = CachedPackResultSchema.parse(JSON.parse(readFileSync(manifestPath, "utf8")));
         const cachedTarball = join(entryDir, cached.filename);
         if (existsSync(cachedTarball)) {

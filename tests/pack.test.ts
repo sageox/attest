@@ -429,8 +429,10 @@ beforeAll(() => {
   // without a second full build or failing beforeAll when dist/ is absent.
   distCliMtimeBeforePack = distCliMtimeOrUndefined();
   // packTarball builds into a staging copy, so the manifest reflects current
-  // src even when a stale dist/ is on disk.
-  ({ paths, modes } = packTarball(repoRoot, tmp));
+  // src even when a stale dist/ is on disk. Bypass the run-scoped cache so the
+  // non-rewrite guard above always observes a real build even if fixture-e2e
+  // packed first.
+  ({ paths, modes } = packTarball(repoRoot, tmp, { bypassCache: true }));
   distCliMtimeAfterPack = distCliMtimeOrUndefined();
   // 130s is a wedge detector, not a performance budget: the staged build plus
   // `npm pack` has been measured near 90s on a cold, loaded CI runner.

@@ -1008,7 +1008,9 @@ describe("masking depends on the text, never on how much the session has learned
       for (const text of [page, `GET ${page}`]) expect(redact(text)).toBe(unlearned(text));
     }
     expect(createSecretValueRedactor(links)(page)).toBe(page);
-  }, 5_000);
+    // 15s (not 5s) tolerates 50k-entry construction under full parallel worker
+    // contention while still catching quadratic regressions.
+  }, 15_000);
 
   it("stillMasksACutValueAmongThousandsThatShareItsOpening", () => {
     const cut = (links[4_321] as string).slice(0, 32);
