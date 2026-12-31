@@ -128,17 +128,26 @@ describe("subproc runner kill escalation + log redaction (Codex round-2)", () =>
     // Poison spawn: a regression that reaches it resolves to a spawn-error result
     // instead of the 124 below. Marker absence alone is racy, since SIGTERM can
     // beat node's startup even in a spawn-then-kill path.
+    const { spawn: realSpawn } =
+      await vi.importActual<typeof import("node:child_process")>("node:child_process");
     spawnSpy.mockImplementationOnce(() => {
       throw new Error("spawn reached despite pre-aborted signal");
     });
-    const result = await runner.run({
-      command: process.execPath,
-      args: ["-e", `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "x")`],
-      signal: controller.signal,
-    });
-    expect(result.timedOut).toBe(true);
-    expect(result.exitCode).toBe(124);
-    expect(existsSync(marker)).toBe(false);
+    try {
+      const result = await runner.run({
+        command: process.execPath,
+        args: ["-e", `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "x")`],
+        signal: controller.signal,
+      });
+      expect(result.timedOut).toBe(true);
+      expect(result.exitCode).toBe(124);
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      // Drain the unconsumed once-implementation so shuffled later tests never
+      // hit this poison.
+      spawnSpy.mockReset();
+      spawnSpy.mockImplementation(realSpawn as never);
+    }
   });
 
   it("sameTagRunsInOneMillisecondDoNotClobberEachOthersLog: the monotonic ordinal disambiguates the filename", async () => {
