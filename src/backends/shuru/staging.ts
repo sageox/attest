@@ -5,6 +5,7 @@
  */
 
 import { execFileSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import {
   type Dirent,
   cpSync,
@@ -23,7 +24,7 @@ import {
 } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, posix, resolve } from "node:path";
+import { basename, dirname, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { AttestError, offense } from "../../app/errors.js";
@@ -38,6 +39,8 @@ import {
 } from "../../runtime/executor-packages.js";
 import { FRAMEWORK_PACKAGE } from "../../runtime/framework-package.js";
 import {
+  type ClosureEdge,
+  type PackageInstance,
   type PackageManifest,
   STRIPPED_SUFFIXES,
   closureLayout,
@@ -96,10 +99,10 @@ export const GUEST_STAGEHAND_SUBPATH_EXPORTS = Object.freeze({
 } as const);
 
 /**
- * `off` stages the browser dependencies as a copied package closure instead of
- * one bundled file each. The escape hatch for a Stagehand release the bundler
- * cannot follow; the closure is about 5,000 more files to copy and to import
- * across the VM's file share.
+ * `off` stages the runtime as copied files and the browser dependencies as a
+ * copied package closure, instead of a few bundled files. The escape hatch for
+ * a release the bundler cannot follow; the copies are about 5,400 more files
+ * to write and to import across the VM's file share.
  */
 export const GUEST_BUNDLE_ENV = "ATTEST_GUEST_BUNDLE";
 
@@ -210,8 +213,8 @@ function sep(): string {
 
 export interface StagedSession {
   /**
-   * Absolute staging root and `shuru`'s CWD; every mount source is relative to
-   * it. Shared by every session of the process: never write into it directly.
+   * Absolute staging base and `shuru`'s CWD; every mount source is relative to
+   * it. Shared by every run of this user: never write into it directly.
    */
   root: string;
   /** Absolute directory holding only THIS session's content; removed by cleanup. */
@@ -278,9 +281,9 @@ type RuntimeVariant = "lean" | "browser";
  * never share a runtime stocked for the other.
  */
 function runtimeKey(variant: RuntimeVariant, packages: readonly ExecutorPackage[]): string {
-  // The two browser layouts never share a tree, so a change of
+  // The bundled and the copied layout never share a tree, so a change of
   // GUEST_BUNDLE_ENV inside one process stages the other beside it.
-  const layout = variant === "browser" && !guestBundleRequested() ? "browser-closure" : variant;
+  const layout = guestBundleRequested() ? variant : `${variant}-copied`;
   return packages.length === 0 ? layout : `${layout}+${executorPackagesDigest(packages)}`;
 }
 
@@ -300,8 +303,9 @@ const SESSIONS_STAGE = "sessions";
  * Copies, never symlinks: a symlink resolves on the host side and would
  * dangle in the guest or point the session outside the staging root.
  *
- * The runtime is staged once per process and shared. A per-session copy
- * (about 7,700 files) made macOS fseventsd's memory grow over a full suite.
+ * The runtime is staged once per install and shared, by this run's sessions
+ * and by later runs (see `RUNTIME_CACHE_DIR`). A per-session copy (about 7,700
+ * files) made macOS fseventsd's memory grow over a full suite.
  * Sharing rests on:
  *  - Shuru exporting every `:ro` mount as a host-enforced read-only share.
  *    The guest's overlay on top is not the protection: the guest runs as root
@@ -317,7 +321,10 @@ export function stageSession(options: StageSessionOptions): StagedSession {
   const sessionRoot = mkdtempSync(
     join(run.root, SESSIONS_STAGE, `${sanitize(options.sessionId)}-`),
   );
-  const sessionSource = `./${posix.join(SESSIONS_STAGE, basename(sessionRoot))}`;
+  // Relative to the base, which is `shuru`'s CWD: the published runtimes sit
+  // beside the run roots there, and Shuru mounts nothing outside its CWD.
+  const runSource = `./${basename(run.root)}`;
+  const sessionSource = `${runSource}/${posix.join(SESSIONS_STAGE, basename(sessionRoot))}`;
 
   const mounts: StagedMount[] = [];
   const sessionStage = join(sessionRoot, "session");
@@ -342,9 +349,12 @@ export function stageSession(options: StageSessionOptions): StagedSession {
     // core-resolved list.
     const variant: RuntimeVariant =
       options.realBrowser === true || bundleUsesJudge(options.files) ? "browser" : "lean";
-    runtimeDir = stageSharedRuntime(run, variant, options.executorPackages ?? []);
+    runtimeDir = stageSharedRuntime(run, base, variant, options.executorPackages ?? []);
     mounts.push(
-      { source: `./${basename(runtimeDir)}`, location: GUEST_RUNTIME_DIR },
+      {
+        source: `./${posix.join(RUNTIME_CACHE_DIR, basename(runtimeDir))}`,
+        location: GUEST_RUNTIME_DIR,
+      },
       { source: `${sessionSource}/session`, location: options.sessionDir },
       ...fileMounts,
     );
@@ -354,11 +364,11 @@ export function stageSession(options: StageSessionOptions): StagedSession {
   }
 
   return {
-    root: run.root,
+    root: base,
     sessionRoot,
     sessionSource,
     runtimeDir,
-    configPath: `./${SHURU_CONFIG_FILE}`,
+    configPath: `${runSource}/${SHURU_CONFIG_FILE}`,
     mounts,
     descriptorPath: posix.join(options.sessionDir, options.descriptorFilename),
     entryPath: posix.join(GUEST_RUNTIME_DIR, GUEST_RUNTIME_ENTRY_REL),
@@ -429,6 +439,7 @@ const RUN_ROOT_PREFIX = "run-";
  */
 function stageSharedRuntime(
   run: RunRoot,
+  base: string,
   variant: RuntimeVariant,
   packages: readonly ExecutorPackage[],
 ): string {
@@ -439,26 +450,223 @@ function stageSharedRuntime(
   // as it is and a NEW tree is staged beside it for the sessions after.
   if (staged !== undefined && existsSync(join(staged, RUNTIME_COMPLETE))) return staged;
   const runtimeDir = resolveRuntimeDir();
-  // A fresh directory every time: nothing is ever copied into, or removed
-  // from, a path that was already handed to a VM.
-  const dest = mkdtempSync(join(run.root, `runtime-${variant}-`));
+  const cache = runtimeCacheFor(base);
+  // The variant leads the name so a listing of the cache reads without a key.
+  const digest = `runtime-${variant}-${runtimeDigest(key, runtimeDir, variant === "browser", packages.length > 0)}`;
+  // What an earlier run published is used as it stands: nothing is copied and
+  // nothing is bundled.
+  const published = publishedRuntime(cache, digest);
+  if (published !== undefined) {
+    run.runtimes.set(key, published);
+    return published;
+  }
+  // Built under a name no run looks for, so a half-built tree is never
+  // mounted: it takes its digest's name only once it is whole.
+  const dest = mkdtempSync(join(cache, `${RUNTIME_BUILD_PREFIX}${process.pid}-`));
+  let final: string;
   try {
-    cpSync(runtimeDir, dest, { recursive: true, mode: CLONE_FILES });
+    if (!(guestBundleRequested() && bundleRuntime(runtimeDir, dest))) {
+      cpSync(runtimeDir, dest, { recursive: true, mode: CLONE_FILES });
+    }
     stagingFaultHooks.afterRuntimeCopy?.(dest);
     // dist/ has no package.json of its own; without `type: module` Node would
     // treat every `.js` there as CommonJS and refuse the ESM syntax it contains.
     writeFileSync(join(dest, "package.json"), `${JSON.stringify({ type: "module" })}\n`);
     stageGuestDependencies(join(dest, "node_modules"), variant === "browser", packages.length > 0);
     if (packages.length > 0) stageExecutorPackages(join(dest, "node_modules"), packages);
-    // Written LAST: its presence is what makes the tree usable (above).
-    writeFileSync(join(dest, RUNTIME_COMPLETE), "");
+    // Written LAST: its presence is what makes the tree usable (above), and
+    // its count is what a later run checks the tree against.
+    writeFileSync(join(dest, RUNTIME_COMPLETE), `${JSON.stringify(countTree(dest))}\n`);
+    final = publishRuntime(cache, digest, dest);
   } catch (err) {
     // Safe to remove: this tree was never returned, so no VM mounts it.
     rmSync(dest, { recursive: true, force: true });
     throw err;
   }
-  run.runtimes.set(key, dest);
-  return dest;
+  run.runtimes.set(key, final);
+  return final;
+}
+
+/**
+ * Published runtimes, under the staging base and outliving the run that built
+ * them. Each is named by a digest of everything it was built from, so a second
+ * `attest exec` with the same install stages nothing. Rules the sharing rests
+ * on:
+ *  - a tree is built under another name and renamed into place whole;
+ *  - a published tree is never written to again, by any run: VMs of another
+ *    run may be mounting it read-only right now;
+ *  - a tree that no longer matches its own count is left as it is and a new
+ *    one is published beside it;
+ *  - only `attest prune` removes them, and only when no run is alive.
+ */
+const RUNTIME_CACHE_DIR = "runtime-cache";
+
+/** Bumped when the layout of a published tree changes for the same inputs. */
+const RUNTIME_CACHE_FORMAT = "1";
+
+/** Names a tree still being built `build-<pid>-<random>`; never a digest. */
+const RUNTIME_BUILD_PREFIX = "build-";
+
+function runtimeCacheFor(base: string): string {
+  const cache = join(base, RUNTIME_CACHE_DIR);
+  const created = mkdirSync(cache, { recursive: true, mode: 0o700 });
+  // Same reason as for a run root: an inheritable grant on the base would
+  // otherwise reach every tree published here, executor packages included.
+  if (created !== undefined && process.platform === "darwin") {
+    execFileSync("/bin/chmod", ["-N", cache]);
+  }
+  // The base itself was vetted by `runRootFor`. This catches a cache another
+  // account prepared inside it before the base's mode was tightened.
+  if (!ownedAndClosed(cache)) {
+    throw stagingOffense(
+      `runtime cache ${cache} is not a directory owned by this user and writable by no one else; another local user could swap the code every session runs. Remove it and retry`,
+      cache,
+    );
+  }
+  return cache;
+}
+
+function ownedAndClosed(dir: string): boolean {
+  const stat = lstatSync(dir);
+  const uid = process.getuid?.();
+  return stat.isDirectory() && (uid === undefined || stat.uid === uid) && (stat.mode & 0o022) === 0;
+}
+
+/**
+ * Everything a staged runtime is a function of. Two installs that differ in
+ * any of it get different trees; two runs that agree share one.
+ */
+function runtimeDigest(
+  key: string,
+  runtimeDir: string,
+  realBrowser: boolean,
+  frameworkApi: boolean,
+): string {
+  // Once per process: this build and the installed packages are fixed for its
+  // life, and the key already names the layout and the executor packages.
+  const known = runtimeDigests.get(key);
+  if (known !== undefined) return known;
+  const digest = computeRuntimeDigest(key, runtimeDir, realBrowser, frameworkApi);
+  runtimeDigests.set(key, digest);
+  return digest;
+}
+
+const runtimeDigests = new Map<string, string>();
+
+function computeRuntimeDigest(
+  key: string,
+  runtimeDir: string,
+  realBrowser: boolean,
+  frameworkApi: boolean,
+): string {
+  const hash = createHash("sha256");
+  const line = (text: string): void => {
+    hash.update(`${text}\n`);
+  };
+  line(RUNTIME_CACHE_FORMAT);
+  line(ATTEST_VERSION);
+  // The variant, the layout and the executor packages' content.
+  line(key);
+  // A bundler release can emit different bytes from the same input.
+  line(guestBundleRequested() ? `esbuild ${loadBundler()?.version ?? "absent"}` : "copied");
+  // By content, not by version: a rebuilt checkout keeps its version number.
+  for (const file of treeFiles(runtimeDir)) {
+    line(
+      `${file} ${createHash("sha256")
+        .update(readFileSync(join(runtimeDir, file)))
+        .digest("hex")}`,
+    );
+  }
+  // Every installed package the tree is built from, by version and by the
+  // directory it was read from (a patched install lives in another one).
+  const closure = walkPackageClosure(
+    guestDependencyEntries(realBrowser, frameworkApi),
+    closureEdgesOf,
+    missingGuestDependency,
+  );
+  for (const dir of [...closure.instances.keys()].sort()) {
+    const instance = closure.instances.get(dir) as PackageInstance;
+    line(`${instance.name}@${String(instance.manifest.version)} ${dir}`);
+  }
+  return hash.digest("hex").slice(0, 32);
+}
+
+/** Every file under `dir`, relative and sorted; symlinks are not followed. */
+function treeFiles(dir: string, prefix = ""): string[] {
+  return readdirSync(dir, { withFileTypes: true })
+    .sort((a, b) => (a.name < b.name ? -1 : 1))
+    .flatMap((entry) => {
+      const rel = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
+      return entry.isDirectory() ? treeFiles(join(dir, entry.name), rel) : [rel];
+    });
+}
+
+/** What a published tree must still hold to be used; the marker is not counted. */
+function countTree(dir: string): { files: number; bytes: number } {
+  let files = 0;
+  let bytes = 0;
+  for (const file of treeFiles(dir)) {
+    if (file === RUNTIME_COMPLETE) continue;
+    files += 1;
+    bytes += lstatSync(join(dir, file)).size;
+  }
+  return { files, bytes };
+}
+
+/**
+ * A published tree for `digest` that is still whole, if there is one. A tree
+ * can lose files after it was published (the OS ages files out of a temp
+ * directory), and a missing module would surface only inside a VM, so the
+ * tree is counted against what its builder recorded before it is trusted.
+ */
+function publishedRuntime(cache: string, digest: string): string | undefined {
+  return readdirSync(cache)
+    .filter((name) => name === digest || name.startsWith(`${digest}.`))
+    .sort()
+    .map((name) => join(cache, name))
+    .find(runtimeIsWhole);
+}
+
+function runtimeIsWhole(dir: string): boolean {
+  try {
+    if (!ownedAndClosed(dir)) return false;
+    const recorded = JSON.parse(readFileSync(join(dir, RUNTIME_COMPLETE), "utf8")) as {
+      files?: unknown;
+      bytes?: unknown;
+    };
+    const actual = countTree(dir);
+    return recorded.files === actual.files && recorded.bytes === actual.bytes;
+  } catch {
+    // No marker, an unreadable one, or a tree that vanished while counted.
+    return false;
+  }
+}
+
+/**
+ * Gives a finished tree its digest's name. The rename is the publication: a
+ * directory cannot be renamed onto one that has entries, so two runs building
+ * the same digest at once cannot overwrite each other, and the loser uses the
+ * winner's tree. A name held by a damaged tree is left to it.
+ */
+function publishRuntime(cache: string, digest: string, built: string): string {
+  for (const name of [digest, `${digest}.${randomBytes(6).toString("hex")}`]) {
+    const final = join(cache, name);
+    try {
+      renameSync(built, final);
+      return final;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "ENOTEMPTY" && code !== "EEXIST") throw err;
+    }
+    if (runtimeIsWhole(final)) {
+      rmSync(built, { recursive: true, force: true });
+      return final;
+    }
+  }
+  throw stagingOffense(
+    `could not publish the staged session runtime under ${cache}: both names for ${digest} are held by damaged trees. Run \`attest prune\` and retry`,
+    digest,
+  );
 }
 
 const RUNTIME_COMPLETE = ".attest-runtime-complete";
@@ -577,20 +785,10 @@ function stageGuestDependencies(
   // join the copied closure below, which is slower and otherwise the same.
   const browserBundled =
     realBrowser && guestBundleRequested() && bundleBrowserDependencies(destNodeModules);
-  const entries = [
-    ...GUEST_RUNTIME_DEPENDENCIES,
-    ...(realBrowser && !browserBundled ? GUEST_BROWSER_RUNTIME_DEPENDENCIES : []),
-    ...(frameworkApi ? GUEST_FRAMEWORK_API_DEPENDENCIES : []),
-  ];
   const closure = walkPackageClosure(
-    entries.map((name) => ({ name, dir: realpathSync(packageRoot(name)) })),
+    guestDependencyEntries(realBrowser && !browserBundled, frameworkApi),
     closureEdgesOf,
-    // An allowed optional is not optional at import time (see GUEST_CLOSURE_RULES).
-    (edge, dependent) =>
-      stagingOffense(
-        `guest runtime dependency "${edge.name}" (${edge.required ? "required" : "optionally declared"} by ${dependent.name}) is not installed, so the session could not import it. Reinstall dependencies (including optional ones) and retry.`,
-        edge.name,
-      ),
+    missingGuestDependency,
   );
   for (const { instance, dest } of closureLayout(closure)) {
     const target = join(destNodeModules, ...dest.split("/"));
@@ -612,6 +810,110 @@ function stageGuestDependencies(
       rmSync(join(target, "dist", "esm", "tests"), { recursive: true, force: true });
     }
   }
+}
+
+function guestDependencyEntries(
+  browser: boolean,
+  frameworkApi: boolean,
+): { name: string; dir: string }[] {
+  return [
+    ...GUEST_RUNTIME_DEPENDENCIES,
+    ...(browser ? GUEST_BROWSER_RUNTIME_DEPENDENCIES : []),
+    ...(frameworkApi ? GUEST_FRAMEWORK_API_DEPENDENCIES : []),
+  ].map((name) => ({ name, dir: realpathSync(packageRoot(name)) }));
+}
+
+// An allowed optional is not optional at import time (see GUEST_CLOSURE_RULES).
+function missingGuestDependency(edge: ClosureEdge, dependent: PackageInstance): AttestError {
+  return stagingOffense(
+    `guest runtime dependency "${edge.name}" (${edge.required ? "required" : "optionally declared"} by ${dependent.name}) is not installed, so the session could not import it. Reinstall dependencies (including optional ones) and retry.`,
+    edge.name,
+  );
+}
+
+/** Undefined when no bundler can be loaded on this host. */
+function loadBundler(): typeof import("esbuild") | undefined {
+  try {
+    return require("esbuild") as typeof import("esbuild");
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The module {@link sessionRuntimePackages} is defined in, relative to the
+ * runtime root. It finds the staged packages at `../node_modules/` from its
+ * own file, so its code must stay one directory below the root.
+ */
+const PACKAGE_BINDING_MODULE_REL = "runtime/executor-package-binding.js";
+
+/** Where the bundler puts code two entries share, relative to the runtime root. */
+const RUNTIME_CHUNK_DIR = "runtime";
+
+/**
+ * Stages Attest's own runtime as a few bundled files in place of its ~370
+ * modules, each of which the guest otherwise opens across the VM's file share
+ * before the daemon can listen.
+ *
+ * Two entries, split rather than joined: the daemon, and the public entry an
+ * executor package reaches through its `@sageox/attest` alias. Code both use
+ * lands in shared chunks, so a package and the daemon still hold one instance
+ * of every module (`instanceof MissingSessionResourceError` holds across
+ * them), and the public entry's own imports (`yaml`, `@cucumber/*`) stay out
+ * of a daemon boot that has no package. Every dynamic import keeps its own
+ * chunk, so the browser code still loads only for a browser session.
+ *
+ * Third-party packages stay outside and resolve from the staged
+ * `node_modules`, exactly as for the copied runtime.
+ *
+ * Returns false when no bundler can be loaded, so the caller copies the tree.
+ */
+function bundleRuntime(runtimeDir: string, dest: string): boolean {
+  const esbuild = loadBundler();
+  if (esbuild === undefined) return false;
+  let outputs: Record<string, { inputs: Record<string, unknown> }>;
+  try {
+    outputs = esbuild.buildSync({
+      // Keyed by output path: the daemon keeps the entry path the adapter
+      // launches, and the root keeps the `index.js` the alias re-exports.
+      entryPoints: {
+        [GUEST_RUNTIME_ENTRY_REL.replace(/\.js$/, "")]: join(runtimeDir, GUEST_RUNTIME_ENTRY_REL),
+        index: join(runtimeDir, "index.js"),
+      },
+      absWorkingDir: runtimeDir,
+      // Absolute: a relative staging root would be read against the line above.
+      outdir: resolve(dest),
+      chunkNames: `${RUNTIME_CHUNK_DIR}/[name]-[hash]`,
+      bundle: true,
+      splitting: true,
+      packages: "external",
+      platform: "node",
+      format: "esm",
+      // The base image's Node line (scripts/attest-base/node-version.env).
+      target: "node22",
+      metafile: true,
+      logLevel: "silent",
+    }).metafile.outputs;
+  } catch (err) {
+    throw stagingOffense(
+      `could not bundle the Attest session runtime: ${err instanceof Error ? err.message : String(err)}. remedy: set ${GUEST_BUNDLE_ENV}=off to stage it as copied files instead, and report this.`,
+      runtimeDir,
+    );
+  }
+  // Checked, not assumed: which file a module lands in is the bundler's
+  // choice, and a move out of the chunk directory would make the daemon look
+  // for executor packages in a directory that does not exist.
+  for (const [output, { inputs }] of Object.entries(outputs)) {
+    if (!(PACKAGE_BINDING_MODULE_REL in inputs)) continue;
+    const rel = relative(resolve(dest), resolve(runtimeDir, output));
+    if (dirname(rel) !== RUNTIME_CHUNK_DIR) {
+      throw stagingOffense(
+        `the bundled session runtime placed ${PACKAGE_BINDING_MODULE_REL} in ${rel}, outside ${RUNTIME_CHUNK_DIR}/, where it could not find the staged executor packages. remedy: set ${GUEST_BUNDLE_ENV}=off, and report this.`,
+        rel,
+      );
+    }
+  }
+  return true;
 }
 
 /**
@@ -638,12 +940,8 @@ const BUNDLE_REQUIRE_BANNER =
  * back silently would hide the slow path behind a run that still passes.
  */
 function bundleBrowserDependencies(destNodeModules: string): boolean {
-  let esbuild: typeof import("esbuild");
-  try {
-    esbuild = require("esbuild") as typeof import("esbuild");
-  } catch {
-    return false;
-  }
+  const esbuild = loadBundler();
+  if (esbuild === undefined) return false;
   // Resolved from this module, like `packageRoot`, so the bundle holds exactly
   // the versions the closure copy would have staged.
   const resolveDir = dirname(fileURLToPath(import.meta.url));
@@ -866,6 +1164,8 @@ export function discardStagedSessions(base: string): {
   let inUse = 0;
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
+    // Settled after the loop, once it is known whether any run is alive.
+    if (entry.name === RUNTIME_CACHE_DIR) continue;
     // A run root is shared by every session its process will still start, so
     // removing a live one would fail that run's later sessions. Its owner's
     // pid is in the name; only a pid that no longer exists proves it is gone.
@@ -878,6 +1178,16 @@ export function discardStagedSessions(base: string): {
       removed += 1;
     } catch {
       // Left for the operator to see; the remaining trees are still reclaimable.
+    }
+  }
+  // A live run's VMs mount published runtimes, and a run that has not staged
+  // yet may be about to. With none alive nothing can be reading them. Not
+  // counted in `removed`, which reports session staging trees.
+  if (inUse === 0) {
+    try {
+      rmSync(join(base, RUNTIME_CACHE_DIR), { recursive: true, force: true });
+    } catch {
+      // Left for the operator to see, like a run root that would not go.
     }
   }
   return inUse > 0 ? { base, removed, inUse } : { base, removed };

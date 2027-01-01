@@ -10,7 +10,7 @@ import {
   symlinkSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   discardSharedStaging,
@@ -185,7 +185,9 @@ describe.skipIf(process.platform === "win32")(
         const staged = stageUnder(stagingRoot);
         staged.writeDescriptor({ requestToken: "invented-token" });
         const descriptor = join(staged.sessionRoot, "session", "session.json");
-        for (const path of [staged.root, staged.sessionRoot, descriptor]) {
+        // The run root, and the cache executor packages are published into.
+        const runRoot = dirname(dirname(staged.sessionRoot));
+        for (const path of [runRoot, dirname(staged.runtimeDir), staged.sessionRoot, descriptor]) {
           expect(aclEntries(path), path).toEqual([]);
         }
         staged.cleanup();

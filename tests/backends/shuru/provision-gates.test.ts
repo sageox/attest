@@ -149,14 +149,17 @@ afterEach(() => {
 function sessionStagingDirs(stagingRoot: string): string[] {
   const base = stagingBaseFor(stagingRoot);
   if (!existsSync(base)) return [];
-  return readdirSync(base, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .flatMap((run) => {
-      const sessions = join(base, run.name, "sessions");
-      return existsSync(sessions)
-        ? readdirSync(sessions).map((name) => join(run.name, "sessions", name))
-        : [run.name];
-    });
+  return (
+    readdirSync(base, { withFileTypes: true })
+      // Published runtimes outlive a session by design; they are not its tree.
+      .filter((entry) => entry.isDirectory() && entry.name !== "runtime-cache")
+      .flatMap((run) => {
+        const sessions = join(base, run.name, "sessions");
+        return existsSync(sessions)
+          ? readdirSync(sessions).map((name) => join(run.name, "sessions", name))
+          : [run.name];
+      })
+  );
 }
 
 function tempDirWithAFile(prefix: string): string {
@@ -982,7 +985,7 @@ describe("the fake-microphone WAV crosses the VM boundary as a read-only fixture
     const mounts = args.filter((_, i) => args[i - 1] === "--mount");
     // Inside the session's own tree: the run root is shared, and a fixture
     // staged there would be one file every concurrent session overwrites.
-    const sessionSource = `./${must(sessionStagingDirs(stagingRoot)[0], "session tree").split("/").slice(1).join("/")}`;
+    const sessionSource = `./${must(sessionStagingDirs(stagingRoot)[0], "session tree")}`;
     expect(mounts).toContain(`${sessionSource}/fixtures:${GUEST_FIXTURES_DIR}:ro`);
     expect(mounts.filter((m) => m.endsWith(":rw"))).toEqual([]);
     const staged = join(

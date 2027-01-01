@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -19,6 +20,8 @@ import { GUEST_FIXTURES_DIR } from "../../../src/backends/shuru/config.js";
 import {
   GUEST_BUNDLE_ENV,
   GUEST_CLOSURE_RULES,
+  GUEST_FRAMEWORK_API_DEPENDENCIES,
+  GUEST_RUNTIME_DEPENDENCIES,
   GUEST_STAGEHAND_SUBPATH_EXPORTS,
   discardSharedStaging,
   discardStagedSessions,
@@ -27,6 +30,7 @@ import {
   stagingFaultHooks,
 } from "../../../src/backends/shuru/staging.js";
 import type { SessionFile } from "../../../src/index.js";
+import { importSpecifiers } from "../../helpers/source-scan.js";
 import { makeManifest } from "../../runtime/harness.js";
 
 const cleanup: Array<() => void> = [];
@@ -61,6 +65,11 @@ const BUNDLE_FILES: SessionFile[] = [
   },
 ];
 
+/** The process's own directory under the staging base: `<base>/run-<pid>-x/sessions/<id>`. */
+function runRootHolding(staged: { sessionRoot: string }): string {
+  return dirname(dirname(staged.sessionRoot));
+}
+
 function stage(files: readonly SessionFile[] = BUNDLE_FILES, realBrowser = false) {
   const staged = stageSession({
     sessionId: "stage-test",
@@ -84,9 +93,9 @@ describe("resolving the abstract file list into mounts (ADR-004 D3)", () => {
     // Every source is relative: shuru refuses a mount source outside its CWD,
     // and the staging root is that CWD. The bundle's files collapse into one
     // mount at their covering directory because mounts must not nest.
-    expect(staged.sessionSource).toMatch(/^\.\/sessions\/stage-test-[^/]+$/);
+    expect(staged.sessionSource).toMatch(/^\.\/run-\d+-[^/]+\/sessions\/stage-test-[^/]+$/);
     expect(staged.mounts).toEqual([
-      { source: `./${basename(staged.runtimeDir)}`, location: "/attest/runtime" },
+      { source: `./runtime-cache/${basename(staged.runtimeDir)}`, location: "/attest/runtime" },
       { source: `${staged.sessionSource}/session`, location: "/attest/session" },
       { source: `${staged.sessionSource}/files/attest/bundle`, location: "/attest/bundle" },
     ]);
@@ -277,7 +286,7 @@ describe("one staged runtime per process, shared by its sessions", () => {
     expect(second.sessionRoot).not.toBe(first.sessionRoot);
     expect(basename(second.runtimeDir)).toMatch(/^runtime-lean-/);
     expect(second.mounts[0]).toEqual({
-      source: `./${basename(second.runtimeDir)}`,
+      source: `./runtime-cache/${basename(second.runtimeDir)}`,
       location: "/attest/runtime",
     });
     // The +1 is the second tree's own directory entry.
@@ -294,7 +303,7 @@ describe("one staged runtime per process, shared by its sessions", () => {
     expect(existsSync(join(lean.runtimeDir, "node_modules", "@browserbasehq"))).toBe(false);
     expect(basename(browser.runtimeDir)).toMatch(/^runtime-browser-/);
     expect(browser.mounts[0]).toEqual({
-      source: `./${basename(browser.runtimeDir)}`,
+      source: `./runtime-cache/${basename(browser.runtimeDir)}`,
       location: "/attest/runtime",
     });
   });
@@ -352,9 +361,9 @@ describe("one staged runtime per process, shared by its sessions", () => {
   it("restagesWhenTheRunRootIsRemovedUnderneathTheProcess", () => {
     const root = tempDir("shuru-root-removed-");
     const first = stageIn(root, "sid-before");
-    rmSync(first.root, { recursive: true, force: true });
+    rmSync(runRootHolding(first), { recursive: true, force: true });
     const second = stageIn(root, "sid-after");
-    expect(second.root).not.toBe(first.root);
+    expect(runRootHolding(second)).not.toBe(runRootHolding(first));
     expect(existsSync(join(second.runtimeDir, "package.json"))).toBe(true);
   });
 
@@ -405,9 +414,7 @@ describe("one staged runtime per process, shared by its sessions", () => {
       before.mtimeMs,
       before.size,
     ]);
-    expect(readdirSync(first.root).filter((name) => name.startsWith("runtime-"))).toEqual([
-      basename(first.runtimeDir),
-    ]);
+    expect(readdirSync(dirname(first.runtimeDir))).toEqual([basename(first.runtimeDir)]);
   });
 
   it("writesTheShuruConfigOnceWhenTheRunRootIsCreatedAndNeverRewritesIt", () => {
@@ -417,7 +424,7 @@ describe("one staged runtime per process, shared by its sessions", () => {
     const first = stageIn(root, "sid-a");
     const config = join(first.root, first.configPath);
     expect(readFileSync(config, "utf8")).toBe("{}\n");
-    expect(readdirSync(first.root).filter((name) => name.includes(".tmp"))).toEqual([]);
+    expect(readdirSync(runRootHolding(first)).filter((name) => name.includes(".tmp"))).toEqual([]);
     const inode = statSync(config).ino;
     writeFileSync(config, '{"being-read":true}\n');
     for (const id of ["sid-b", "sid-c"]) {
@@ -431,13 +438,13 @@ describe("one staged runtime per process, shared by its sessions", () => {
   });
 
   it("namesTheConfigRelativeToShurusCwdSoARelativeStagingRootStillFindsIt", () => {
-    // Shuru resolves `--config` against its CWD, the run root. A path joined
-    // onto a relative staging root would name `<root>/<root>/attest-shuru.json`.
+    // Shuru resolves `--config` against its CWD, the staging base. A path joined
+    // onto a relative staging root would name `<root>/<root>/…/attest-shuru.json`.
     const stagingRoot = relative(process.cwd(), tempDir("shuru-config-relative-"));
     expect(isAbsolute(stagingRoot)).toBe(false);
     const staged = stageIn(stagingRoot, "sid-relative");
     expect(isAbsolute(staged.root)).toBe(false);
-    expect(staged.configPath).toBe("./attest-shuru.json");
+    expect(staged.configPath).toMatch(/^\.\/run-\d+-[^/]+\/attest-shuru\.json$/);
     expect(readFileSync(join(staged.root, staged.configPath), "utf8")).toBe("{}\n");
   });
 
@@ -446,14 +453,14 @@ describe("one staged runtime per process, shared by its sessions", () => {
     const first = stageIn(root, "sid-before");
     rmSync(join(first.root, first.configPath));
     const second = stageIn(root, "sid-after");
-    expect(second.root).not.toBe(first.root);
+    expect(runRootHolding(second)).not.toBe(runRootHolding(first));
     expect(readFileSync(join(second.root, second.configPath), "utf8")).toBe("{}\n");
     // VMs may still mount the replaced root's runtime, so it stays until the
     // run's release, and then goes with the current one.
     expect(existsSync(join(first.runtimeDir, "package.json"))).toBe(true);
     discardSharedStaging();
-    expect(existsSync(first.root)).toBe(false);
-    expect(existsSync(second.root)).toBe(false);
+    expect(existsSync(runRootHolding(first))).toBe(false);
+    expect(existsSync(runRootHolding(second))).toBe(false);
   });
 
   it("removesOnlyTheSessionsTreeOnCleanupAndTheWholeRunRootOnDiscard", () => {
@@ -465,9 +472,12 @@ describe("one staged runtime per process, shared by its sessions", () => {
     expect(existsSync(second.sessionRoot)).toBe(true);
     expect(existsSync(join(first.runtimeDir, "package.json"))).toBe(true);
     discardSharedStaging();
-    expect(existsSync(first.root)).toBe(false);
+    expect(existsSync(runRootHolding(first))).toBe(false);
+    // The published runtime outlives the run that built it.
+    expect(existsSync(join(first.runtimeDir, "package.json"))).toBe(true);
     const third = stageIn(root, "sid-3");
-    expect(third.root).not.toBe(first.root);
+    expect(runRootHolding(third)).not.toBe(runRootHolding(first));
+    expect(third.runtimeDir).toBe(first.runtimeDir);
     expect(existsSync(join(third.runtimeDir, "package.json"))).toBe(true);
   });
 });
@@ -621,6 +631,205 @@ describe("staging the browser dependencies as one bundled file each", () => {
       expect(
         existsSync(join(bundled, "node_modules", "@browserbasehq", "stagehand", "index.mjs")),
       ).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
+describe("a published runtime is reused by later runs and never rewritten", () => {
+  function stageRun(stagingRoot: string, realBrowser = false) {
+    const staged = stageSession({
+      sessionId: "cache-test",
+      files: BUNDLE_FILES,
+      stagingRoot,
+      sessionDir: "/attest/session",
+      descriptorFilename: "session.json",
+      realBrowser,
+    });
+    cleanup.push(() => staged.cleanup());
+    return staged;
+  }
+
+  /** What the end of a process does: its run roots go, published runtimes stay. */
+  function endRun(): void {
+    discardSharedStaging();
+  }
+
+  function snapshot(dir: string): string[] {
+    return readdirSync(dir, { withFileTypes: true, recursive: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => {
+        const full = join(entry.parentPath, entry.name);
+        const stat = statSync(full);
+        return `${relative(dir, full)} ${stat.size} ${stat.mtimeMs}`;
+      })
+      .sort();
+  }
+
+  it("aSecondRunStagesNothing: it mounts the tree the first run published", () => {
+    const root = tempDir("shuru-cache-reuse-");
+    const first = stageRun(root, true);
+    const published = snapshot(first.runtimeDir);
+    endRun();
+    expect(existsSync(first.runtimeDir)).toBe(true);
+    // Any copy or bundle in the second run would pass through this hook.
+    stagingFaultHooks.afterRuntimeCopy = () => {
+      throw new Error("the second run built a runtime");
+    };
+    try {
+      const second = stageRun(root, true);
+      expect(second.runtimeDir).toBe(first.runtimeDir);
+      expect(snapshot(second.runtimeDir)).toEqual(published);
+    } finally {
+      stagingFaultHooks.afterRuntimeCopy = undefined;
+    }
+  });
+
+  it("everyMountSourceResolvesInsideTheDirectoryShuruRunsIn", () => {
+    const staged = stageRun(tempDir("shuru-cache-cwd-"));
+    staged.writeDescriptor({});
+    for (const mount of staged.mounts) {
+      expect(mount.source.startsWith("./"), mount.source).toBe(true);
+      expect(mount.source.includes(".."), mount.source).toBe(false);
+      expect(existsSync(join(staged.root, mount.source)), mount.source).toBe(true);
+    }
+    expect(existsSync(join(staged.root, staged.configPath))).toBe(true);
+  });
+
+  it("leavesATreeThatLostAFileAsItIsAndPublishesAWholeOneBesideIt", () => {
+    const root = tempDir("shuru-cache-damaged-");
+    const first = stageRun(root);
+    endRun();
+    // What an OS temp sweep does to a tree nobody read for a few days.
+    rmSync(join(first.runtimeDir, "node_modules", "zod", "package.json"));
+    const damaged = snapshot(first.runtimeDir);
+    const second = stageRun(root);
+    expect(second.runtimeDir).not.toBe(first.runtimeDir);
+    expect(dirname(second.runtimeDir)).toBe(dirname(first.runtimeDir));
+    expect(existsSync(join(second.runtimeDir, "node_modules", "zod", "package.json"))).toBe(true);
+    // A VM of another run may still be mounting the damaged tree.
+    expect(snapshot(first.runtimeDir)).toEqual(damaged);
+    endRun();
+    // The whole one is found again, not a third built.
+    expect(stageRun(root).runtimeDir).toBe(second.runtimeDir);
+  });
+
+  it("leavesNoHalfBuiltTreeUnderANameARunLooksFor", () => {
+    const root = tempDir("shuru-cache-halfbuilt-");
+    stagingFaultHooks.afterRuntimeCopy = () => {
+      throw new Error("interrupted");
+    };
+    try {
+      expect(() => stageRun(root)).toThrow("interrupted");
+    } finally {
+      stagingFaultHooks.afterRuntimeCopy = undefined;
+    }
+    expect(readdirSync(join(stagingBaseFor(root), "runtime-cache"))).toEqual([]);
+  });
+
+  it("refusesACacheDirectoryAnotherUserCouldWriteInto", () => {
+    const root = tempDir("shuru-cache-open-");
+    const cache = join(stagingBaseFor(root), "runtime-cache");
+    mkdirSync(cache, { recursive: true, mode: 0o700 });
+    chmodSync(stagingBaseFor(root), 0o700);
+    chmodSync(cache, 0o777);
+    expect(() => stageRun(root)).toThrow(/runtime cache .* writable by no one else/);
+  });
+
+  it("pruneKeepsPublishedRuntimesWhileARunIsAliveAndRemovesThemWhenNoneIs", () => {
+    const root = tempDir("shuru-cache-prune-");
+    const base = stagingBaseFor(root);
+    const staged = stageRun(root);
+    // This process's run root is alive, so its VMs may be mounting the tree.
+    expect(discardStagedSessions(base).inUse).toBe(1);
+    expect(existsSync(staged.runtimeDir)).toBe(true);
+    endRun();
+    expect(discardStagedSessions(base).inUse).toBeUndefined();
+    expect(existsSync(join(base, "runtime-cache"))).toBe(false);
+  });
+});
+
+describe("staging Attest's own runtime as a few bundled files", () => {
+  function runtimeFiles(dir: string, root = dir): string[] {
+    return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      if (entry.name === "node_modules") return [];
+      const full = join(dir, entry.name);
+      return entry.isDirectory() ? runtimeFiles(full, root) : [relative(root, full)];
+    });
+  }
+
+  /** Bare specifiers a staged file loads at import time, following its chunks. */
+  function staticBareImports(runtimeDir: string, entryRel: string): Set<string> {
+    const bare = new Set<string>();
+    const seen = new Set<string>();
+    const stack = [join(runtimeDir, entryRel)];
+    while (stack.length > 0) {
+      const file = stack.pop() as string;
+      if (seen.has(file)) continue;
+      seen.add(file);
+      const specs = importSpecifiers(readFileSync(file, "utf8"), {
+        includeTypeOnly: false,
+        includeDynamic: false,
+      });
+      for (const spec of specs) {
+        if (spec.startsWith(".")) stack.push(join(dirname(file), spec));
+        else if (!spec.startsWith("node:")) bare.add(spec);
+      }
+    }
+    return bare;
+  }
+
+  it("stagesAHandfulOfFilesAtTheEntryPathsTheAdapterAndTheAliasUse", () => {
+    const { runtimeDir } = stage();
+    const files = runtimeFiles(runtimeDir);
+    expect(files).toContain("backends/shuru/guest/daemon-entry.js");
+    // What an executor package's `@sageox/attest` alias re-exports.
+    expect(files).toContain("index.js");
+    // The copied runtime is about 370 files.
+    expect(files.length).toBeLessThan(40);
+  });
+
+  it("keepsOneCopyOfEveryModuleForTheDaemonAndThePublicEntry", () => {
+    const { runtimeDir } = stage();
+    const defining = runtimeFiles(runtimeDir).filter((file) =>
+      /\b(class MissingSessionResourceError|MissingSessionResourceError = class)\b/.test(
+        readFileSync(join(runtimeDir, file), "utf8"),
+      ),
+    );
+    // One definition, in a chunk both entries import: two would make an
+    // executor package's `instanceof` miss the daemon's own errors.
+    expect(defining).toHaveLength(1);
+    expect(dirname(defining[0] as string)).toBe("runtime");
+  });
+
+  it("loadsNothingAtDaemonBootThatOnlyThePublicEntryNeeds", () => {
+    const { runtimeDir } = stage();
+    // A session without executor packages stages neither yaml nor @cucumber/*.
+    expect(
+      [...staticBareImports(runtimeDir, "backends/shuru/guest/daemon-entry.js")].sort(),
+    ).toEqual([...GUEST_RUNTIME_DEPENDENCIES].sort());
+    expect([...staticBareImports(runtimeDir, "index.js")]).toEqual(
+      expect.arrayContaining([...GUEST_FRAMEWORK_API_DEPENDENCIES]),
+    );
+  });
+
+  it("leavesThePackageLookupOneDirectoryBelowTheRootWhereItFindsNodeModules", () => {
+    const { runtimeDir } = stage();
+    const holders = runtimeFiles(runtimeDir).filter((file) =>
+      readFileSync(join(runtimeDir, file), "utf8").includes(
+        'new URL("../node_modules/", import.meta.url)',
+      ),
+    );
+    expect(holders).toHaveLength(1);
+    expect(dirname(holders[0] as string)).toBe("runtime");
+  });
+
+  it("copiesTheRuntimeFileForFileWhenBundlingIsSwitchedOff", () => {
+    vi.stubEnv(GUEST_BUNDLE_ENV, "off");
+    try {
+      const { runtimeDir } = stage();
+      expect(existsSync(join(runtimeDir, "runtime", "daemon.js"))).toBe(true);
     } finally {
       vi.unstubAllEnvs();
     }
