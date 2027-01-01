@@ -1,0 +1,161 @@
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+
+import {
+  type GuestProcess,
+  captureGuestBaseline,
+  parseProcStat,
+} from "../../../src/backends/shuru/guest/guest-reset.js";
+
+// EXPERIMENTAL session reuse: the reset between two sessions of one VM must
+// either prove the guest is back to its boot state or throw.
+
+const tmpDirs: string[] = [];
+afterAll(() => {
+  for (const dir of tmpDirs) rmSync(dir, { recursive: true, force: true });
+});
+
+function freshDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), "attest-guest-reset-"));
+  tmpDirs.push(dir);
+  return dir;
+}
+
+const proc = (pid: number, startTime: string, extra: Partial<GuestProcess> = {}): GuestProcess => ({
+  pid,
+  startTime,
+  kernelThread: false,
+  zombie: false,
+  ...extra,
+});
+
+function guest(boot: GuestProcess[]) {
+  const root = freshDir();
+  const artifactsDir = join(freshDir(), "artifacts");
+  let processes = [...boot];
+  const killed: number[] = [];
+  let unkillable = new Set<number>();
+  return {
+    root,
+    artifactsDir,
+    killed,
+    spawn: (...added: GuestProcess[]) => {
+      processes = [...processes, ...added];
+    },
+    makeUnkillable: (pid: number) => {
+      unkillable = new Set([...unkillable, pid]);
+    },
+    capture: () =>
+      captureGuestBaseline({
+        roots: [root],
+        artifactsDir,
+        killWaitMs: 100,
+        listProcesses: () => [...processes],
+        kill: (pid) => {
+          killed.push(pid);
+          if (!unkillable.has(pid)) processes = processes.filter((p) => p.pid !== pid);
+        },
+      }),
+  };
+}
+
+describe("parsing /proc/<pid>/stat", () => {
+  it("readsStateFlagsAndStartTimePastACommandNameHoldingSpacesAndParentheses", () => {
+    const stat =
+      "4242 (evil) name (x)) S 1 4242 4242 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 98765 1000 10 18446744073709551615";
+    expect(parseProcStat(4242, stat)).toEqual({
+      pid: 4242,
+      startTime: "98765",
+      kernelThread: false,
+      zombie: false,
+    });
+  });
+
+  it("marksAKernelThreadAndAZombie", () => {
+    const kthread = "2 (kthreadd) S 0 0 0 0 -1 2129984 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0 0";
+    expect(parseProcStat(2, kthread)?.kernelThread).toBe(true);
+    const zombie = "77 (sleep) Z 1 77 77 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 500 0 0 0";
+    expect(parseProcStat(77, zombie)?.zombie).toBe(true);
+  });
+});
+
+describe("the guest reset between two sessions of a reused VM", () => {
+  it("killsEveryProcessTheBootDidNotStartAndLeavesBootProcessesAlone", async () => {
+    const vm = guest([proc(1, "10"), proc(50, "20")]);
+    const baseline = vm.capture();
+    vm.spawn(proc(900, "3000"), proc(901, "3001"));
+    await baseline.reset();
+    expect(vm.killed.sort()).toEqual([900, 901]);
+  });
+
+  it("treatsABootPidThatWasReusedByANewProcessAsAStray", async () => {
+    const vm = guest([proc(1, "10")]);
+    const baseline = vm.capture();
+    // The same number with another start time is a different process.
+    vm.spawn(proc(1, "9999"));
+    await expect(baseline.reset()).resolves.toBeUndefined();
+    expect(vm.killed).toContain(1);
+  });
+
+  it("ignoresKernelThreadsAndZombiesItCannotKill", async () => {
+    const vm = guest([proc(1, "10")]);
+    const baseline = vm.capture();
+    vm.spawn(proc(300, "400", { kernelThread: true }), proc(301, "401", { zombie: true }));
+    await baseline.reset();
+    expect(vm.killed).toEqual([]);
+  });
+
+  it("refusesWhenAStrayProcessSurvivesTheKill", async () => {
+    const vm = guest([proc(1, "10")]);
+    const baseline = vm.capture();
+    vm.spawn(proc(900, "3000"));
+    vm.makeUnkillable(900);
+    await expect(baseline.reset()).rejects.toThrow(/survived SIGKILL \(pids 900\)/);
+  });
+
+  it("removesAddedFilesAndDirectoriesAndTheWholeArtifactsDirectory", async () => {
+    const vm = guest([proc(1, "10")]);
+    writeFileSync(join(vm.root, "boot-file"), "boot");
+    mkdirSync(join(vm.root, "boot-dir"));
+    const baseline = vm.capture();
+
+    writeFileSync(join(vm.root, "attest-leak-marker"), "1");
+    mkdirSync(join(vm.root, "boot-dir", "profile", "deep"), { recursive: true });
+    writeFileSync(join(vm.root, "boot-dir", "profile", "deep", "cookies"), "leak");
+    mkdirSync(vm.artifactsDir, { recursive: true });
+    writeFileSync(join(vm.artifactsDir, "trace.json"), "{}");
+
+    await baseline.reset();
+    expect(readdirSync(vm.root).sort()).toEqual(["boot-dir", "boot-file"]);
+    expect(readdirSync(join(vm.root, "boot-dir"))).toEqual([]);
+    expect(() => readdirSync(vm.artifactsDir)).toThrow(/ENOENT/);
+  });
+
+  it("refusesWhenASessionChangedAFileTheBootCreated", async () => {
+    const vm = guest([proc(1, "10")]);
+    writeFileSync(join(vm.root, "boot-file"), "boot");
+    const baseline = vm.capture();
+    writeFileSync(join(vm.root, "boot-file"), "tampered, and longer");
+    await expect(baseline.reset()).rejects.toThrow(/boot-file was changed by a session/);
+  });
+
+  it("refusesWhenASessionRewroteABootFileAtTheSameSize", async () => {
+    const vm = guest([proc(1, "10")]);
+    const path = join(vm.root, "boot-file");
+    writeFileSync(path, "boot");
+    utimesSync(path, new Date(1_000_000), new Date(1_000_000));
+    const baseline = vm.capture();
+    writeFileSync(path, "evil");
+    await expect(baseline.reset()).rejects.toThrow(/boot-file was changed by a session/);
+  });
+
+  it("refusesWhenASessionDeletedAFileTheBootCreated", async () => {
+    const vm = guest([proc(1, "10")]);
+    writeFileSync(join(vm.root, "boot-file"), "boot");
+    const baseline = vm.capture();
+    rmSync(join(vm.root, "boot-file"));
+    await expect(baseline.reset()).rejects.toThrow(/boot-file was deleted by a session/);
+  });
+});

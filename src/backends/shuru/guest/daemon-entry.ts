@@ -33,6 +33,7 @@ import { protectFixtureDirectories } from "./fixture-access.js";
 import { gateRequest } from "./request-gate.js";
 import { handleScreencastRequest } from "./screencast-route.js";
 import { createScreencastManager } from "./screencast.js";
+import { SESSION_WORKER_FLAG, superviseSessions } from "./session-supervisor.js";
 import {
   launchStagehandBrowser,
   resolveBrowserLaunchConfig,
@@ -108,6 +109,13 @@ async function main(): Promise<void> {
   // without a proof the hello proves nothing.
   if (!isSessionSecret(descriptor.requestToken) || !isSessionSecret(descriptor.helloProof)) {
     throw new Error("session descriptor carries no request token or hello proof");
+  }
+
+  // EXPERIMENTAL: a reused VM runs this entry as a supervisor, which starts
+  // this same entry once per session with the worker flag.
+  if (descriptor.reuse === "vm" && process.argv[3] !== SESSION_WORKER_FLAG) {
+    await superviseSessions(descriptor, { entryPath: process.argv[1] as string });
+    return;
   }
 
   protectFixtureDirectories(descriptor.fixtureDirectories ?? []);
@@ -244,6 +252,10 @@ async function main(): Promise<void> {
           return sendJson(res, 409, { error: err instanceof Error ? err.message : String(err) });
         }
       }
+      case ROUTE.reuseEligibility:
+        // Asked by the supervisor of a reused VM. A daemon that cannot tell
+        // answers "no": the VM is then discarded instead of reused.
+        return sendJson(res, 200, { reusable: client.holdsSecrets?.() === false });
       case ROUTE.prepareForCollection: {
         return sendJson(res, 200, await client.prepareForCollection());
       }

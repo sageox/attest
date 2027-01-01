@@ -6,7 +6,7 @@ Run your scenarios on every pull request, fail the build when one fails, and kee
 
 | Need | Why |
 |---|---|
-| A runner that can open `/dev/kvm` | Every scenario boots its own microVM. GitHub's hosted `ubuntu-24.04` (x86-64) runners expose the device; its ARM64 hosted runners do not |
+| A runner that can open `/dev/kvm` | Every scenario boots its own microVM (unless the project opts into the experimental `experimentalSessionReuse`, which lets clean, secret-free scenarios share one). GitHub's hosted `ubuntu-24.04` (x86-64) runners expose the device; its ARM64 hosted runners do not |
 | Shuru and the `attest-base` image | The bundled backend, and the session image it boots. The workflow builds both |
 | Node.js 22.15 or newer | The CLI |
 

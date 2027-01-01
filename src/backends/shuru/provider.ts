@@ -77,6 +77,13 @@ import {
 } from "./staging.js";
 import { DaemonResponseLimitError, DaemonTransport, MAX_ARTIFACT_BYTES } from "./transport.js";
 import {
+  type SessionReuseVerdict,
+  type WarmVm,
+  WarmVmPool,
+  reapVm,
+  reuseKeyFor,
+} from "./vm-reuse.js";
+import {
   isWireContractError,
   parseArtifactsResponse,
   parseInvokeResponse,
@@ -636,6 +643,8 @@ export function shuruProviderWithLauncher(
   launcher: ShuruLauncher,
 ): SessionProvider {
   const resolved = resolveShuruConfig(config);
+  // EXPERIMENTAL: stays empty unless `experimentalSessionReuse` is set.
+  const warm = new WarmVmPool<ReusableVm>();
 
   return {
     name: "shuru",
@@ -671,10 +680,17 @@ export function shuruProviderWithLauncher(
       // adapter names host environment variables on a command line whose stderr
       // it tails, so it masks their values out of everything it surfaces.
       const resolvedSecrets = hostSecretValues(spec, resolved.secrets);
-      let session: ProvisionedSession;
+      let session: ProvisionedSession | undefined;
+      // Counted from here so the reuse pool can bound idle plus live VMs.
+      const left = warm.admit();
       try {
-        session = await provisionSession(spec, resolved, launcher);
+        session = await rearmedSession(spec, resolved, warm);
+        if (session === undefined) {
+          await warm.makeRoomForBoot();
+          session = await provisionSession(spec, resolved, launcher, warm);
+        }
       } catch (thrown) {
+        left();
         throw redactAdapterError(thrown, resolvedSecrets);
       }
       return {
@@ -682,6 +698,8 @@ export function shuruProviderWithLauncher(
         teardown: async () => {
           try {
             await session.teardown();
+            // Only once the VM is gone or parked: a failed kill is retried.
+            left();
           } catch (thrown) {
             throw redactAdapterError(thrown, resolvedSecrets);
           }
@@ -711,6 +729,7 @@ async function provisionSession(
   spec: SessionSpec,
   config: ReturnType<typeof resolveShuruConfig>,
   launcher: ShuruLauncher,
+  warm?: WarmVmPool<ReusableVm>,
 ): Promise<ProvisionedSession> {
   const binary = launcher.requireBinary();
   launcher.requireHost?.();
@@ -806,6 +825,7 @@ async function provisionSession(
       // into this one VM, so only this session's daemon learns them.
       requestToken: randomBytes(32).toString("hex"),
       helloProof: randomBytes(32).toString("hex"),
+      ...(reuseKeyFor(spec, config) !== undefined ? { reuse: "vm" as const } : {}),
     };
     staged.writeDescriptor(descriptor);
 
@@ -909,6 +929,10 @@ async function provisionSession(
       staged,
       tracked,
       transportTimeoutFor(config.perInvocationTimeoutMs),
+      warm?.verdictFor(
+        reuseKeyFor(spec, config),
+        reusableVm(child, staged, tracked, baseUrl, descriptor.requestToken, substrateVersion),
+      ),
     );
     return {
       client,
@@ -1072,6 +1096,8 @@ class ShuruDaemonClient implements DaemonClient {
     private readonly tracked: TrackedVm,
     /** Longer than the guest's invocation budget (protocol.ts `transportTimeoutFor`). */
     private readonly transportTimeoutMs: number = transportTimeoutFor(),
+    /** EXPERIMENTAL: present when this session's VM may be reused; see `vm-reuse.ts`. */
+    private readonly reuse?: SessionReuseVerdict<ReusableVm>,
   ) {
     this.sessionId = hello.sessionId;
     this.inventoryEntries = hello.inventory;
@@ -1115,6 +1141,7 @@ class ShuruDaemonClient implements DaemonClient {
     this.assertLive();
     if (this.preparationPromise)
       throw new Error("Session is prepared for collection and cannot accept invocations");
+    const invokeSettled = this.reuse?.invokeStarted(options?.privateInputs);
     // The transport uses node:http, not fetch: fetch inherits undici's 300s
     // headersTimeout, shorter than the daemon's invocation budget.
     const res = await this.transport.request(ROUTE.invoke, {
@@ -1149,6 +1176,7 @@ class ShuruDaemonClient implements DaemonClient {
       if (isWireContractError(thrown) || thrown instanceof DaemonResponseLimitError) throw thrown;
     });
     if (privateExports !== undefined) options?.onPrivateExports?.(privateExports);
+    invokeSettled?.(envelope.status, privateExports !== undefined);
     return envelope;
   }
 
@@ -1171,6 +1199,7 @@ class ShuruDaemonClient implements DaemonClient {
         await this.refreshArtifacts(true, signal);
         return result;
       })();
+      this.reuse?.collectionPrepared(this.preparationPromise);
     }
     return this.preparationPromise;
   }
@@ -1238,6 +1267,12 @@ class ShuruDaemonClient implements DaemonClient {
     this.disposed = true;
     clearInterval(this.poll);
     const exited = this.child.exitCode !== null || this.child.signalCode !== null;
+    // EXPERIMENTAL: a clean, secret-free session leaves its VM to the pool,
+    // which now owns the kill, the sweep entry and the staging tree.
+    if (!exited && this.reuse?.park() === true) {
+      this.reaped = true;
+      return;
+    }
     if (!exited) {
       // Ask the daemon to shut down first so the session's OWN teardown runs
       // (executors disposed in reverse order, then shared resources).
@@ -1326,4 +1361,97 @@ function sameSecret(presented: string, expected: string): boolean {
   const a = Buffer.from(presented);
   const b = Buffer.from(expected);
   return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** EXPERIMENTAL: a {@link WarmVm} plus what a later session's client needs to tear it down. */
+interface ReusableVm extends WarmVm {
+  staged: StagedSession;
+  tracked: TrackedVm;
+}
+
+function reusableVm(
+  child: ChildProcess,
+  staged: StagedSession,
+  tracked: TrackedVm,
+  baseUrl: string,
+  requestToken: string,
+  substrateVersion: string | undefined,
+): ReusableVm {
+  return {
+    child,
+    staged,
+    tracked,
+    baseUrl,
+    requestToken,
+    substrateVersion,
+    release: () => {
+      untrackSession(tracked);
+      staged.cleanup();
+    },
+  };
+}
+
+/**
+ * EXPERIMENTAL: opens `spec`'s session inside an idle VM, or answers
+ * `undefined` when there is none to reuse. The spec's refusals are not re-run:
+ * the reuse key covers every input they read, so a VM with this key already
+ * passed them.
+ *
+ * The hello gates mirror `provisionSession`'s on purpose rather than sharing
+ * a function with it, so this stays additive while that function is being
+ * changed elsewhere. The base-image gate is per VM and already passed.
+ */
+async function rearmedSession(
+  spec: SessionSpec,
+  config: ReturnType<typeof resolveShuruConfig>,
+  warm: WarmVmPool<ReusableVm>,
+): Promise<ProvisionedSession | undefined> {
+  const key = reuseKeyFor(spec, config);
+  const rearmed = await warm.rearm(key, spec, config.bootTimeoutMs);
+  if (rearmed === undefined) return undefined;
+  const { vm } = rearmed;
+  try {
+    if (readProtocolVersion(rearmed.hello) !== SESSION_PROTOCOL_VERSION) {
+      throw new Error("the rearmed session daemon speaks another protocol revision");
+    }
+    const hello = parseSessionHello(rearmed.hello, spec.sessionId);
+    if (!sameSecret(hello.proof, rearmed.helloProof) || hello.sessionId !== spec.sessionId) {
+      throw new Error("the rearmed session daemon did not prove it is this session's");
+    }
+    if (spec.browser !== undefined && hello.browser?.mode !== "real") {
+      throw new Error("the rearmed session booted without the browser this run requested");
+    }
+    const client = new ShuruDaemonClient(
+      vm.baseUrl,
+      new DaemonTransport(vm.baseUrl, rearmed.requestToken),
+      hello,
+      vm.child,
+      vm.staged,
+      vm.tracked,
+      transportTimeoutFor(config.perInvocationTimeoutMs),
+      warm.verdictFor(key, vm),
+    );
+    return {
+      client,
+      teardown: () => client.dispose(),
+      baseRelease: parseBaseRelease(hello.baseRelease)?.[BASE_REVISION_KEY] ?? null,
+      diagnostics: [
+        {
+          severity: "info",
+          code: "attest.backend.shuru.substrate-version",
+          message: `session substrate: ${vm.substrateVersion} (\`shuru --version\`, captured at spawn)`,
+        },
+        // A report must say when a scenario did not get a VM of its own.
+        {
+          severity: "info",
+          code: "attest.backend.shuru.vm-reused",
+          message: `session opened in a reused microVM (experimentalSessionReuse, rearm took ${rearmed.rearmMs}ms); see the option's documentation for what is not isolated between sessions`,
+        },
+      ],
+    };
+  } catch {
+    // An unfit VM is killed here, and gone before the caller boots a fresh one.
+    await reapVm(vm, false);
+    return undefined;
+  }
 }

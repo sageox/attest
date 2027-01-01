@@ -96,6 +96,29 @@ export interface ShuruProviderConfig {
    * a superseded base would otherwise run an outdated runtime silently.
    */
   requireCurrentBaseImage?: boolean;
+  /**
+   * EXPERIMENTAL, default off. Keep a session's microVM alive after a clean
+   * teardown and open a later session with the same boot inputs inside it,
+   * instead of booting one VM per session. Each session still gets its own
+   * guest daemon process and its own Chromium.
+   *
+   * Between sessions the guest kills every process the boot did not start,
+   * and removes what was added to `/tmp`, `$HOME` and the artifacts directory.
+   * If that reset cannot be proven, the VM is discarded and a fresh one boots.
+   * A VM is never reused after a session that had `secretNames`, handled a
+   * private value, timed out, threw or reported a cleanup failure, nor across
+   * different files, network posture, base URL, persona or device.
+   *
+   * NOT isolated between the sessions of one reused VM:
+   *  - files written outside `/tmp`, `$HOME` and the artifacts directory;
+   *  - a file under those directories that is rewritten with its old size
+   *    and modification time;
+   *  - kernel and system state: sysctl, mounts, network configuration, the
+   *    page cache, and the memory of daemons the image itself starts;
+   *  - anything done by code that sets out to defeat the reset. It runs as
+   *    root in the guest, so only a fresh VM is a boundary against it.
+   */
+  experimentalSessionReuse?: "vm";
 }
 
 export interface ResolvedShuruConfig extends ShuruProviderConfig {
