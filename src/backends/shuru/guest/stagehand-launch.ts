@@ -1342,12 +1342,16 @@ export async function launchStagehandBrowser(config: StagehandLaunchConfig): Pro
   close(): Promise<void>;
   cdpSession: GuestCdpSession | null;
 }> {
-  await awaitIpv6Settled();
-
   forbidCertificateOverride();
   const fakeAudioCaptureFile = resolveFakeAudioCaptureFile();
 
-  const { Stagehand } = await import("@browserbasehq/stagehand");
+  // Together, not in turn: the settle wait only sleeps between reads of
+  // procfs, and loading Stagehand takes about as long as the addresses need.
+  // Chromium still starts after both, which is the order that matters.
+  const [{ Stagehand }] = await Promise.all([
+    import("@browserbasehq/stagehand"),
+    awaitIpv6Settled(),
+  ]);
   const { createBrowserCookies } = await import("../../../runtime/browser-cookies.js");
   const stagehand = new Stagehand(stagehandOptionsFor(config, fakeAudioCaptureFile));
   const page = await initScenarioPage(stagehand, config);
