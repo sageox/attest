@@ -1,6 +1,6 @@
 // The Stagehand import must stay type-only, so importing this module never
 // loads the Stagehand runtime or its native dependencies.
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { ActResult } from "@browserbasehq/stagehand";
 import { z } from "zod";
 import { AttestError, offense } from "../app/errors.js";
@@ -65,6 +65,15 @@ import {
   selectSessionFile,
 } from "./web-dom.js";
 import { extractResultSchema } from "./web-extract-schema.js";
+import {
+  ACT_CLAIM_ATTRIBUTE,
+  ACT_SNAPSHOT_EXPRESSION,
+  type ActPlan,
+  type FastActOutcome,
+  actClaimExpression,
+  actPlanSchema,
+  runFastAct,
+} from "./web-fast-act.js";
 import {
   PRESS_REFUSAL,
   WebInteractionError,
@@ -202,6 +211,23 @@ export const webConfigSchema = z.strictObject({
    * omits it keeps the manifest's default config byte-identical.
    */
   capture: webCaptureConfigSchema.optional(),
+  /**
+   * How `act` finds its control. Omitted, or `resolver: "stagehand"`, is
+   * Stagehand's `act` exactly as before. `"compact"` lists the page's visible
+   * controls and asks the model for an index, replays a recorded plan with no
+   * model call while the control it was recorded on is still there, and hands
+   * anything else (frames, shadow roots, dropdown options) to Stagehand.
+   *
+   * `plans` are steps recorded by an earlier run (the `attest.web.act-plan`
+   * diagnostic). They reach the guest inside this config, so a run never
+   * writes a cache: the guest stays unable to write to the host.
+   */
+  act: z
+    .strictObject({
+      resolver: z.enum(["stagehand", "compact"]).default("stagehand"),
+      plans: z.array(actPlanSchema).default([]),
+    })
+    .optional(),
 });
 
 export type WebConfig = z.infer<typeof webConfigSchema>;
@@ -220,6 +246,8 @@ interface ResolvedWebConfig {
   inventory?: true;
   /** Extra views to capture of each distinct screen (ADR-009 D8); empty means none. */
   views?: readonly ViewName[];
+  /** Present only under `act.resolver: "compact"`: the recorded plans to replay. */
+  fastActPlans?: readonly ActPlan[];
 }
 
 export function resolveWebConfig(raw: unknown): ResolvedWebConfig {
@@ -242,6 +270,7 @@ export function resolveWebConfig(raw: unknown): ResolvedWebConfig {
     // Omitted rather than false/empty, so a config without them resolves exactly as before.
     ...(parsed.data.browser?.runOn !== undefined ? { inventory: true as const } : {}),
     ...(parsed.data.browser?.views !== undefined ? { views: parsed.data.browser.views } : {}),
+    ...(parsed.data.act?.resolver === "compact" ? { fastActPlans: parsed.data.act.plans } : {}),
   };
 }
 
@@ -744,6 +773,24 @@ function cacheSlug(action: string, key: string): string {
   return `${normalized}-${digest}`;
 }
 
+/**
+ * How the compact resolver took an `act`, and the plan to keep when the step
+ * is replayable. The plan holds digests, a CSS selector and offsets only (see
+ * `actPlanSchema`), so it is safe to write to a committed plans file.
+ */
+function actPlanDiagnostic(outcome: FastActOutcome): Diagnostic {
+  const via = outcome.kind === "done" ? outcome.via : outcome.kind;
+  return {
+    severity: "info",
+    code: "attest.web.act-plan",
+    message: `web act resolved by the compact resolver: ${via}`,
+    detail: {
+      via,
+      ...(outcome.kind === "done" && outcome.plan !== undefined ? { plan: outcome.plan } : {}),
+    } as JsonObject,
+  };
+}
+
 function dispatchDiagnostic(action: string, kind: string, effectiveTimeoutMs: number): Diagnostic {
   return {
     severity: "info",
@@ -800,6 +847,8 @@ interface WebSessionState {
   nextSeq(): number;
   /** Cache slugs seen this session. */
   readonly seen: Set<string>;
+  /** Compact-resolver plans by key: the configured ones, then this session's own. */
+  readonly actPlans: Map<string, ActPlan>;
   /** Screens already captured in each view this session, by {@link viewKey}. */
   readonly viewsDone: Set<string>;
   /** Whether this session already spent its one {@link llmFirstFailureHint}. */
@@ -1260,6 +1309,12 @@ interface StagehandDriver {
     opts: { variables?: Record<string, string>; timeout?: number },
   ): Promise<ActResult>;
   extract(instruction: string, opts: { timeout?: number; schema?: z.ZodType }): Promise<unknown>;
+  /**
+   * One closed-choice model request for the compact `act` resolver. Its tokens
+   * must land in {@link metrics}, which is how every model call is billed.
+   * Absent where no model is configured.
+   */
+  choose?(messages: { role: "system" | "user"; content: string }[]): Promise<unknown>;
   /**
    * Snapshot of the session's console ring buffer, uncaught page exceptions
    * included. Like the readers below it never calls into the browser, so it is
@@ -3228,12 +3283,92 @@ function realExecute<A extends WebAction>(
 
       if (action.kind === "act") {
         const ap = action.payload as WebActPayload;
-        const r = await meterLlm(() =>
-          driver.act(ap.instruction, {
-            ...(ap.variables !== null ? { variables: ap.variables } : {}),
-            timeout,
-          }),
-        );
+        let fast: FastActOutcome | undefined;
+        const r = await meterLlm(async (): Promise<ActResult> => {
+          const viaStagehand = () =>
+            driver.act(ap.instruction, {
+              ...(ap.variables !== null ? { variables: ap.variables } : {}),
+              timeout,
+            });
+          const { evaluate, interact } = driver.page;
+          const choose = driver.choose;
+          if (
+            resolved.fastActPlans === undefined ||
+            evaluate === undefined ||
+            interact === undefined ||
+            choose === undefined
+          ) {
+            return viaStagehand();
+          }
+          for (const plan of resolved.fastActPlans) {
+            if (!state.actPlans.has(plan.key)) state.actPlans.set(plan.key, plan);
+          }
+          let pathname = "";
+          try {
+            pathname = new URL(driver.page.url()).pathname;
+          } catch {
+            // about:blank and friends: the instruction alone keys the plan.
+          }
+          fast = await runFastAct(
+            {
+              snapshot: () => evaluate.call(driver.page, ACT_SNAPSHOT_EXPRESSION),
+              choose: (messages) => choose.call(driver, messages),
+              claim: async (expected, unique) => {
+                const nonce = randomUUID();
+                const selector = `[${ACT_CLAIM_ATTRIBUTE}="${nonce}"]`;
+                const held = await evaluate.call(
+                  driver.page,
+                  actClaimExpression(expected, unique, nonce),
+                );
+                if (held !== true) return null;
+                return {
+                  selector,
+                  // Best effort: the click may have navigated the element away.
+                  release: () =>
+                    evaluate
+                      .call(
+                        driver.page,
+                        `document.querySelector(${JSON.stringify(selector)})?.removeAttribute(${JSON.stringify(ACT_CLAIM_ATTRIBUTE)})`,
+                      )
+                      .then(
+                        () => undefined,
+                        () => undefined,
+                      ),
+                };
+              },
+              interact: (kind, selector, value) =>
+                interact.call(driver.page, kind, selector, value, ctx.signal),
+            },
+            {
+              instruction: ap.instruction,
+              pathname,
+              ...(ap.variables !== null ? { variables: ap.variables } : {}),
+              plans: state.actPlans,
+            },
+          );
+          if (fast.kind === "handoff") return viaStagehand();
+          if (fast.kind === "refused") {
+            return {
+              success: false,
+              message: `Failed to perform act: ${fast.message}`,
+              actionDescription: ap.instruction,
+              actions: [],
+            };
+          }
+          if (fast.plan !== undefined) state.actPlans.set(fast.plan.key, fast.plan);
+          return {
+            success: true,
+            // The selector only: a typed value never enters a message.
+            message: `Action performed on selector: ${fast.selector}`,
+            actionDescription: ap.instruction,
+            actions: [],
+          };
+        });
+        // A replayed step reached no model, so it reports as the cache hit it is
+        // even on its first use this session.
+        if (fast?.kind === "done" && fast.via !== "model") {
+          state.seen.add(cacheSlug("act", ap.instruction));
+        }
         // raw.cacheStatus comes from the session-local decision, not Stagehand's
         // r.cacheStatus, so it cannot contradict the cache diagnostic.
         const decision = decide("act", ap.instruction, resolved.cacheRoot, r.success, state);
@@ -3272,6 +3407,7 @@ function realExecute<A extends WebAction>(
           diagnostics: [
             dispatchDiagnostic(ap.instruction, "act", timeout),
             cacheDiagnostic(decision),
+            ...(fast !== undefined ? [actPlanDiagnostic(fast)] : []),
           ],
           evidence: [],
           subAction: subDetail({ cacheStatus: decision.status, r }),
@@ -3447,6 +3583,7 @@ export const createWebExecutor: InteractionExecutorFactory<WebConfig, WebAction>
   const state: WebSessionState = {
     nextSeq: () => ++seq,
     seen: new Set<string>(),
+    actPlans: new Map<string, ActPlan>(),
     viewsDone: new Set<string>(),
     llmHint: { issued: false },
     networkFlush: { tail: Promise.resolve() },

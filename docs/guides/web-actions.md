@@ -215,6 +215,51 @@ export const verbs = {
 it is carried out and are kept out of the recorded instruction. Pass `null` when
 there are none.
 
+### Resolve `act` with fewer tokens (opt-in)
+
+```ts
+import { readActPlans, webExecutor } from "@sageox/attest";
+
+app.registerExecutor(webExecutor, {
+  model: "anthropic/claude-sonnet-5",
+  act: {
+    resolver: "compact",
+    plans: readActPlans(new URL("./acceptance/web-act-plans.json", import.meta.url)),
+  },
+});
+```
+
+```bash
+attest exec            # first run: one small model request per act
+attest plans           # record what that run resolved
+attest compile && attest exec   # second run: recorded steps make no model call
+```
+
+| Step | Model calls |
+|---|---|
+| A recorded plan whose control is the only one with its identity | 0 |
+| Anything else in the main document | 1 small closed-choice request |
+| A frame, shadow root, dropdown option or drag | Stagehand's `act`, as before |
+
+- **Off by default.** Without `act`, or with `resolver: "stagehand"`, nothing changes.
+- **A changed control is never replayed.** A plan runs only when exactly one control has the recorded role, name, neighboring text and region. A different control behind the same selector, or two identical rows, goes back to the model.
+- **Refusal is an answer.** When no control is exactly the target, the step fails without touching the page.
+- **Recording is explicit.** `attest plans [run]` writes `<acceptanceRoot>/web-act-plans.json` from a finished run. It keeps only steps that passed inside scenarios that passed. `exec` never writes it.
+- **Recompile after recording.** Plans ride in the executor config, so a changed plans file changes the compiled manifest.
+
+<details><summary>Safety details and limits</summary>
+
+- **Checked again at the click.** The control is re-read and marked in one step, and the click targets that mark. If the page changed in between, the step fails and touches nothing.
+- **Plans hold no text.** A plan is two digests, a CSS selector, an action and the offsets of the typed value inside the instruction. A `%variable%` value is never stored.
+- **Usage.** The compact request is billed in the same per-action usage record as Stagehand's calls.
+- The plans file only gains and updates entries. Delete it to record from scratch.
+- During the click the target carries a `data-attest-act` attribute, removed right after. A page that watches its own attributes can observe it.
+- `extract` is unchanged.
+
+</details>
+
+Measurements: [`scripts/evals/act-speed`](../../scripts/evals/act-speed/README.md).
+
 ### Structured extraction
 
 Add a JSON Schema to an `extract` payload to get a validated object back:

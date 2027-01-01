@@ -339,3 +339,6 @@ export {
   matchStepTotal,
   parseFeature,
 } from "./compiler/index.js";
+
+// The plans file of the web executor's compact `act` resolver, for an app's registration.
+export { readActPlans } from "./executors/web-act-plans.js";

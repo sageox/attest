@@ -475,6 +475,28 @@ interface StagehandActExtract {
    * Stagehand's hosted API.
    */
   stagehandMetrics: StagehandTotalsSnapshot;
+  /**
+   * Stagehand's configured model client, for the compact `act` resolver's one
+   * closed-choice request. Going through it keeps the provider, the key path
+   * and the proxy exactly those of `act`. Optional so test doubles stay assignable.
+   */
+  llmClient?: {
+    createChatCompletion(request: {
+      options: {
+        messages: { role: "system" | "user"; content: string }[];
+        response_model: { name: string; schema: z.ZodType };
+      };
+      logger: (line: unknown) => void;
+    }): Promise<{
+      data: unknown;
+      usage?: {
+        prompt_tokens?: number;
+        completion_tokens?: number;
+        reasoning_tokens?: number;
+        cached_input_tokens?: number;
+      };
+    }>;
+  };
   /** For the screen executor's renderer. Optional so test doubles stay assignable. */
   context?: {
     newPage(url?: string): Promise<StagehandRenderTab>;
@@ -991,6 +1013,16 @@ export function driverHandleFor(
     options?.inventory === true && device !== undefined && session?.send
       ? createUseRecorder(session)
       : undefined;
+  // Stagehand counts only what its own handlers spend. The compact resolver
+  // calls the model client directly, so its spend is kept here and added to
+  // every snapshot: the executor bills a call as the difference of two.
+  const chosen: StagehandTotalsSnapshot = {
+    totalPromptTokens: 0,
+    totalCompletionTokens: 0,
+    totalReasoningTokens: 0,
+    totalCachedInputTokens: 0,
+    totalInferenceTimeMs: 0,
+  };
   let scheme: "light" | "dark" | undefined;
   const crashed = session?.send ? new AbortController() : undefined;
   let crashReady: Promise<void> = Promise.resolve();
@@ -1199,6 +1231,25 @@ export function driverHandleFor(
         ? stagehand.extract(instruction, options)
         : stagehand.extract(instruction, opts.schema, options);
     },
+    ...(modelConfigured && stagehand.llmClient !== undefined
+      ? {
+          choose: async (messages: { role: "system" | "user"; content: string }[]) => {
+            resyncNetworkTargets();
+            const started = Date.now();
+            const { actChoiceSchema } = await import("../../../executors/web-fast-act.js");
+            const reply = await stagehand.llmClient?.createChatCompletion({
+              options: { messages, response_model: { name: "Choice", schema: actChoiceSchema } },
+              logger: () => undefined,
+            });
+            chosen.totalPromptTokens += reply?.usage?.prompt_tokens ?? 0;
+            chosen.totalCompletionTokens += reply?.usage?.completion_tokens ?? 0;
+            chosen.totalReasoningTokens += reply?.usage?.reasoning_tokens ?? 0;
+            chosen.totalCachedInputTokens += reply?.usage?.cached_input_tokens ?? 0;
+            chosen.totalInferenceTimeMs += Date.now() - started;
+            return reply?.data;
+          },
+        }
+      : {}),
     consoleLines: () => ring.lines(),
     pageExceptionCount: () => ring.exceptions(),
     networkLog: () => network.toJsonl(),
@@ -1226,7 +1277,16 @@ export function driverHandleFor(
       // Widened on purpose: a late-initialized property would be `undefined` at
       // runtime, and "nothing measured" beats a bogus all-zero snapshot.
       const m: StagehandTotalsSnapshot | undefined = stagehand.stagehandMetrics;
-      return m === undefined ? undefined : { ...m };
+      return m === undefined
+        ? undefined
+        : {
+            ...m,
+            totalPromptTokens: m.totalPromptTokens + chosen.totalPromptTokens,
+            totalCompletionTokens: m.totalCompletionTokens + chosen.totalCompletionTokens,
+            totalReasoningTokens: m.totalReasoningTokens + chosen.totalReasoningTokens,
+            totalCachedInputTokens: m.totalCachedInputTokens + chosen.totalCachedInputTokens,
+            totalInferenceTimeMs: m.totalInferenceTimeMs + chosen.totalInferenceTimeMs,
+          };
     },
     /** The one resolved CDP session, for the daemon's live screencast. `null` when the page exposes none. */
     cdpSession: session,

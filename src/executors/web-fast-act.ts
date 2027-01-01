@@ -1,0 +1,438 @@
+import { createHash } from "node:crypto";
+import { z } from "zod";
+
+/**
+ * The opt-in fast path for `web.act` (`act.resolver: "compact"`).
+ *
+ * One in-page pass lists the visible controls. A recorded plan replays with no
+ * model call while its selector still points at the control it was recorded
+ * on. Otherwise the model gets one closed-choice request: an action and an
+ * index into the list, or a refusal. Whatever this path cannot address (a
+ * control inside an iframe or shadow root, a dropdown option, a drag) is
+ * handed back to Stagehand's `act` unchanged.
+ */
+
+/** One visible control, as the page reports it. */
+export const actControlSchema = z.strictObject({
+  role: z.string(),
+  /** The `type` attribute of an `<input>`, empty otherwise. */
+  type: z.string(),
+  name: z.string(),
+  /** Text beside the control that belongs to no other control: its row or field. */
+  context: z.string(),
+  /** The labeled region the control sits in, e.g. `dialog "Delete project?"`. */
+  region: z.string(),
+  /** `checked`, `unchecked`, `disabled`, or empty. Shown to the model, never fingerprinted. */
+  state: z.string(),
+  /**
+   * A CSS selector that matches only this control in the main document, or
+   * null when there is none (iframe, shadow root). The deterministic click
+   * path takes main-document selectors only.
+   */
+  selector: z.string().nullable(),
+});
+export type ActControl = z.infer<typeof actControlSchema>;
+
+/**
+ * The shared page walk; leaves `listed` (element and description) in scope.
+ * Self-contained: evaluated in the page's main frame. Walks open shadow roots
+ * and same-origin iframes so the model sees every control a user could reach,
+ * including the ones this path then hands to Stagehand.
+ *
+ * A control whose center is covered by another element is left out: a click
+ * there would be intercepted, which is also what a modal overlay does to the
+ * page behind it.
+ */
+const SNAPSHOT_BODY = `
+  const CONTROL = 'a[href],button,input:not([type="hidden"]),select,textarea,summary,[role="button"],[role="link"],[role="checkbox"],[role="radio"],[role="switch"],[role="tab"],[role="menuitem"],[role="option"],[contenteditable="true"]';
+  const REGION = 'dialog,[role=dialog],fieldset,section,form,nav,header,footer,aside,table,article';
+  const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
+  const parentOf = (n) => {
+    if (n.parentElement) return n.parentElement;
+    const root = n.getRootNode();
+    if (root instanceof ShadowRoot) return root.host;
+    return (root.defaultView && root.defaultView.frameElement) || null;
+  };
+  const walk = (root, out) => {
+    for (const el of root.querySelectorAll('*')) {
+      if (el.matches(CONTROL)) out.push(el);
+      if (el.shadowRoot) walk(el.shadowRoot, out);
+      if (el.tagName === 'IFRAME') { try { if (el.contentDocument) walk(el.contentDocument, out); } catch {} }
+    }
+    return out;
+  };
+  const roleOf = (el) => {
+    const explicit = el.getAttribute('role');
+    if (explicit) return explicit;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'a') return 'link';
+    if (tag === 'select') return 'combobox';
+    if (tag === 'textarea') return 'textbox';
+    if (tag === 'input') {
+      const type = (el.getAttribute('type') || 'text').toLowerCase();
+      if (type === 'checkbox' || type === 'radio') return type;
+      if (type === 'submit' || type === 'button' || type === 'reset') return 'button';
+      return 'textbox';
+    }
+    return 'button';
+  };
+  const labelFor = (el) => {
+    const root = el.getRootNode();
+    if (el.id) {
+      const l = root.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+      if (l) return l;
+    }
+    return el.closest('label');
+  };
+  const nameOf = (el) => {
+    const aria = el.getAttribute('aria-label');
+    if (aria) return norm(aria);
+    const by = el.getAttribute('aria-labelledby');
+    if (by) {
+      const root = el.getRootNode();
+      const text = norm(by.split(/\\s+/).map((id) => (root.getElementById && root.getElementById(id) || {}).textContent || '').join(' '));
+      if (text) return text;
+    }
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'input' || tag === 'select' || tag === 'textarea') {
+      const l = labelFor(el);
+      if (l) return norm(l.textContent);
+      if (tag === 'input' && /^(submit|button|reset)$/i.test(el.type)) return norm(el.value);
+      return norm(el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('name'));
+    }
+    return norm(el.innerText || el.textContent || el.getAttribute('title') || el.getAttribute('alt'));
+  };
+  const ownText = (node, self, selfLabel) => {
+    const tw = node.ownerDocument.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    const parts = [];
+    for (let n = tw.nextNode(); n; n = tw.nextNode()) {
+      const p = n.parentElement;
+      if (!p || self.contains(p) || (selfLabel && selfLabel.contains(p))) continue;
+      const owner = p.closest(CONTROL);
+      if (owner && node.contains(owner)) continue;
+      if (p.closest('script,style,option')) continue;
+      parts.push(n.nodeValue);
+    }
+    return norm(parts.join(' '));
+  };
+  const contextOf = (el) => {
+    const selfLabel = labelFor(el);
+    let n = el.parentElement;
+    for (let depth = 0; n && depth < 5; depth += 1, n = n.parentElement) {
+      if (n.matches(REGION) || n === n.ownerDocument.body) break;
+      const text = ownText(n, el, selfLabel);
+      if (text) return text;
+    }
+    return '';
+  };
+  const regionOf = (el) => {
+    for (let n = parentOf(el); n; n = parentOf(n)) {
+      if (n.tagName === 'IFRAME') {
+        const title = norm(n.getAttribute('title') || n.getAttribute('name'));
+        if (title) return 'frame "' + title + '"';
+        continue;
+      }
+      if (!n.matches || !n.matches(REGION)) continue;
+      const kind = n.getAttribute('role') || n.tagName.toLowerCase();
+      const head = n.querySelector(':scope > legend, :scope > caption, :scope > h1, :scope > h2, :scope > h3, :scope > h4');
+      const label = norm(n.getAttribute('aria-label') || (head && head.textContent));
+      if (label) return kind + ' "' + label + '"';
+      if (/^(nav|footer|header|dialog)$/.test(kind)) return kind;
+    }
+    return '';
+  };
+  const visible = (el) => {
+    if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) return false;
+    const root = el.getRootNode();
+    const hit = root.elementFromPoint && root.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    if (!hit) return true;
+    if (hit === el || el.contains(hit)) return true;
+    const label = hit.closest && hit.closest('label');
+    return !!(label && (label.contains(el) || label.control === el));
+  };
+  const selectorOf = (el) => {
+    if (el.getRootNode() !== document) return null;
+    let css;
+    if (el.id && document.querySelectorAll('#' + CSS.escape(el.id)).length === 1) {
+      css = '#' + CSS.escape(el.id);
+    } else {
+      const parts = [];
+      for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+        const same = n.parentElement ? [...n.parentElement.children].filter((c) => c.tagName === n.tagName) : [n];
+        parts.unshift(n.tagName.toLowerCase() + ':nth-of-type(' + (same.indexOf(n) + 1) + ')');
+      }
+      css = parts.join(' > ');
+    }
+    return document.querySelectorAll(css).length === 1 ? css : null;
+  };
+  const listed = walk(document, []).filter(visible).map((el) => ({ el, control: {
+    role: roleOf(el),
+    type: el.tagName === 'INPUT' ? (el.getAttribute('type') || 'text').toLowerCase() : '',
+    name: nameOf(el),
+    context: contextOf(el),
+    region: regionOf(el),
+    state: el.disabled ? 'disabled' : (el.type === 'checkbox' || el.type === 'radio') ? (el.checked ? 'checked' : 'unchecked') : '',
+    selector: selectorOf(el),
+  } }));
+`;
+
+/**
+ * Names and neighboring text come back whole. They are what a plan's
+ * fingerprint is hashed from, and two controls that differ only late in a long
+ * name must not share one; only the line shown to the model is shortened.
+ */
+export const ACT_SNAPSHOT_EXPRESSION = `(() => {${SNAPSHOT_BODY}  return listed.map((l) => l.control);
+})()`;
+
+/** Marks the one element an interaction may touch; removed right after it. */
+export const ACT_CLAIM_ATTRIBUTE = "data-attest-act";
+
+/**
+ * Closes the gap between reading the page and acting on it. In one renderer
+ * turn it lists the controls again and marks `expected`'s element with
+ * `nonce`, but only if that element is still at its selector with the same
+ * role, type, name, neighboring text and region (and, for a replay, is still
+ * the only control with that identity). The interaction then targets the
+ * mark, so it can only land on the element that was just checked. Returns
+ * false, having changed nothing, when the page no longer matches.
+ */
+export function actClaimExpression(expected: ActControl, unique: boolean, nonce: string): string {
+  return `(() => {${SNAPSHOT_BODY}  const want = ${JSON.stringify(expected)};
+  const same = listed.filter((l) => ['role', 'type', 'name', 'context', 'region'].every((k) => l.control[k] === want[k]));
+  const here = same.filter((l) => l.control.selector === want.selector);
+  if (here.length !== 1 || (${unique ? "true" : "false"} && same.length !== 1)) return false;
+  here[0].el.setAttribute(${JSON.stringify(ACT_CLAIM_ATTRIBUTE)}, ${JSON.stringify(nonce)});
+  return true;
+})()`;
+}
+
+/**
+ * What a recorded plan is checked against before it is replayed. A digest,
+ * not the text: a control's name or the row beside it can hold user data, and
+ * a plan file is meant to be committed.
+ */
+export function fingerprintOf(control: ActControl): string {
+  return createHash("sha256")
+    .update([control.role, control.type, control.name, control.context, control.region].join("\0"))
+    .digest("hex");
+}
+
+/**
+ * A replayable step. It holds no page text, no instruction text and no typed
+ * value: `valueSpan` is where the value sits inside the instruction, so a
+ * credential passed as a `%variable%` is stored as two offsets into a string
+ * the plan does not contain.
+ */
+export const actPlanSchema = z.strictObject({
+  /** {@link planKey} of the instruction and page path. */
+  key: z.string().regex(/^[0-9a-f]{64}$/),
+  action: z.enum(["click", "fill"]),
+  selector: z.string().min(1),
+  fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+  valueSpan: z.tuple([z.number().int().nonnegative(), z.number().int().nonnegative()]).nullable(),
+});
+export type ActPlan = z.infer<typeof actPlanSchema>;
+
+export function planKey(instruction: string, pathname: string): string {
+  return createHash("sha256").update(`${pathname}\0${instruction}`).digest("hex");
+}
+
+export const actChoiceSchema = z.object({
+  action: z.enum(["click", "fill", "other", "none"]),
+  index: z.number().int(),
+  value: z.string(),
+});
+export type ActChoice = z.infer<typeof actChoiceSchema>;
+
+const CHOICE_SYSTEM = `You choose the one control on a web page that carries out an instruction.
+Each line is a visible control: [index] role "name", then "near:" the text beside it and "in:" the page region it sits in.
+- action "click": press, open, toggle or check that control.
+- action "fill": type "value" into that textbox. Copy the value exactly as the instruction gives it, including any %name% placeholder.
+- action "other": that control is the target but needs something else, such as picking a dropdown option, dragging or scrolling.
+- action "none": no listed control is exactly what the instruction asks for. A control that is merely similar, or the right control for a different item, is NOT a match. Prefer "none" to a guess.`;
+
+function controlLine(control: ActControl, index: number): string {
+  // Shortened for the model only, to bound the prompt; see ACT_SNAPSHOT_EXPRESSION.
+  let line = `[${index}] ${control.role} "${control.name.slice(0, 120)}"`;
+  if (control.state !== "") line += ` (${control.state})`;
+  if (control.context !== "") line += ` — near: ${control.context.slice(0, 80)}`;
+  if (control.region !== "") line += ` — in: ${control.region.slice(0, 120)}`;
+  return line;
+}
+
+export function choiceMessages(
+  instruction: string,
+  controls: readonly ActControl[],
+): { role: "system" | "user"; content: string }[] {
+  return [
+    { role: "system", content: CHOICE_SYSTEM },
+    {
+      role: "user",
+      content: `Instruction: ${instruction}\nControls:\n${controls.map(controlLine).join("\n")}`,
+    },
+  ];
+}
+
+export interface FastActDeps {
+  /** Evaluates {@link ACT_SNAPSHOT_EXPRESSION} in the main frame. */
+  snapshot(): Promise<unknown>;
+  /** One closed-choice model request; the caller accounts for its tokens. */
+  choose(messages: ReturnType<typeof choiceMessages>): Promise<unknown>;
+  /**
+   * Re-checks `expected` against the live page and reserves its element (see
+   * {@link actClaimExpression}). Null, with the page untouched, when the
+   * control is no longer what the snapshot saw. `unique` also requires that no
+   * other control shares its identity.
+   */
+  claim(
+    expected: ActControl,
+    unique: boolean,
+  ): Promise<{ selector: string; release(): Promise<void> } | null>;
+  /** The executor's deterministic click/fill on a selector matching one element. */
+  interact(kind: "click" | "fill", selector: string, value: string | undefined): Promise<void>;
+}
+
+export type FastActOutcome =
+  /** Acted. `plan` is set when the step can be replayed next time. */
+  | { kind: "done"; via: "replay" | "relocated" | "model"; selector: string; plan?: ActPlan }
+  /** No control is exactly the target, or the page changed under the step. Nothing was touched. */
+  | { kind: "refused"; message: string }
+  /** Not a step this path can take. Nothing was touched; Stagehand should run it. */
+  | { kind: "handoff"; reason: string };
+
+function substitute(value: string, variables: Record<string, string> | undefined): string {
+  if (variables === undefined) return value;
+  let out = value;
+  for (const [key, v] of Object.entries(variables)) out = out.split(`%${key}%`).join(v);
+  return out;
+}
+
+const PAGE_CHANGED = "the page changed while the step was being resolved";
+
+/**
+ * Touches the page at most once, and only through `deps.interact` on an
+ * element `deps.claim` has just re-checked.
+ *
+ * A recorded plan is replayed only when exactly one control on the page has
+ * the recorded fingerprint. Whether it sits at the recorded selector or has
+ * moved, it is that control. Two controls with the same identity (identical
+ * rows) are a guess between near-duplicates, and a selector that now points
+ * at something else is a different control: both go back to the model.
+ */
+export async function runFastAct(
+  deps: FastActDeps,
+  input: {
+    instruction: string;
+    pathname: string;
+    variables?: Record<string, string>;
+    plans: ReadonlyMap<string, ActPlan>;
+  },
+): Promise<FastActOutcome> {
+  const parsed = z.array(actControlSchema).safeParse(await deps.snapshot());
+  if (!parsed.success) return { kind: "handoff", reason: "the page snapshot was not readable" };
+  const controls = parsed.data;
+  const key = planKey(input.instruction, input.pathname);
+  const sharing = (fingerprint: string): ActControl[] =>
+    controls.filter((c) => fingerprintOf(c) === fingerprint);
+  const act = async (
+    control: ActControl,
+    unique: boolean,
+    action: "click" | "fill",
+    value: string | undefined,
+  ): Promise<boolean> => {
+    const claimed = await deps.claim(control, unique);
+    if (claimed === null) return false;
+    try {
+      await deps.interact(action, claimed.selector, value);
+    } finally {
+      await claimed.release();
+    }
+    return true;
+  };
+
+  const plan = input.plans.get(key);
+  if (plan !== undefined) {
+    const [target, ...others] = sharing(plan.fingerprint);
+    if (target !== undefined && others.length === 0 && target.selector !== null) {
+      const value =
+        plan.valueSpan === null
+          ? undefined
+          : substitute(
+              input.instruction.slice(plan.valueSpan[0], plan.valueSpan[1]),
+              input.variables,
+            );
+      if (!(await act(target, true, plan.action, value))) {
+        return { kind: "refused", message: PAGE_CHANGED };
+      }
+      return target.selector === plan.selector
+        ? { kind: "done", via: "replay", selector: target.selector }
+        : {
+            kind: "done",
+            via: "relocated",
+            selector: target.selector,
+            plan: { ...plan, selector: target.selector },
+          };
+    }
+  }
+
+  if (controls.length === 0) {
+    return { kind: "refused", message: "no visible control on the page" };
+  }
+  const choice = actChoiceSchema.safeParse(
+    await deps.choose(choiceMessages(input.instruction, controls)),
+  );
+  if (!choice.success) return { kind: "handoff", reason: "the model's choice was not readable" };
+  const { action, index, value } = choice.data;
+  if (action === "none") {
+    return { kind: "refused", message: "no control on the page matches the instruction" };
+  }
+  const control = controls[index];
+  // An index outside the list is the model inventing a control.
+  if (control === undefined) {
+    return { kind: "refused", message: "the model named a control that is not on the page" };
+  }
+  if (action === "other") return { kind: "handoff", reason: "the step needs more than click/fill" };
+  if (control.selector === null) {
+    return { kind: "handoff", reason: "the control is inside a frame or shadow root" };
+  }
+  if (action === "fill" && control.role !== "textbox") {
+    return {
+      kind: "refused",
+      message: "the model asked to type into a control that takes no text",
+    };
+  }
+
+  // A plan is kept only for a control nothing else on the page can be mistaken
+  // for: a replay could not tell its twin apart either.
+  let recordable = sharing(fingerprintOf(control)).length === 1;
+  let valueSpan: ActPlan["valueSpan"] = null;
+  if (action === "fill") {
+    // Only a value found verbatim in the instruction is replayable, and it is
+    // recorded as its position, never as text.
+    const at = value === "" ? -1 : input.instruction.indexOf(value);
+    if (at === -1) recordable = false;
+    else valueSpan = [at, at + value.length];
+  }
+  const typed = action === "fill" ? substitute(value, input.variables) : undefined;
+  if (!(await act(control, false, action, typed))) {
+    return { kind: "refused", message: PAGE_CHANGED };
+  }
+  return {
+    kind: "done",
+    via: "model",
+    selector: control.selector,
+    ...(recordable
+      ? {
+          plan: {
+            key,
+            action,
+            selector: control.selector,
+            fingerprint: fingerprintOf(control),
+            valueSpan,
+          },
+        }
+      : {}),
+  };
+}

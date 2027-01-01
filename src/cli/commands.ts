@@ -55,10 +55,18 @@ import {
 import {
   RUN_EVENTS_FILENAME,
   RUN_REPORT_FILENAME,
+  readRunJournal,
   runReportPath,
   writeCorpusSnapshotFile,
 } from "../events/index.js";
 import { webPlainHttpRefusal, webRealModeRefusal } from "../executors/index.js";
+import {
+  actPlansPathIn,
+  collectActPlans,
+  mergeActPlans,
+  readActPlans,
+  writeActPlans,
+} from "../executors/web-act-plans.js";
 import type { FixtureSnapshot } from "../index.js";
 import type {
   ExpandedRunPlan,
@@ -1346,6 +1354,63 @@ export async function baselineCommand(opts: CommandOptions): Promise<number> {
     );
   }
   return EXIT.USAGE;
+}
+
+/**
+ * `attest plans [<run>]`: records the `act` steps the compact resolver
+ * resolved in a finished run into `<acceptanceRoot>/web-act-plans.json`, which
+ * the next run replays with no model call. Explicit, never a side effect of
+ * `exec`: the file is a reviewed artifact, and only steps that passed inside
+ * scenarios that passed are recorded.
+ */
+export async function plansCommand(opts: CommandOptions): Promise<number> {
+  let loaded: LoadedApp;
+  try {
+    loaded = await loadApp(resolveAppPath(opts.cwd, opts.app));
+  } catch (err) {
+    opts.stderr(`attest plans: ${(err as Error).message}\n`);
+    return EXIT.INFRA;
+  }
+  const { registry, appDir } = loaded;
+  const runsRoot = resolveRunsRoot(opts, registry.config, appDir);
+  const runDir = runDirectoryOperand(opts) ?? resolveRunDirectoryUnderRoot(opts, runsRoot);
+  if (runDir === undefined) {
+    opts.stderr(
+      opts.run === undefined
+        ? `attest plans: no runs found under ${runsRoot}\n`
+        : `attest plans: no run "${opts.run}" — neither ${resolve(opts.cwd, opts.run)} nor ${join(runsRoot, opts.run)} is a run directory\n`,
+    );
+    return EXIT.INFRA;
+  }
+  // The finished report is the finality marker (ADR-007): a run still being
+  // written could yet fail a scenario whose steps look passed so far.
+  if (!existsSync(join(runDir, RUN_REPORT_FILENAME))) {
+    opts.stderr(`attest plans: ${runDir} has no run report; record plans from a finished run\n`);
+    return EXIT.INFRA;
+  }
+  const target = actPlansPathIn(fileURLToPath(registry.config.project.acceptanceRoot));
+  let merged: ReturnType<typeof mergeActPlans>;
+  let collected: ReturnType<typeof collectActPlans>;
+  try {
+    collected = collectActPlans(readRunJournal(join(runDir, RUN_EVENTS_FILENAME)));
+    merged = mergeActPlans(readActPlans(target), collected.plans);
+  } catch (err) {
+    opts.stderr(`attest plans: ${(err as Error).message}\n`);
+    return EXIT.INFRA;
+  }
+  if (merged.added + merged.updated > 0) writeActPlans(target, merged.plans);
+  opts.stdout(
+    `plans ${target}: ${merged.plans.length} recorded (${merged.added} new, ${merged.updated} updated)\n`,
+  );
+  if (collected.fromFailures > 0) {
+    opts.stdout(`  ${collected.fromFailures} left out: their step or scenario did not pass\n`);
+  }
+  if (collected.conflicting > 0) {
+    opts.stdout(
+      `  ${collected.conflicting} left out: the run resolved the same instruction on the same page two ways\n`,
+    );
+  }
+  return EXIT.OK;
 }
 
 /**
