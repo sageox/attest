@@ -7,6 +7,10 @@ export const MODEL = process.env.ACT_SPEED_MODEL ?? "qwen3.8:27b-dflash2-nvfp4";
 const HOST = process.env.OLLAMA_HOST ?? "http://127.0.0.1:11434";
 // Ollama's default context would silently truncate Stagehand's page snapshot.
 const NUM_CTX = 32768;
+// Same cap for every arm. The longest right answer here is a few hundred tokens;
+// a local model that misses its stop token would otherwise generate until the
+// context is full. The cut answer does not parse, so the task counts as wrong.
+const MAX_OUTPUT = 2048;
 
 // `llmMs` is wall time around the request; `promptMs` and `genMs` are Ollama's own
 // split of it into reading the prompt and writing the answer.
@@ -36,7 +40,11 @@ export async function chat({ messages, schema, temperature }) {
       think: false,
       keep_alive: "15m",
       ...(schema === undefined ? {} : { format: schema }),
-      options: { num_ctx: NUM_CTX, ...(temperature === undefined ? {} : { temperature }) },
+      options: {
+        num_ctx: NUM_CTX,
+        num_predict: MAX_OUTPUT,
+        ...(temperature === undefined ? {} : { temperature }),
+      },
     }),
   });
   if (!response.ok) throw new Error(`ollama ${response.status}: ${await response.text()}`);
