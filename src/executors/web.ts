@@ -33,6 +33,7 @@ import {
   ANIMATION_SETTLE_CAP_MS,
   BUSY_SETTLE_CAP_MS,
   LOAD_SETTLE_CAP_MS,
+  NAVIGATION_QUIET_WINDOW_MS,
   NETWORK_QUIET_WINDOW_MS,
   REMOVE_HIGHLIGHT_EXPRESSION,
   RESTORE_OVERLAYS_EXPRESSION,
@@ -42,6 +43,7 @@ import {
   type SettleState,
   WEB_CAPTURE_RESTORE_FAILED,
   WEB_CAPTURE_UNSETTLED,
+  WEB_GOTO_UNSETTLED,
   hideOverlaysExpression,
   highlightCountsFrom,
   highlightExpression,
@@ -1338,8 +1340,12 @@ interface StagehandDriver {
    * means nothing to say; see {@link SESSION_NETWORK_LOG_PATH}.
    */
   networkLog?(): string;
-  /** How long no request has awaited its response, in ms (0 while one does). */
-  networkQuietMs?(): number;
+  /**
+   * How long no request has awaited its response, in ms (0 while one does).
+   * With `since` (a `Date.now()` value), a request that started before it does
+   * not count as awaited.
+   */
+  networkQuietMs?(since?: number): number;
   /**
    * The session's Stagehand token counters, cumulative and not per-call: one
    * call's spend is the difference between two reads ({@link llmUsageDelta}).
@@ -1471,14 +1477,20 @@ async function errorPageCode(page: StagehandDriver["page"], left: number): Promi
 /**
  * A bare `page.goto` returns on the load event, which for an SPA fires before
  * the framework mounts. This adds one retry when goto throws a network-changed
- * error, one retry when it lands on `chrome-error://`, and a capped
- * `networkidle` wait whose timeout is swallowed.
+ * error, one retry when it lands on `chrome-error://`, and a capped wait for
+ * the page to go quiet whose timeout is swallowed.
+ *
+ * `settle` is that wait when the caller has one. Without it the wait is the
+ * browser's own `networkidle`, which Chromium signals at most once per
+ * document and never for a page that fetches after load or holds a stream
+ * open: such a page then costs the whole cap on every navigation.
  */
 export async function stableGoto(
   page: StagehandDriver["page"],
   url: string,
   timeout: number,
-): Promise<void> {
+  settle?: () => Promise<unknown>,
+): Promise<GotoQuiesce> {
   // One deadline for the whole settle, so the retries cannot multiply the
   // caller's budget: every await is bounded by what is left of it.
   const deadline = Date.now() + timeout;
@@ -1508,14 +1520,29 @@ export async function stableGoto(
       );
     }
   }
-  if (page.waitForLoadState !== undefined) {
-    const left = Math.min(NETWORK_IDLE_QUIESCE_MS, deadline - Date.now());
-    if (left > 0) {
-      await withDeadline(page.waitForLoadState("networkidle", left), left, "network quiesce").catch(
-        () => undefined,
-      );
-    }
-  }
+  const wait =
+    settle !== undefined
+      ? settle
+      : page.waitForLoadState !== undefined
+        ? (left: number) => page.waitForLoadState?.("networkidle", left)
+        : undefined;
+  const left = Math.min(NETWORK_IDLE_QUIESCE_MS, deadline - Date.now());
+  if (wait === undefined || left <= 0) return { capped: false, waitedMs: 0, capMs: left };
+  const started = Date.now();
+  // The timeout is swallowed (the navigation itself succeeded) but reported.
+  const capped = await withDeadline(Promise.resolve(wait(left)), left, "page quiesce").then(
+    () => false,
+    () => true,
+  );
+  return { capped, waitedMs: Date.now() - started, capMs: left };
+}
+
+/** How {@link stableGoto}'s wait for a quiet page ended. */
+export interface GotoQuiesce {
+  /** The wait ran out its cap (or failed): the page may still be loading. */
+  capped: boolean;
+  waitedMs: number;
+  capMs: number;
 }
 
 /**
@@ -2088,11 +2115,27 @@ interface SettleOutcome {
   waitedMs: number;
 }
 
+const SETTLE_READ_TIMEOUT_MS = Math.max(LOAD_SETTLE_CAP_MS, BUSY_SETTLE_CAP_MS);
+const SCREENSHOT_SETTLE = { quietWindowMs: NETWORK_QUIET_WINDOW_MS, loadCapMs: LOAD_SETTLE_CAP_MS };
+/**
+ * After a navigation: a first load with a genuine multi-second fetch keeps the
+ * allowance the old `networkidle` wait gave it. It is only ever spent on a
+ * document still loading or a request still awaited; streams, polls and
+ * requests from before the action never hold it.
+ */
+const NAVIGATION_SETTLE = {
+  quietWindowMs: NAVIGATION_QUIET_WINDOW_MS,
+  loadCapMs: NETWORK_IDLE_QUIESCE_MS,
+};
+
 /**
  * A bounded, best-effort wait before an evidence screenshot: document loaded,
  * network quiet, no busy marker, then no finite animation running. Animations
  * get their own cap after the load wait because a fade-in begins only once its
  * content is in. Caps and their tradeoffs are in web-capture.ts.
+ *
+ * `since` is when the action began: a request already in flight then is not
+ * waited for (a long poll, a stream), see `networkQuietMs`.
  *
  * Never a verdict: an unmet condition is reported and the screenshot is taken
  * anyway. `undefined` means the page could not answer at all.
@@ -2101,20 +2144,25 @@ async function settleBeforeCapture(
   driver: StagehandDriver,
   busySelectors: readonly string[],
   signal: AbortSignal,
+  since?: number,
+  // A navigation gets the longer window and load cap a `goto` has always had.
+  { quietWindowMs, loadCapMs }: { quietWindowMs: number; loadCapMs: number } = SCREENSHOT_SETTLE,
 ): Promise<SettleOutcome | undefined> {
   const evaluate = driver.page.evaluate;
   if (evaluate === undefined || signal.aborted) return undefined;
   const expression = settleExpression(busySelectors);
   const started = Date.now();
   const quiet = () =>
-    driver.networkQuietMs === undefined || driver.networkQuietMs() >= NETWORK_QUIET_WINDOW_MS;
+    driver.networkQuietMs === undefined || driver.networkQuietMs(since) >= quietWindowMs;
   // A document being replaced reads as "not ready" and the wait goes on. Any
   // other failure ends it: a read that hangs or errors once will do so again.
   const read = async (until: number): Promise<SettleState | undefined> => {
     try {
       const answer = await withDeadline(
         evaluate.call(driver.page, expression),
-        Math.max(1, until - Date.now()),
+        // One read answers in milliseconds. The longer navigation cap is for a
+        // page that is loading, not for a renderer that has stopped answering.
+        Math.max(1, Math.min(until - Date.now(), SETTLE_READ_TIMEOUT_MS)),
         "capture settle read",
       );
       return settleStateFrom(answer);
@@ -2139,13 +2187,13 @@ async function settleBeforeCapture(
     return { capped, waitedMs: Date.now() - started };
   };
 
-  const loadUntil = started + Math.max(LOAD_SETTLE_CAP_MS, BUSY_SETTLE_CAP_MS);
+  const loadUntil = started + Math.max(loadCapMs, BUSY_SETTLE_CAP_MS);
   let state = await read(loadUntil);
   if (state === undefined) return undefined;
   for (;;) {
     if (signal.aborted) return undefined;
     const elapsed = Date.now() - started;
-    const loading = (!state.ready || !quiet()) && elapsed < LOAD_SETTLE_CAP_MS;
+    const loading = (!state.ready || !quiet()) && elapsed < loadCapMs;
     const busy = state.busy > 0 && elapsed < BUSY_SETTLE_CAP_MS;
     if (!loading && !busy) break;
     await pause(loadUntil);
@@ -2176,6 +2224,8 @@ function realExecute<A extends WebAction>(
   urlObservation?: { condition: ReturnType<typeof parseWaitForURL>; deadline: number },
 ): Promise<ExecutorOutcome<RawOf<A>>> {
   const seq = state.nextSeq();
+  // On the clock the session's network recorder stamps requests with.
+  const began = Date.now();
   const p = action.payload;
   const timeout = (p.timeoutMs as number | null) ?? resolved.defaultTimeoutMs;
   const key = actionKeyOf(action);
@@ -2519,7 +2569,13 @@ function realExecute<A extends WebAction>(
 
   const prepareScreenshot = (): Promise<SettleOutcome | undefined> =>
     preparesScreenshot()
-      ? settleBeforeCapture(driver, resolved.capture.busySelectors, ctx.signal)
+      ? settleBeforeCapture(
+          driver,
+          resolved.capture.busySelectors,
+          ctx.signal,
+          began,
+          action.kind === "goto" ? NAVIGATION_SETTLE : SCREENSHOT_SETTLE,
+        )
       : Promise.resolve(undefined);
 
   const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -3197,8 +3253,32 @@ function realExecute<A extends WebAction>(
         }
         const documents = asked !== undefined ? driver.page.watchDocument?.(asked) : undefined;
         let settledDocument: WebSettledDocument | null = null;
+        let quiesce: GotoQuiesce | undefined;
+        // What the wait left pending when no screenshot follows to report it.
+        let navigated: SettleOutcome | undefined;
         try {
-          await stableGoto(driver.page, key, timeout);
+          quiesce = await stableGoto(
+            driver.page,
+            key,
+            timeout,
+            // Only with both halves: without the session's own network clock
+            // the settle could not tell a loading page from a loaded one.
+            driver.page.evaluate === undefined || driver.networkQuietMs === undefined
+              ? undefined
+              : evidence !== undefined
+                ? // The screenshot's settle runs next, under the overlay sheet, and
+                  // reports its own caps: waiting here too would pay them twice.
+                  () => Promise.resolve()
+                : async () => {
+                    navigated = await settleBeforeCapture(
+                      driver,
+                      resolved.capture.busySelectors,
+                      ctx.signal,
+                      began,
+                      NAVIGATION_SETTLE,
+                    );
+                  },
+          );
           // Read when the goto settles: a later client-side navigation or reload
           // is not this navigation's document.
           settledDocument = documents?.read() ?? null;
@@ -3222,6 +3302,20 @@ function realExecute<A extends WebAction>(
           diagnostics: [
             dispatchDiagnostic(key, "goto", timeout),
             cacheDiagnostic(decide("goto", key, resolved.cacheRoot, true, state)),
+            ...(quiesce?.capped === true || (navigated?.capped.length ?? 0) > 0
+              ? [
+                  {
+                    severity: "info" as const,
+                    code: WEB_GOTO_UNSETTLED,
+                    message: `web goto stopped waiting for the page to go quiet after ${quiesce?.waitedMs ?? 0}ms (cap ${quiesce?.capMs ?? 0}ms${navigated !== undefined && navigated.capped.length > 0 ? `; still pending: ${navigated.capped.join(", ")}` : ""}); the next step starts on a page that may still be loading`,
+                    detail: {
+                      waitedMs: quiesce?.waitedMs ?? 0,
+                      capMs: quiesce?.capMs ?? 0,
+                      capped: [...(navigated?.capped ?? [])],
+                    },
+                  },
+                ]
+              : []),
           ],
           evidence: [],
           subAction: subDetail({ cacheStatus: "bypass" }),

@@ -30,6 +30,7 @@ import {
   RESTORE_OVERLAYS_EXPRESSION,
   WEB_CAPTURE_RESTORE_FAILED,
   WEB_CAPTURE_UNSETTLED,
+  WEB_GOTO_UNSETTLED,
 } from "../../src/executors/web-capture.js";
 import { PAGE_FACTS_EXPRESSION } from "../../src/executors/web-page-facts.js";
 import {
@@ -431,7 +432,7 @@ type FakeDriver = {
   consoleLines?(): readonly string[];
   pageExceptionCount?(): number;
   networkLog?(): string;
-  networkQuietMs?(): number;
+  networkQuietMs?(since?: number): number;
   metrics?(): StagehandTotalsSnapshot | undefined;
 };
 
@@ -476,7 +477,7 @@ function fakeDriver(
     evaluate: NonNullable<FakeDriver["page"]["evaluate"]>;
     pageFacts: NonNullable<FakeDriver["page"]["evaluate"]>;
     capture: NonNullable<FakeDriver["page"]["evaluate"]>;
-    networkQuietMs: () => number;
+    networkQuietMs: (since?: number) => number;
     emulateView: NonNullable<FakeDriver["page"]["emulateView"]>;
   }> = {},
 ): FakeDriver {
@@ -2549,6 +2550,57 @@ describe("web executor — stable navigation", () => {
     const outcome = await exec.execute(webExecutor.actions.goto("https://app.example/"), ctx());
     expect(outcome.status).toBe("completed");
     expect(states).toEqual(["networkidle"]);
+    // The swallowed timeout is reported, so a spent cap never just looks slow.
+    const reported = (outcome.diagnostics ?? []).filter((d) => d.code === WEB_GOTO_UNSETTLED);
+    expect(reported).toHaveLength(1);
+    expect(reported[0]).toMatchObject({ severity: "info" });
+    expect(
+      z
+        .strictObject({
+          waitedMs: z.number().int().nonnegative(),
+          capMs: z.number().int().positive(),
+          capped: z.array(z.string()),
+        })
+        .parse((reported[0] as { detail?: unknown }).detail).capped,
+    ).toEqual([]);
+  });
+
+  it("reportsNothingWhenTheNetworkidleWaitEndsInTime", async () => {
+    const { exec } = await buildReal(fakeDriver({ waitForLoadState: async () => undefined }));
+    const outcome = await exec.execute(webExecutor.actions.goto("https://app.example/"), ctx());
+    expect((outcome.diagnostics ?? []).filter((d) => d.code === WEB_GOTO_UNSETTLED)).toEqual([]);
+  });
+
+  it("neverWaitsOnTheBrowsersNetworkidleWhenTheSessionHasItsOwnNetworkClock", async () => {
+    // Chromium signals `networkIdle` at most once per document and never for a
+    // page that fetches after load, so that wait would spend its whole cap.
+    const states: string[] = [];
+    const asked: (number | undefined)[] = [];
+    const before = Date.now();
+    const { exec } = await buildReal(
+      fakeDriver({
+        waitForLoadState: async (state) => {
+          states.push(state);
+          throw new Error("Timeout 5000ms exceeded waiting for networkidle");
+        },
+        networkQuietMs: (since?: number) => {
+          asked.push(since);
+          return 1_000;
+        },
+        // Every capture expression gets a settled page for an answer.
+        capture: async () => JSON.stringify({ ready: true, busy: 0, animating: 0 }),
+      }),
+    );
+    const outcome = await exec.execute(webExecutor.actions.goto("https://app.example/"), ctx());
+    expect(outcome.status).toBe("completed");
+    expect(states).toEqual([]);
+    expect((outcome.diagnostics ?? []).filter((d) => d.code === WEB_GOTO_UNSETTLED)).toEqual([]);
+    // The settle asks about requests since this action began, not since ever.
+    expect(asked.length).toBeGreaterThan(0);
+    for (const since of asked) {
+      expect(since).toBeGreaterThanOrEqual(before);
+      expect(since).toBeLessThanOrEqual(Date.now());
+    }
   });
 });
 
@@ -7359,10 +7411,11 @@ describe("web executor — settled, overlay-free evidence screenshots", () => {
       name: "a load",
       states: [{ ready: false }],
       quiet: 1_000,
-      capMs: 1_500,
+      // The action is a goto, which keeps the 5 s a navigation has always had.
+      capMs: 5_000,
       capped: ["ready-state"],
     },
-    { name: "the network", states: [{}], quiet: 0, capMs: 1_500, capped: ["network"] },
+    { name: "the network", states: [{}], quiet: 0, capMs: 5_000, capped: ["network"] },
   ] as const)(
     "capsAWaitForNameThatNeverEndsAndRecordsItAsCapturedAnyway ($name)",
     async ({ states, quiet, capMs, capped }) => {

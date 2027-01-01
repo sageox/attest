@@ -6,6 +6,7 @@ import {
   NETWORK_SPAN_CAP,
   type NetworkRecord,
   type NetworkSpanRecord,
+  REPEAT_REQUEST_ANSWERS,
   createNetworkRecorder,
   redactCapturedUrl,
 } from "../../../src/backends/shuru/guest/network-capture.js";
@@ -760,6 +761,147 @@ describe("ambient network capture — the quiet clock", () => {
     expect(r.quietMs()).toBe(0);
     c.advance(1);
     expect(r.quietMs()).toBe(IN_FLIGHT_HORIZON_MS);
+  });
+});
+
+describe("ambient network capture — what never holds the quiet clock", () => {
+  const answer = (r: ReturnType<typeof createNetworkRecorder>, id: string, url: string) =>
+    r.responseReceived({ requestId: id, response: { url, status: 200 } });
+
+  it.each(["EventSource", "WebSocket"])("aStreamNeitherHoldsNorResetsTheClock (%s)", (type) => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    r.requestWillBeSent(request("1", "https://app.example/api/team"));
+    answer(r, "1", "https://app.example/api/team");
+    c.advance(300);
+    r.requestWillBeSent(request("stream", "https://app.example/events", { type }));
+    c.advance(40);
+    // Still open, and the clock reads as if it had never started.
+    expect(r.quietMs()).toBe(340);
+    expect(parseSpans(r.toJsonl()).map((span) => span.requestId)).toEqual(["1", "stream"]);
+  });
+
+  it("anIdenticalRequestThatKeepsAnsweringStopsCountingAsAPoll", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    const poll = "https://app.example/api/status?room=7";
+    for (let i = 0; i < REPEAT_REQUEST_ANSWERS; i++) {
+      r.requestWillBeSent(request(`p${i}`, poll));
+      expect(r.quietMs()).toBe(0);
+      answer(r, `p${i}`, poll);
+      c.advance(200);
+    }
+    r.requestWillBeSent(request("p-next", poll));
+    c.advance(50);
+    expect(r.quietMs()).toBe(250);
+    // The same path with another query is another request, and counts.
+    r.requestWillBeSent(request("other", "https://app.example/api/status?room=8"));
+    expect(r.quietMs()).toBe(0);
+  });
+
+  it("everyDistinctCallToOneUrlHoldsTheClockHoweverManyCameBefore", () => {
+    // GraphQL, tRPC and JSON-RPC send everything to one URL: only the body
+    // tells a fifth, different query from a poll.
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    const url = "https://app.example/graphql";
+    const post = (id: string, query: string) =>
+      request(id, url, {
+        request: { method: "POST", url, postData: JSON.stringify({ query }), hasPostData: true },
+      });
+    for (let i = 1; i <= 5; i++) {
+      r.requestWillBeSent(post(`q${i}`, `query Q${i} { item${i} }`));
+      c.advance(50);
+      expect(r.quietMs()).toBe(0);
+      answer(r, `q${i}`, url);
+    }
+    // The identical body, repeated, is a poll from its fourth send on.
+    for (let i = 0; i < REPEAT_REQUEST_ANSWERS; i++) {
+      r.requestWillBeSent(post(`same${i}`, "query Unread { count }"));
+      expect(r.quietMs()).toBe(0);
+      answer(r, `same${i}`, url);
+    }
+    c.advance(70);
+    r.requestWillBeSent(post("same-next", "query Unread { count }"));
+    expect(r.quietMs()).toBe(70);
+  });
+
+  it("aPostWhoseBodyTheEventDidNotCarryIsNeverTakenForAPoll", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    const url = "https://app.example/rpc";
+    for (let i = 0; i < REPEAT_REQUEST_ANSWERS + 2; i++) {
+      r.requestWillBeSent(
+        request(`big${i}`, url, { request: { method: "POST", url, hasPostData: true } }),
+      );
+      c.advance(40);
+      expect(r.quietMs()).toBe(0);
+      answer(r, `big${i}`, url);
+    }
+  });
+
+  it("theBodyOfACountedRequestIsNeverWrittenToTheLog", () => {
+    const r = createNetworkRecorder();
+    const url = "https://app.example/graphql";
+    r.requestWillBeSent(
+      request("q", url, {
+        request: { method: "POST", url, postData: '{"query":"SEEKRIT-BODY"}', hasPostData: true },
+      }),
+    );
+    expect(r.toJsonl()).not.toContain("SEEKRIT-BODY");
+  });
+
+  it("aShortChainToOneEndpointStillHoldsTheClockOnEveryLeg", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    for (let i = 0; i < REPEAT_REQUEST_ANSWERS; i++) {
+      r.requestWillBeSent(request(`c${i}`, "https://app.example/api/page"));
+      c.advance(100);
+      expect(r.quietMs()).toBe(0);
+      answer(r, `c${i}`, "https://app.example/api/page");
+    }
+  });
+
+  it("aRequestInFlightBeforeTheActionBeganDoesNotHoldItsClock", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    r.requestWillBeSent(request("long-poll", "https://app.example/hmr"));
+    c.advance(500);
+    const began = c.now();
+    c.advance(20);
+    expect(r.quietMs()).toBe(0);
+    expect(r.quietMs(began)).toBe(520);
+    // One the action caused does hold it.
+    r.requestWillBeSent(request("mine", "https://app.example/api/save"));
+    expect(r.quietMs(began)).toBe(0);
+  });
+
+  it("aNavigationOfThePageForgetsWhatTheOldDocumentAwaitedAndItsPolls", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now, mainFrameId: () => "main" });
+    const poll = "https://app.example/api/status";
+    for (let i = 0; i < REPEAT_REQUEST_ANSWERS; i++) {
+      r.requestWillBeSent(request(`p${i}`, poll));
+      answer(r, `p${i}`, poll);
+    }
+    // Never answered and never reported failed: the old document's request.
+    r.requestWillBeSent(request("orphan", "https://app.example/api/slow"));
+    c.advance(100);
+    // An iframe's document is not the page navigating.
+    r.requestWillBeSent(
+      request("frame", "https://ads.example/", { type: "Document", frameId: "child" }),
+    );
+    answer(r, "frame", "https://ads.example/");
+    expect(r.quietMs()).toBe(0);
+    r.requestWillBeSent(
+      request("nav", "https://app.example/next", { type: "Document", frameId: "main" }),
+    );
+    answer(r, "nav", "https://app.example/next");
+    c.advance(300);
+    expect(r.quietMs()).toBe(300);
+    // The new document's first call to the old poll endpoint counts again.
+    r.requestWillBeSent(request("fresh", poll));
+    expect(r.quietMs()).toBe(0);
   });
 });
 

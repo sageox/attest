@@ -15,6 +15,8 @@
  * connection.
  */
 
+import { createHash } from "node:crypto";
+
 /**
  * Distinct requests retained for the session. A single real step has fired 168
  * requests, so 2000 fits a real storm whole.
@@ -32,6 +34,25 @@ export const NETWORK_SPAN_CAP = 2000;
  * still waiting to paint from.
  */
 export const IN_FLIGHT_HORIZON_MS = 10_000;
+
+/**
+ * A request identical to one that has already answered this many times in the
+ * current document is a poll, and no longer holds or resets
+ * {@link NetworkRecorder.quietMs}: an app polling every 200 ms is never quiet,
+ * so every screenshot would otherwise wait out its full settle cap.
+ *
+ * Identical means method, full URL and body. Anything looser would ignore real
+ * work: an app that sends every call to one URL (GraphQL, tRPC, JSON-RPC)
+ * differs only in the body. A poll whose query or body changes each time (a
+ * cursor, a timestamp) therefore still counts, and still costs the wait.
+ */
+export const REPEAT_REQUEST_ANSWERS = 3;
+
+/** Streams stay open for the life of the page; nothing on screen waits on them. */
+const STREAM_RESOURCE_TYPES = new Set(["EventSource", "WebSocket"]);
+
+/** Bound on the requests counted per document; past it, new ones just never read as polls. */
+const REPEAT_COUNT_CAP = 512;
 
 /**
  * One completed leg of a followed redirect chain. Chromium reports a followed
@@ -176,8 +197,13 @@ export interface NetworkRecorder {
    * How long, in ms, no request has been awaiting its response: 0 while one
    * is, `Infinity` before the first request. The web executor waits on it
    * before an evidence screenshot so a capture does not land mid-fetch.
+   *
+   * Streams and polls ({@link REPEAT_REQUEST_ANSWERS}) never count. With
+   * `since` (a timestamp on the recorder's clock), a request that started
+   * before it does not hold the clock at zero: it was in flight before the
+   * action began, so the action's screenshot does not depend on it.
    */
-  quietMs(): number;
+  quietMs(since?: number): number;
   /**
    * The count of document, XHR and fetch requests seen so far. Never reset, so
    * two reads bracket the requests one action caused ({@link requestsSince}).
@@ -375,6 +401,11 @@ export interface NetworkRecorderOptions {
    * control inventory reads it, so a suite without `browser.runOn` leaves it off.
    */
   trackSent?: boolean;
+  /**
+   * The page's current main frame, so the recorder can tell a navigation of
+   * the page from an iframe's. Without it no request reads as one.
+   */
+  mainFrameId?: () => string | undefined;
 }
 
 /** Builds the session's network recorder. Pure: no I/O, no CDP, no listeners. */
@@ -388,6 +419,39 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
   const startedMs = new Map<string, number>();
   /** When a request last started or settled; the quiet clock counts from it. */
   let lastActivityMs = Number.NEGATIVE_INFINITY;
+  /** In-flight requests that count for the quiet clock: key → start and identity. */
+  const holding = new Map<string, { started: number; identity: string | undefined }>();
+  /** Answers per request identity in the current main document; see REPEAT_REQUEST_ANSWERS. */
+  const answers = new Map<string, number>();
+  /**
+   * A digest, so neither a token-bearing URL nor a body outlives its event in
+   * memory, and neither is ever logged. `undefined` when the event did not
+   * carry the body it says the request has (Chromium omits a large one): such
+   * a request cannot be told from a different one, so it is never a poll.
+   */
+  const identityOf = (
+    method: string | undefined,
+    request: { url?: unknown; postData?: unknown; hasPostData?: unknown },
+  ): string | undefined => {
+    if (typeof request.url !== "string") return undefined;
+    const body = typeof request.postData === "string" ? request.postData : undefined;
+    if (body === undefined && request.hasPostData === true) return undefined;
+    return createHash("sha256")
+      .update(`${method ?? "GET"}\n${request.url}\n`)
+      .update(body ?? "")
+      .digest("base64");
+  };
+  /** Ends a counted request and moves the quiet clock. No-op for one that never counted. */
+  const settleHeld = (key: string, at: number): void => {
+    const held = holding.get(key);
+    if (held === undefined) return;
+    holding.delete(key);
+    lastActivityMs = at;
+    if (held.identity === undefined) return;
+    const seen = answers.get(held.identity);
+    if (seen !== undefined || answers.size < REPEAT_COUNT_CAP)
+      answers.set(held.identity, (seen ?? 0) + 1);
+  };
   /**
    * Tombstones for requests the cap already evicted. Re-admitting one from its
    * own later response would evict a live span to make room and count that too,
@@ -461,6 +525,7 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
       if (oldest !== undefined) {
         spans.delete(oldest);
         startedMs.delete(oldest);
+        holding.delete(oldest);
         rememberEvicted(oldest);
         dropped += 1;
       }
@@ -614,8 +679,15 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
       try {
         const p = params as {
           requestId?: unknown;
-          request?: { method?: unknown; url?: unknown; postData?: unknown; headers?: unknown };
+          request?: {
+            method?: unknown;
+            url?: unknown;
+            postData?: unknown;
+            hasPostData?: unknown;
+            headers?: unknown;
+          };
           type?: unknown;
+          frameId?: unknown;
           redirectResponse?: unknown;
         };
         const requestId = p?.requestId;
@@ -626,8 +698,29 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
         const method = typeof request.method === "string" ? request.method : undefined;
         if (typeof request.url === "string") noteSent(method, request.url, p.type, request);
         const url = typeof request.url === "string" ? redactCapturedUrl(request.url) : "";
-        lastActivityMs = now();
-        startedMs.set(key, lastActivityMs);
+        const startedAt = now();
+        startedMs.set(key, startedAt);
+        if (
+          source === undefined &&
+          p.type === "Document" &&
+          typeof p.frameId === "string" &&
+          p.frameId === opts.mainFrameId?.()
+        ) {
+          // The page is navigating: what the old document still awaited will
+          // never be drawn, and Chromium does not always report those requests
+          // as failed, so they would hold the new page's quiet clock at zero.
+          holding.clear();
+          answers.clear();
+        }
+        const identity = identityOf(method, request);
+        const stream = typeof p.type === "string" && STREAM_RESOURCE_TYPES.has(p.type);
+        const poll =
+          identity !== undefined && (answers.get(identity) ?? 0) >= REPEAT_REQUEST_ANSWERS;
+        if (stream || poll) holding.delete(key);
+        else {
+          holding.set(key, { started: startedAt, identity });
+          lastActivityMs = startedAt;
+        }
         const existing = spans.get(key);
         if (existing !== undefined) {
           // The same requestId fires again on a redirect hop. Record the leg that
@@ -703,9 +796,10 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
           span.fromCache = true;
         }
         const started = startedMs.get(key);
-        lastActivityMs = now();
+        const answeredAt = now();
+        settleHeld(key, answeredAt);
         if (started !== undefined) {
-          span.durationMs = lastActivityMs - started;
+          span.durationMs = answeredAt - started;
           startedMs.delete(key);
         }
         const status = span.status;
@@ -735,7 +829,7 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
         if (span === undefined) return;
         noteSpanSource(source);
         startedMs.delete(key);
-        lastActivityMs = now();
+        settleHeld(key, now());
         span.failed = true;
         span.errorText = typeof p.errorText === "string" ? p.errorText : "unknown";
         span.outcome = "failed";
@@ -762,9 +856,10 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
       childrenSeen.add(targetId);
     },
 
-    quietMs() {
+    quietMs(since) {
       const at = now();
-      for (const started of startedMs.values()) {
+      for (const { started } of holding.values()) {
+        if (since !== undefined && started < since) continue;
         if (at - started < IN_FLIGHT_HORIZON_MS) return 0;
       }
       return Math.max(0, at - lastActivityMs);

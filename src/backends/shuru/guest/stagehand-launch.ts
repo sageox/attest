@@ -998,7 +998,10 @@ export function driverHandleFor(
   // over Stagehand's own page (narrowed to the members used here).
   const pinned = page as unknown as StagehandPage;
   const ring = createConsoleRing();
-  const network = createNetworkRecorder({ trackSent: options?.inventory === true });
+  const network = createNetworkRecorder({
+    trackSent: options?.inventory === true,
+    mainFrameId: () => page.mainFrameId?.(),
+  });
   const responses = createResponseWatch();
   const session = mainFrameSessionOf(page);
   attachConsoleCapture(page, ring, session);
@@ -1259,7 +1262,7 @@ export function driverHandleFor(
     consoleLines: () => ring.lines(),
     pageExceptionCount: () => ring.exceptions(),
     networkLog: () => network.toJsonl(),
-    networkQuietMs: () => network.quietMs(),
+    networkQuietMs: (since?: number) => network.quietMs(since),
     // The screen executor's renderer (executors/screen.ts ScreenRenderer).
     ...(stagehand.context !== undefined
       ? {
