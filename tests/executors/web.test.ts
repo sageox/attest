@@ -3605,6 +3605,101 @@ describe("web executor — waitFor gone condition", () => {
     }
   });
 
+  describe("the compact act and extract path keeps the step's own timeout", () => {
+    const control = {
+      role: "button",
+      type: "",
+      name: "Save",
+      context: "",
+      region: "",
+      state: "",
+      selector: "#save",
+    };
+    // A page with one Save button: the snapshot lists it, the claim accepts it.
+    const evaluate = (async (expression: string) => {
+      if (expression.includes("setAttribute(")) return true;
+      if (expression.includes("listed.map")) return [control];
+      if (expression.includes("opaque")) return { text: "Total 5", opaque: false };
+      return undefined;
+    }) as NonNullable<FakeDriver["page"]["evaluate"]>;
+
+    async function compact(choose: () => Promise<unknown>) {
+      const clicks: string[] = [];
+      const handedOff: (number | undefined)[] = [];
+      const driver = {
+        ...fakeDriver({
+          evaluate,
+          interact: async (kind) => {
+            clicks.push(kind);
+          },
+          act: async (_instruction, opts) => {
+            handedOff.push(opts?.timeout);
+            return { success: true, message: "", actionDescription: "", actions: [] };
+          },
+        }),
+        choose,
+      };
+      const { exec } = await buildReal(driver as FakeDriver, { act: { resolver: "compact" } });
+      return { exec, clicks, handedOff };
+    }
+
+    it("clicksTheChosenControlOnce: the harness reaches the compact path", async () => {
+      const { exec, clicks, handedOff } = await compact(async () => ({
+        action: "click",
+        index: 0,
+        value: "",
+      }));
+      const outcome = await exec.execute(webExecutor.actions.act("Save it"), ctx());
+      expect(outcome.status).toBe("completed");
+      expect(clicks).toEqual(["click"]);
+      expect(handedOff).toEqual([]);
+    });
+
+    it("anActWhoseModelStallsTimesOutAndItsLateAnswerClicksNothing", async () => {
+      let answer: (value: unknown) => void = () => undefined;
+      const { exec, clicks } = await compact(
+        () =>
+          new Promise((resolve) => {
+            answer = resolve;
+          }),
+      );
+      const outcome = await exec.execute(
+        webExecutor.actions.act({ instruction: "Save it", timeoutMs: 200 }),
+        ctx(),
+      );
+      expect(outcome.status).toBe("timeout");
+      answer({ action: "click", index: 0, value: "" });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(clicks).toEqual([]);
+    }, 5_000);
+
+    it("anExtractWhoseModelStallsTimesOut", async () => {
+      const { exec } = await compact(() => new Promise(() => undefined));
+      const outcome = await exec.execute(
+        webExecutor.actions.extract("the total", {
+          schema: { type: "object", properties: { total: { type: "string" } } },
+          timeoutMs: 200,
+        }),
+        ctx(),
+      );
+      expect(outcome.status).toBe("timeout");
+    }, 5_000);
+
+    it("aHandoffToStagehandGetsOnlyTheTimeThatIsLeft", async () => {
+      const { exec, handedOff } = await compact(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        return { action: "other", index: 0, value: "" };
+      });
+      await exec.execute(
+        webExecutor.actions.act({ instruction: "Save it", timeoutMs: 2_000 }),
+        ctx(),
+      );
+      expect(handedOff).toHaveLength(1);
+      expect(handedOff[0]).toBeGreaterThan(0);
+      expect(handedOff[0]).toBeLessThanOrEqual(1_710);
+    }, 5_000);
+  });
+
   it("aTextWaitSurvivesTheDocumentBeingReplacedMidWait", async () => {
     vi.useFakeTimers();
     try {

@@ -1443,6 +1443,31 @@ export function withDeadline<T>(op: Promise<T>, ms: number, what: string): Promi
   });
 }
 
+/**
+ * One step's time, shared by everything the compact path does in it. Nothing
+ * below it has a limit of its own: a model that never stops generating would
+ * otherwise hold the step until the whole invocation is killed. A part that
+ * runs out rejects, so a late model answer is dropped before it can click.
+ */
+function stepBudget(timeoutMs: number, what: string) {
+  const deadline = Date.now() + timeoutMs;
+  // At least 1: a zero timeout means "no limit" to some callees.
+  const left = () => Math.max(1, deadline - Date.now());
+  return {
+    left,
+    within: async <T>(op: Promise<T>): Promise<T> => {
+      try {
+        return await withDeadline(op, left(), what);
+      } catch (error) {
+        // An interaction cut off by its own signal at the deadline says
+        // "aborted"; the step ran out of time and must say so.
+        if (Date.now() >= deadline) throw new Error(`${what} timed out after ${timeoutMs}ms`);
+        throw error;
+      }
+    },
+  };
+}
+
 function looksLikeNetworkChanged(error: unknown): boolean {
   return (
     error instanceof Error &&
@@ -3461,10 +3486,11 @@ function realExecute<A extends WebAction>(
         const ap = action.payload as WebActPayload;
         let fast: FastActOutcome | undefined;
         const r = await meterLlm(async (): Promise<ActResult> => {
-          const viaStagehand = () =>
+          const budget = stepBudget(timeout, "web act");
+          const viaStagehand = (left = timeout) =>
             driver.act(ap.instruction, {
               ...(ap.variables !== null ? { variables: ap.variables } : {}),
-              timeout,
+              timeout: left,
             });
           const { evaluate, interact } = driver.page;
           const choose = driver.choose;
@@ -3487,14 +3513,13 @@ function realExecute<A extends WebAction>(
           }
           fast = await runFastAct(
             {
-              snapshot: () => evaluate.call(driver.page, ACT_SNAPSHOT_EXPRESSION),
-              choose: (messages) => choose.call(driver, messages),
+              snapshot: () => budget.within(evaluate.call(driver.page, ACT_SNAPSHOT_EXPRESSION)),
+              choose: (messages) => budget.within(choose.call(driver, messages)),
               claim: async (expected, unique) => {
                 const nonce = randomUUID();
                 const selector = `[${ACT_CLAIM_ATTRIBUTE}="${nonce}"]`;
-                const held = await evaluate.call(
-                  driver.page,
-                  actClaimExpression(expected, unique, nonce),
+                const held = await budget.within(
+                  evaluate.call(driver.page, actClaimExpression(expected, unique, nonce)),
                 );
                 if (held !== true) return null;
                 return {
@@ -3513,7 +3538,15 @@ function realExecute<A extends WebAction>(
                 };
               },
               interact: (kind, selector, value) =>
-                interact.call(driver.page, kind, selector, value, ctx.signal),
+                budget.within(
+                  interact.call(
+                    driver.page,
+                    kind,
+                    selector,
+                    value,
+                    AbortSignal.any([ctx.signal, AbortSignal.timeout(budget.left())]),
+                  ),
+                ),
             },
             {
               instruction: ap.instruction,
@@ -3522,7 +3555,7 @@ function realExecute<A extends WebAction>(
               plans: state.actPlans,
             },
           );
-          if (fast.kind === "handoff") return viaStagehand();
+          if (fast.kind === "handoff") return viaStagehand(budget.left());
           if (fast.kind === "refused") {
             return {
               success: false,
@@ -3597,9 +3630,10 @@ function realExecute<A extends WebAction>(
       let fastExtractFailure: string | undefined;
       const extracted = await meterLlm(async () => {
         try {
-          const viaStagehand = () =>
+          const budget = stepBudget(timeout, "web extract");
+          const viaStagehand = (left = timeout) =>
             driver.extract(ep.query, {
-              timeout,
+              timeout: left,
               ...(schema === undefined ? {} : { schema }),
             });
           const { evaluate } = driver.page;
@@ -3616,12 +3650,13 @@ function realExecute<A extends WebAction>(
           }
           const fast = await runFastExtract(
             {
-              pageText: () => evaluate.call(driver.page, EXTRACT_TEXT_EXPRESSION),
-              ask: (messages, replySchema) => choose.call(driver, messages, replySchema),
+              pageText: () => budget.within(evaluate.call(driver.page, EXTRACT_TEXT_EXPRESSION)),
+              ask: (messages, replySchema) =>
+                budget.within(choose.call(driver, messages, replySchema)),
             },
             { query: ep.query, schema },
           );
-          if (fast.kind === "handoff") return await viaStagehand();
+          if (fast.kind === "handoff") return await viaStagehand(budget.left());
           if (fast.kind === "done") return fast.data;
           if (fast.kind === "failed") fastExtractFailure = fast.message;
           // A schema that allows null gets null for a missing value; any
