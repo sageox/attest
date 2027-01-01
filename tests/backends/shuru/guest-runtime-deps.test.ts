@@ -7,6 +7,7 @@ import {
   GUEST_BROWSER_RUNTIME_DEPENDENCIES,
   GUEST_FRAMEWORK_API_DEPENDENCIES,
   GUEST_RUNTIME_DEPENDENCIES,
+  GUEST_STAGEHAND_SUBPATH_EXPORTS,
   GUEST_UNSTAGED_OPTIONAL_IMPORTS,
 } from "../../../src/backends/shuru/staging.js";
 import { importSpecifiers } from "../../helpers/source-scan.js";
@@ -30,9 +31,12 @@ function runtimeBareSpecifiers(
   specifiers: Set<string>;
   visited: number;
   unresolved: string[];
+  subpaths: Set<string>;
 } {
   const seen = new Set<string>();
   const bare = new Set<string>();
+  // Bare specifiers that name a file inside a package, kept whole.
+  const subpaths = new Set<string>();
   const unresolved: string[] = [];
   const stack: Array<{ file: string; via: string }> = [{ file: entryAbs, via: "<entry>" }];
   while (stack.length > 0) {
@@ -58,11 +62,15 @@ function runtimeBareSpecifiers(
         });
       } else if (!spec.startsWith("node:")) {
         // Exported subpaths share their package's closure.
-        bare.add(spec.startsWith("@") ? spec.split("/").slice(0, 2).join("/") : spec.split("/")[0]);
+        const name = spec.startsWith("@")
+          ? spec.split("/").slice(0, 2).join("/")
+          : spec.split("/")[0];
+        bare.add(name);
+        if (spec !== name) subpaths.add(spec);
       }
     }
   }
-  return { specifiers: bare, visited: seen.size, unresolved };
+  return { specifiers: bare, visited: seen.size, unresolved, subpaths };
 }
 
 describe("the guest daemon's runtime dependencies are all staged", () => {
@@ -79,6 +87,19 @@ describe("the guest daemon's runtime dependencies are all staged", () => {
         ...GUEST_UNSTAGED_OPTIONAL_IMPORTS,
       ].sort(),
     );
+  });
+
+  it("everyStagehandSubpathTheGuestImportsIsMappedInTheBundledPackage", () => {
+    // The bundled Stagehand is one file: a subpath the staged package.json does
+    // not map fails as module-not-found inside the VM only.
+    const { subpaths } = runtimeBareSpecifiers(ENTRY, { includeDynamic: true });
+    const stagehand = "@browserbasehq/stagehand/";
+    expect(
+      [...subpaths]
+        .filter((spec) => spec.startsWith(stagehand))
+        .map((spec) => spec.slice(stagehand.length))
+        .sort(),
+    ).toEqual(Object.keys(GUEST_STAGEHAND_SUBPATH_EXPORTS).sort());
   });
 
   it("everySpecifierAlwaysLoadedAtDaemonBootIsInTheAlwaysStagedList", () => {

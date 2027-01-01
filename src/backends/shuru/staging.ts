@@ -84,6 +84,30 @@ export const GUEST_BROWSER_RUNTIME_DEPENDENCIES = [
 ] as const;
 
 /**
+ * The Stagehand modules the guest imports besides the package's root entry,
+ * each for the one export named here. A one-file bundle has no such paths, so
+ * the staged package maps each to a re-export of the bundle's own copy (one
+ * class identity either way). `guest-runtime-deps.test.ts` fails on a subpath
+ * import this does not list.
+ */
+export const GUEST_STAGEHAND_SUBPATH_EXPORTS = Object.freeze({
+  "lib/v3/understudy/frame.js": "Frame",
+  "lib/v3/understudy/locator.js": "Locator",
+} as const);
+
+/**
+ * `off` stages the browser dependencies as a copied package closure instead of
+ * one bundled file each. The escape hatch for a Stagehand release the bundler
+ * cannot follow; the closure is about 5,000 more files to copy and to import
+ * across the VM's file share.
+ */
+export const GUEST_BUNDLE_ENV = "ATTEST_GUEST_BUNDLE";
+
+function guestBundleRequested(): boolean {
+  return process.env[GUEST_BUNDLE_ENV] !== "off";
+}
+
+/**
  * What the framework's public entry (`@sageox/attest`) statically imports
  * beyond {@link GUEST_RUNTIME_DEPENDENCIES}. An executor package imports that
  * entry at runtime, so these are staged only into a runtime that carries one.
@@ -254,7 +278,10 @@ type RuntimeVariant = "lean" | "browser";
  * never share a runtime stocked for the other.
  */
 function runtimeKey(variant: RuntimeVariant, packages: readonly ExecutorPackage[]): string {
-  return packages.length === 0 ? variant : `${variant}+${executorPackagesDigest(packages)}`;
+  // The two browser layouts never share a tree, so a change of
+  // GUEST_BUNDLE_ENV inside one process stages the other beside it.
+  const layout = variant === "browser" && !guestBundleRequested() ? "browser-closure" : variant;
+  return packages.length === 0 ? layout : `${layout}+${executorPackagesDigest(packages)}`;
 }
 
 /**
@@ -546,9 +573,13 @@ function stageGuestDependencies(
   realBrowser: boolean,
   frameworkApi: boolean,
 ): void {
+  // Bundled first: when no bundler can be loaded the browser dependencies
+  // join the copied closure below, which is slower and otherwise the same.
+  const browserBundled =
+    realBrowser && guestBundleRequested() && bundleBrowserDependencies(destNodeModules);
   const entries = [
     ...GUEST_RUNTIME_DEPENDENCIES,
-    ...(realBrowser ? GUEST_BROWSER_RUNTIME_DEPENDENCIES : []),
+    ...(realBrowser && !browserBundled ? GUEST_BROWSER_RUNTIME_DEPENDENCIES : []),
     ...(frameworkApi ? GUEST_FRAMEWORK_API_DEPENDENCIES : []),
   ];
   const closure = walkPackageClosure(
@@ -581,6 +612,111 @@ function stageGuestDependencies(
       rmSync(join(target, "dist", "esm", "tests"), { recursive: true, force: true });
     }
   }
+}
+
+/**
+ * In an ESM bundle a bundled CommonJS module reaches Node's builtins through
+ * `require`, which an ES module does not have.
+ */
+const BUNDLE_REQUIRE_BANNER =
+  'import { createRequire as __attestCreateRequire } from "node:module";\nconst require = __attestCreateRequire(import.meta.url);';
+
+/**
+ * Stages each of {@link GUEST_BROWSER_RUNTIME_DEPENDENCIES} as one bundled ES
+ * module under its own package name, built from the installed tree (so the
+ * host's lockfile stays the version authority) and never published. The
+ * copied closure is about 5,000 files: copying them dominated staging, and the
+ * guest read each one across the VM's file share to import Stagehand.
+ *
+ * `zod` stays outside the bundle and is staged once as a package: the daemon
+ * and Stagehand must share one copy, or neither recognises the other's
+ * schemas. {@link GUEST_CLOSURE_RULES.excluded} stay outside for the reasons
+ * given there.
+ *
+ * Returns false when no bundler can be loaded, so the caller copies the
+ * closure instead. A bundler that loads and then fails is a refusal: falling
+ * back silently would hide the slow path behind a run that still passes.
+ */
+function bundleBrowserDependencies(destNodeModules: string): boolean {
+  let esbuild: typeof import("esbuild");
+  try {
+    esbuild = require("esbuild") as typeof import("esbuild");
+  } catch {
+    return false;
+  }
+  // Resolved from this module, like `packageRoot`, so the bundle holds exactly
+  // the versions the closure copy would have staged.
+  const resolveDir = dirname(fileURLToPath(import.meta.url));
+  const bundle = (name: string, source: string): void => {
+    const target = join(destNodeModules, ...name.split("/"));
+    mkdirSync(target, { recursive: true });
+    try {
+      esbuild.buildSync({
+        stdin: { contents: source, resolveDir, loader: "js" },
+        outfile: join(target, "index.mjs"),
+        bundle: true,
+        platform: "node",
+        format: "esm",
+        // The base image's Node line (scripts/attest-base/node-version.env).
+        target: "node22",
+        external: ["zod", ...GUEST_CLOSURE_RULES.excluded],
+        banner: { js: BUNDLE_REQUIRE_BANNER },
+        logLevel: "silent",
+      });
+    } catch (err) {
+      throw stagingOffense(
+        `could not bundle guest runtime dependency "${name}" for the session: ${err instanceof Error ? err.message : String(err)}. remedy: set ${GUEST_BUNDLE_ENV}=off to stage it as a copied package closure instead, and report this.`,
+        name,
+      );
+    }
+  };
+  for (const name of GUEST_BROWSER_RUNTIME_DEPENDENCIES) {
+    const subpaths = name === "@browserbasehq/stagehand" ? GUEST_STAGEHAND_SUBPATH_EXPORTS : {};
+    const reexports = Object.entries(subpaths).map(([subpath, exported], index) => ({
+      subpath,
+      exported,
+      alias: `__attest_${exported}_${index}`,
+      file: `subpath-${index}.mjs`,
+    }));
+    bundle(
+      name,
+      [
+        `export * from ${JSON.stringify(name)};`,
+        ...reexports.map(
+          (r) =>
+            `export { ${r.exported} as ${r.alias} } from ${JSON.stringify(`${name}/${r.subpath}`)};`,
+        ),
+      ].join("\n"),
+    );
+    const target = join(destNodeModules, ...name.split("/"));
+    for (const r of reexports) {
+      writeFileSync(
+        join(target, r.file),
+        `export { ${r.alias} as ${r.exported} } from "./index.mjs";\n`,
+      );
+    }
+    const installed = JSON.parse(
+      readFileSync(join(realpathSync(packageRoot(name)), "package.json"), "utf8"),
+    ) as { version?: string };
+    writeFileSync(
+      join(target, "package.json"),
+      `${JSON.stringify(
+        {
+          name,
+          // The installed version, so a guest stack trace still says which one.
+          ...(installed.version !== undefined ? { version: installed.version } : {}),
+          type: "module",
+          exports: {
+            ".": "./index.mjs",
+            ...Object.fromEntries(reexports.map((r) => [`./${r.subpath}`, `./${r.file}`])),
+          },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+  }
+  return true;
 }
 
 function closureEdgesOf(manifest: PackageManifest): { name: string; required: boolean }[] {

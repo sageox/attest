@@ -11,12 +11,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { pathToFileURL } from "node:url";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { GUEST_FIXTURES_DIR } from "../../../src/backends/shuru/config.js";
 // Imported from the module, not the entry point: `stageSession` is not
 // published.
 import {
+  GUEST_BUNDLE_ENV,
   GUEST_CLOSURE_RULES,
+  GUEST_STAGEHAND_SUBPATH_EXPORTS,
   discardSharedStaging,
   discardStagedSessions,
   stageSession,
@@ -534,7 +537,105 @@ describe("reclaiming the staging trees interrupted runs left behind", () => {
   });
 });
 
+describe("staging the browser dependencies as one bundled file each", () => {
+  function countFiles(dir: string): number {
+    let count = 0;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      count += entry.isDirectory() ? countFiles(join(dir, entry.name)) : 1;
+    }
+    return count;
+  }
+
+  it("stagesStagehandAndToughCookieAsSingleFilesAndNoneOfTheirClosure", () => {
+    const nm = join(stage(BUNDLE_FILES, true).runtimeDir, "node_modules");
+    for (const name of ["@browserbasehq/stagehand", "tough-cookie"]) {
+      const dir = join(nm, ...name.split("/"));
+      expect(existsSync(join(dir, "index.mjs"))).toBe(true);
+      expect(existsSync(join(dir, "dist"))).toBe(false);
+      expect(existsSync(join(dir, "node_modules"))).toBe(false);
+    }
+    // Inside the bundle now, so a second copy beside it would never be read.
+    expect(existsSync(join(nm, "@ai-sdk"))).toBe(false);
+    expect(existsSync(join(nm, "chrome-launcher"))).toBe(false);
+    // Two files per mapped subpath plus the bundle and its manifest.
+    expect(countFiles(join(nm, "@browserbasehq", "stagehand"))).toBe(
+      2 + Object.keys(GUEST_STAGEHAND_SUBPATH_EXPORTS).length,
+    );
+    // The closure copy is about 5,000 files; the bound leaves zod room to grow.
+    expect(countFiles(nm)).toBeLessThan(1500);
+  });
+
+  it("keepsZodOutsideTheBundleSoTheDaemonAndStagehandShareOneCopy", () => {
+    const nm = join(stage(BUNDLE_FILES, true).runtimeDir, "node_modules");
+    expect(existsSync(join(nm, "zod", "package.json"))).toBe(true);
+    const bundle = readFileSync(join(nm, "@browserbasehq", "stagehand", "index.mjs"), "utf8");
+    expect(bundle).toMatch(/from "zod(\/[^"]*)?"/);
+    // A bundled zod would carry its own version constant.
+    expect(bundle).not.toContain("node_modules/zod/");
+  });
+
+  it("theStagedBundleImportsAndItsSubpathsAreTheBundlesOwnClasses", async () => {
+    const dir = join(stage(BUNDLE_FILES, true).runtimeDir, "node_modules");
+    const stagehandDir = join(dir, "@browserbasehq", "stagehand");
+    const manifest = JSON.parse(readFileSync(join(stagehandDir, "package.json"), "utf8")) as {
+      version: string;
+      exports: Record<string, string>;
+    };
+    const installed = JSON.parse(
+      readFileSync("node_modules/@browserbasehq/stagehand/package.json", "utf8"),
+    ) as { version: string };
+    expect(manifest.version).toBe(installed.version);
+    expect(manifest.exports["."]).toBe("./index.mjs");
+
+    const load = (file: string) =>
+      import(pathToFileURL(join(stagehandDir, file)).href) as Promise<Record<string, unknown>>;
+    const root = await load("index.mjs");
+    expect(typeof root.Stagehand).toBe("function");
+    // The judge's model adapter comes from the same entry.
+    expect(typeof root.getAISDKLanguageModel).toBe("function");
+    for (const [subpath, exported] of Object.entries(GUEST_STAGEHAND_SUBPATH_EXPORTS)) {
+      const file = manifest.exports[`./${subpath}`];
+      expect(file, subpath).toBeDefined();
+      const shim = await load(file as string);
+      expect(typeof shim[exported], subpath).toBe("function");
+      // One class identity: `instanceof` against the subpath import must hold
+      // for objects the bundled Stagehand constructs.
+      expect(Object.values(root), subpath).toContain(shim[exported]);
+    }
+    const cookies = (await import(
+      pathToFileURL(join(dir, "tough-cookie", "index.mjs")).href
+    )) as Record<string, unknown>;
+    expect(typeof cookies.CookieJar).toBe("function");
+  });
+
+  it("stagesTheCopiedClosureInItsOwnTreeWhenBundlingIsSwitchedOff", () => {
+    const bundled = stage(BUNDLE_FILES, true).runtimeDir;
+    vi.stubEnv(GUEST_BUNDLE_ENV, "off");
+    try {
+      const copied = stage(BUNDLE_FILES, true).runtimeDir;
+      expect(copied).not.toBe(bundled);
+      expect(existsSync(join(copied, "node_modules", "@ai-sdk", "anthropic", "package.json"))).toBe(
+        true,
+      );
+      // The tree a VM may still mount is left as it was.
+      expect(
+        existsSync(join(bundled, "node_modules", "@browserbasehq", "stagehand", "index.mjs")),
+      ).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
+
 describe("staging the Stagehand closure for real-browser sessions", () => {
+  // The copied closure is what a host without a bundler stages.
+  beforeAll(() => {
+    vi.stubEnv(GUEST_BUNDLE_ENV, "off");
+  });
+  afterAll(() => {
+    vi.unstubAllEnvs();
+  });
+
   it.each(["text", "bytes"] as const)(
     "stages the judge provider closure from a %s manifest without requesting a browser",
     (kind) => {
