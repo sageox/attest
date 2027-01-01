@@ -41,6 +41,9 @@ export default defineConfig({
     // allows each spawnSync. Async hangs are caught at 60s instead of 5s.
     testTimeout: 60_000,
     hookTimeout: 60_000,
+    // Spawned CLIs would otherwise write transpile entries into the developer's
+    // own cache directory; the cache's test points it at a temp one.
+    env: { ATTEST_NO_TRANSPILE_CACHE: "1" },
     projects: [
       {
         extends: true,

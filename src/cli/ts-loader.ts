@@ -5,10 +5,9 @@
  */
 
 import { readFileSync } from "node:fs";
-import { type LoadHookSync, type ResolveHookSync, createRequire } from "node:module";
+import type { LoadHookSync, ResolveHookSync } from "node:module";
 import { fileURLToPath } from "node:url";
-
-const require = createRequire(import.meta.url);
+import { transpileTypeScript } from "../runtime/ts-transpile.js";
 
 const TS_URL_RE = /\.(ts|tsx|mts|cts)(\?[^#]*)?$/;
 // TS's NodeNext convention writes JS-form specifiers for TS sources; when the
@@ -64,20 +63,7 @@ function transpile(url: string): LoadResult | undefined {
   // Strip any cache-busting query before reading the file off disk.
   const path = fileURLToPath(url.replace(/\?[^#]*$/, ""));
   const source = readFileSync(path, "utf8");
-  const ts = require("typescript") as typeof import("typescript");
-  const out = ts.transpileModule(source, {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.ESNext,
-      // isolatedModules matches transpileModule's single-file model; leaving
-      // verbatimModuleSyntax OFF elides `import type` fully, so type-only
-      // framework imports vanish (the authoring shape driver files rely on).
-      isolatedModules: true,
-    },
-    fileName: path,
-    reportDiagnostics: false,
-  });
-  return { format: "module", source: out.outputText, shortCircuit: true };
+  return { format: "module", source: transpileTypeScript(source, path), shortCircuit: true };
 }
 
 // Node >= 22.15 has the synchronous in-thread `module.registerHooks()`; older

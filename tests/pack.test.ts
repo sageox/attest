@@ -275,6 +275,8 @@ const EXPECTED_PATHS = [
   "dist/runtime/index.js",
   "dist/runtime/index.d.ts",
   "dist/runtime/bundle.js",
+  "dist/runtime/ts-transpile.js",
+  "dist/runtime/ts-transpile.d.ts",
   "dist/runtime/bundle.d.ts",
   "dist/runtime/bundle-modules.js",
   "dist/runtime/bundle-modules.d.ts",
