@@ -1233,12 +1233,18 @@ export function driverHandleFor(
     },
     ...(modelConfigured && stagehand.llmClient !== undefined
       ? {
-          choose: async (messages: { role: "system" | "user"; content: string }[]) => {
+          choose: async (
+            messages: { role: "system" | "user"; content: string }[],
+            schema?: z.ZodType,
+          ) => {
             resyncNetworkTargets();
             const started = Date.now();
             const { actChoiceSchema } = await import("../../../executors/web-fast-act.js");
             const reply = await stagehand.llmClient?.createChatCompletion({
-              options: { messages, response_model: { name: "Choice", schema: actChoiceSchema } },
+              options: {
+                messages,
+                response_model: { name: "Choice", schema: schema ?? actChoiceSchema },
+              },
               logger: () => undefined,
             });
             chosen.totalPromptTokens += reply?.usage?.prompt_tokens ?? 0;

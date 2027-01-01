@@ -254,9 +254,22 @@ attest compile && attest exec   # second run: recorded steps make no model call
 - **Usage.** The compact request is billed in the same per-action usage record as Stagehand's calls.
 - The plans file only gains and updates entries. Delete it to record from scratch.
 - During the click the target carries a `data-attest-act` attribute, removed right after. A page that watches its own attributes can observe it.
-- `extract` is unchanged.
 
 </details>
+
+### One-request `extract` (same opt-in)
+
+With `act.resolver: "compact"`, a schema'd `extract` makes one model request instead of two.
+
+| Page | What `extract` does |
+|---|---|
+| Plain page, text within 24,000 characters | one request over the whole visible text |
+| Has a frame or shadow root, or longer text | Stagehand's `extract`, as before |
+| No `schema` | Stagehand's `extract`, as before |
+
+- **Missing is not a word.** The model answers `{ found, value }`. Not found returns `null` when the schema allows it, and fails the step when it does not.
+- **"None" needs evidence.** A value of `null`, `none` or `n/a` is accepted only when the page shows that word; otherwise the step fails.
+- **Never cut.** Page text is sent whole or not at all.
 
 Measurements: [`scripts/evals/act-speed`](../../scripts/evals/act-speed/README.md).
 

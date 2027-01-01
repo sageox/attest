@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `web` executor: opt-in `act: { resolver: "compact", plans }`. `act` resolves through one compact closed-choice model request, replays recorded plans with no model call while the recorded control is unchanged, and hands frames, shadow roots and non-click/fill steps to Stagehand. Default behavior is unchanged.
+- `web` executor, same opt-in: a schema'd `extract` on a plain page makes one model request instead of two and reports a missing value as missing instead of the word "null". Pages with frames or shadow roots, and page text over 24,000 characters, still go to Stagehand's `extract`.
 - `attest plans [run]`: records the steps the compact resolver resolved in a finished run into `<acceptanceRoot>/web-act-plans.json`; `readActPlans` loads it for the executor config.
 
 ## [0.5.2] - 2026-12-20

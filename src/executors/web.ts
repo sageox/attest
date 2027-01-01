@@ -74,6 +74,7 @@ import {
   actPlanSchema,
   runFastAct,
 } from "./web-fast-act.js";
+import { EXTRACT_TEXT_EXPRESSION, runFastExtract } from "./web-fast-extract.js";
 import {
   PRESS_REFUSAL,
   WebInteractionError,
@@ -1314,7 +1315,11 @@ interface StagehandDriver {
    * must land in {@link metrics}, which is how every model call is billed.
    * Absent where no model is configured.
    */
-  choose?(messages: { role: "system" | "user"; content: string }[]): Promise<unknown>;
+  choose?(
+    messages: { role: "system" | "user"; content: string }[],
+    /** The shape to answer in; the `act` choice when omitted. */
+    schema?: z.ZodType,
+  ): Promise<unknown>;
   /**
    * Snapshot of the session's console ring buffer, uncaught page exceptions
    * included. Like the readers below it never calls into the browser, so it is
@@ -3416,17 +3421,50 @@ function realExecute<A extends WebAction>(
 
       const ep = action.payload as WebExtractPayload;
       const schema = ep.schema === undefined ? undefined : extractResultSchema(ep.schema);
+      // Set by the one-request path; thrown after metering so the request
+      // that produced an unusable answer is still billed.
+      let fastExtractFailure: string | undefined;
       const extracted = await meterLlm(async () => {
         try {
-          return await driver.extract(ep.query, {
-            timeout,
-            ...(schema === undefined ? {} : { schema }),
-          });
+          const viaStagehand = () =>
+            driver.extract(ep.query, {
+              timeout,
+              ...(schema === undefined ? {} : { schema }),
+            });
+          const { evaluate } = driver.page;
+          const choose = driver.choose;
+          // Same opt-in as the compact `act` resolver. Without a schema the
+          // result shape is Stagehand's own, so Stagehand keeps that case.
+          if (
+            resolved.fastActPlans === undefined ||
+            schema === undefined ||
+            evaluate === undefined ||
+            choose === undefined
+          ) {
+            return await viaStagehand();
+          }
+          const fast = await runFastExtract(
+            {
+              pageText: () => evaluate.call(driver.page, EXTRACT_TEXT_EXPRESSION),
+              ask: (messages, replySchema) => choose.call(driver, messages, replySchema),
+            },
+            { query: ep.query, schema },
+          );
+          if (fast.kind === "handoff") return await viaStagehand();
+          if (fast.kind === "done") return fast.data;
+          if (fast.kind === "failed") fastExtractFailure = fast.message;
+          // A schema that allows null gets null for a missing value; any
+          // other schema must fail rather than be handed a stand-in.
+          else if (!schema.safeParse(null).success) {
+            fastExtractFailure = "the page does not contain the requested value";
+          }
+          return null;
         } catch (error) {
           extractionDriverFailed = true;
           throw error;
         }
       });
+      if (fastExtractFailure !== undefined) throw new Error(`web.extract: ${fastExtractFailure}`);
       // Stagehand 3.3 returns the model output without a final schema parse.
       // Validate after metering so a malformed response still reports its cost.
       if (schema !== undefined) {
