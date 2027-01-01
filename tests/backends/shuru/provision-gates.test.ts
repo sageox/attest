@@ -109,6 +109,7 @@ interface FakeDaemon {
   checkpointExists?: boolean;
   /** The real probe over a scripted listing, in place of the fixed answer above. */
   checkpointProbe?: ShuruLauncher["checkpointExists"];
+  missingCheckpointGraceMs?: number;
   /** Absent models a launcher that boots nothing and so checks no host. */
   requireHost?: ShuruLauncher["requireHost"];
   argv?: string[][];
@@ -214,6 +215,9 @@ function fakeLauncher(daemon: FakeDaemon): ShuruLauncher {
     ...(daemon.requireHost !== undefined ? { requireHost: daemon.requireHost } : {}),
     version: async () => "shuru 0.11.0-fake",
     ...(daemon.checkpointProbe !== undefined ? { checkpointExists: daemon.checkpointProbe } : {}),
+    ...(daemon.missingCheckpointGraceMs !== undefined
+      ? { missingCheckpointGraceMs: daemon.missingCheckpointGraceMs }
+      : {}),
     ...(daemon.checkpointExists !== undefined
       ? {
           checkpointExists: async () =>
@@ -658,8 +662,8 @@ describe("first-run failure paths are refused with their remedy, not a VM-side s
       checkpointProbe: checkpointProbe(
         async () => {
           listings += 1;
-          // Only the second of the two simultaneous first listings is short.
-          return { stdout: listings === 2 ? withoutTheBase : full };
+          // The one listing both sessions share is short; the re-list is not.
+          return { stdout: listings === 1 ? withoutTheBase : full };
         },
         async () => {},
       ),
@@ -669,8 +673,9 @@ describe("first-run failure paths are refused with their remedy, not a VM-side s
       backend.provision(spec("gate-pair-b")),
     ]);
     expect(launched).toHaveLength(2);
-    // Two first listings plus the one re-list; nothing was cached before them.
-    expect(listings).toBe(3);
+    // Sessions that ask together share one answer: the short listing and its
+    // re-list, not a listing apiece.
+    expect(listings).toBe(2);
     await Promise.all(sessions.map((session) => session.teardown()));
   });
 
@@ -696,11 +701,25 @@ describe("first-run failure paths are refused with their remedy, not a VM-side s
     await session.teardown();
   });
 
-  it("refusesAMissingCheckpointWithTheBuildRecipeBeforeAnySpawn", async () => {
+  // What `shuru run --from <missing>` does: it exits at once, before any boot.
+  const exitsAtLaunch = (child: FakeChild) => {
+    setImmediate(() => {
+      child.exitCode = 1;
+      child.emit("exit", 1, null);
+    });
+  };
+
+  it("explainsABootThatFailedOnAMissingCheckpointWithTheBuildRecipe", async () => {
     const stagingRoot = tempDirWithAFile("shuru-gate-no-checkpoint-");
     const launched: FakeChild[] = [];
     const failure = await provider(
-      { helloFor: (sid) => freshHello(sid), launched, checkpointExists: false },
+      {
+        helloFor: (sid) => freshHello(sid),
+        helloReady: () => false,
+        onLaunch: exitsAtLaunch,
+        launched,
+        checkpointExists: false,
+      },
       { stagingRoot },
     )
       .provision(spec("gate-no-checkpoint"))
@@ -711,8 +730,48 @@ describe("first-run failure paths are refused with their remedy, not a VM-side s
     );
     // The refusal says what Shuru listed, so a wrong one can be told from a right one.
     expect((failure as Error).message).toContain('named 1 checkpoint, none of them "attest-base"');
-    expect(launched).toHaveLength(0);
+    // One boot, not a retry: the listing explains the exit, so it is final.
+    expect(launched).toHaveLength(1);
     expect(sessionStagingDirs(stagingRoot)).toHaveLength(0);
+  });
+
+  it("endsABootThatHangsOnceTheListingSaysTheCheckpointIsMissing", async () => {
+    // A host new to Shuru: `shuru run` is still fetching its OS image, so it
+    // neither answers nor exits. The boot timeout is the default, minutes away.
+    const stagingRoot = tempDirWithAFile("shuru-gate-no-checkpoint-hang-");
+    const launched: FakeChild[] = [];
+    let killed = 0;
+    const failure = await provider(
+      {
+        helloFor: (sid) => freshHello(sid),
+        helloReady: () => false,
+        onLaunch: (child) => {
+          const kill = child.kill.bind(child);
+          child.kill = () => {
+            killed += 1;
+            return kill();
+          };
+        },
+        launched,
+        checkpointExists: false,
+        missingCheckpointGraceMs: 20,
+      },
+      { stagingRoot },
+    )
+      .provision(spec("gate-no-checkpoint-hang"))
+      .catch((err: Error) => err);
+    expect((failure as Error).message).toContain('checkpoint "attest-base" does not exist');
+    expect(launched).toHaveLength(1);
+    expect(killed).toBeGreaterThan(0);
+    expect(sessionStagingDirs(stagingRoot)).toHaveLength(0);
+  });
+
+  it("doesNotLetAListingThatOmitsTheCheckpointEndABootThatAnswered", async () => {
+    const session = await provider({
+      helloFor: (sid) => freshHello(sid),
+      checkpointExists: false,
+    }).provision(spec("gate-listing-wrong"));
+    await session.teardown();
   });
 
   it("refusesAHostThatCannotBootAMicroVmBeforeStagingOrAnySpawn", async () => {
@@ -740,7 +799,12 @@ describe("first-run failure paths are refused with their remedy, not a VM-side s
 
   it("namesTheBaseAndTheLayerCommandForAMissingCustomCheckpoint", async () => {
     const failure = await provider(
-      { helloFor: (sid) => freshHello(sid), checkpointExists: false },
+      {
+        helloFor: (sid) => freshHello(sid),
+        helloReady: () => false,
+        onLaunch: exitsAtLaunch,
+        checkpointExists: false,
+      },
       { checkpoint: "my-app" },
     )
       .provision(spec("gate-no-layer"))

@@ -477,6 +477,8 @@ export interface ShuruLauncher {
    * the checkpoint store.
    */
   checkpointExists?(binary: string, name: string): Promise<CheckpointAnswer | undefined>;
+  /** Overrides {@link MISSING_CHECKPOINT_GRACE_MS}, so a test need not wait it out. */
+  missingCheckpointGraceMs?: number;
 }
 
 const execFileAsync = promisify(execFile);
@@ -545,6 +547,11 @@ export function checkpointProbe(
   pause: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 ): (binary: string, name: string) => Promise<CheckpointAnswer | undefined> {
   const found = new Set<string>();
+  // One answer per name for every provision that asks while it is being
+  // fetched: a wave of sessions starting together would otherwise each run
+  // its own listing, and a listing takes seconds on a store holding many
+  // content-addressed checkpoints.
+  const asking = new Map<string, Promise<CheckpointAnswer | undefined>>();
   const list = async (binary: string): Promise<string[]> => {
     // Same generous ceiling as the version probe: a slow answer only delays
     // a boot, while a tight one would silently skip the check.
@@ -557,9 +564,7 @@ export function checkpointProbe(
       .map((line) => line.trim().split(/\s+/)[0] ?? "")
       .filter((first) => first !== "" && first !== "NAME");
   };
-  return async (binary, name) => {
-    const key = `${binary}\0${name}`;
-    if (found.has(key)) return { exists: true };
+  const ask = async (binary: string, name: string, key: string) => {
     let listed: string[];
     try {
       listed = await list(binary);
@@ -570,11 +575,30 @@ export function checkpointProbe(
     } catch {
       return undefined;
     }
-    if (!listed.includes(name)) return { exists: false, listed };
+    if (!listed.includes(name)) return { exists: false, listed } as const;
     found.add(key);
-    return { exists: true };
+    return { exists: true } as const;
+  };
+  return (binary, name) => {
+    const key = `${binary}\0${name}`;
+    if (found.has(key)) return Promise.resolve({ exists: true });
+    let pending = asking.get(key);
+    if (pending === undefined) {
+      pending = ask(binary, name, key).finally(() => asking.delete(key));
+      asking.set(key, pending);
+    }
+    return pending;
   };
 }
+
+/**
+ * How long a boot may keep going after the listing said its checkpoint is
+ * missing. A daemon that answers inside it wins: a listing has omitted a
+ * checkpoint that was there, and a refusal ends the whole run. Ten seconds
+ * covers a boot on a loaded machine (2 to 3 s idle) and is far below the
+ * minutes an OS image download takes.
+ */
+const MISSING_CHECKPOINT_GRACE_MS = 10_000;
 
 const SHURU_CLI_LAUNCHER: ShuruLauncher = {
   requireBinary: () => requireShuruBinary(),
@@ -695,11 +719,14 @@ async function provisionSession(
   refuseUnsetSecretUnderRealMode(spec, config.secrets);
   refuseSecretBoundBaseUrlUnderRealMode(spec, config.secrets);
   // A missing checkpoint otherwise surfaces only after Shuru has fetched its
-  // OS image, as one line at the end of the guest output.
-  const checkpoint = await launcher.checkpointExists?.(binary, config.checkpoint);
-  if (checkpoint?.exists === false) {
-    throw missingCheckpointError(config.checkpoint, checkpoint.listed);
-  }
+  // OS image, as one line at the end of the guest output. Asked here but not
+  // awaited: the listing takes seconds on a store holding many checkpoints,
+  // so it runs beside staging and the boot. Never rejects.
+  const checkpoint: Promise<CheckpointAnswer | undefined> =
+    launcher.checkpointExists?.(binary, config.checkpoint) ?? Promise.resolve(undefined);
+  const refuseMissingCheckpoint = (answer: CheckpointAnswer | undefined): void => {
+    if (answer?.exists === false) throw missingCheckpointError(config.checkpoint, answer.listed);
+  };
 
   const files = spec.files;
   installExitRelease();
@@ -807,13 +834,25 @@ async function provisionSession(
 
     const baseUrl = `http://127.0.0.1:${hostPort}`;
     const transport = new DaemonTransport(baseUrl, descriptor.requestToken);
-    const payload = await awaitHandshake(
-      transport,
-      child,
-      config.bootTimeoutMs,
-      output,
-      spec.sessionId,
-    );
+    const payload = await Promise.race([
+      // A boot that failed is explained by the listing when the listing says
+      // the checkpoint is gone; the VM's own last line says it less clearly.
+      awaitHandshake(transport, child, config.bootTimeoutMs, output, spec.sessionId).catch(
+        async (err: unknown) => {
+          refuseMissingCheckpoint(await checkpoint);
+          throw err;
+        },
+      ),
+      // A listing that names the checkpoint leaves the boot alone. One that
+      // does not ends it after a grace period (the catch below kills the VM):
+      // a host new to Shuru would otherwise sit through the OS image download
+      // before learning its checkpoint was never built.
+      checkpoint.then(async (answer) => {
+        if (answer?.exists !== false) return new Promise<never>(() => {});
+        await delay(launcher.missingCheckpointGraceMs ?? MISSING_CHECKPOINT_GRACE_MS);
+        throw missingCheckpointError(config.checkpoint, answer.listed);
+      }),
+    ]);
 
     // Version gate BEFORE the strict shape parse: a guest speaking a future
     // revision legitimately answers with fields this build never heard of, and
