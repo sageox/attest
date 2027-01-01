@@ -6,6 +6,7 @@ import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { closeSync, copyFileSync, mkdirSync, openSync, readSync, statSync } from "node:fs";
 import { type AddressInfo, createServer } from "node:net";
 import { basename, join } from "node:path";
+import type { Readable } from "node:stream";
 import { promisify } from "node:util";
 
 import { AttestError, offense } from "../../app/errors.js";
@@ -491,6 +492,56 @@ export interface ShuruLauncher {
 const execFileAsync = promisify(execFile);
 
 /**
+ * Runs a command whose answer matters only while the process has other work.
+ * `execFile` keeps the event loop alive until its child exits, so a run that
+ * had finished sat waiting for a checkpoint listing nobody would read: the
+ * listing takes seconds on a store holding many checkpoints, a short run less.
+ * Nothing here holds the loop. The child is killed when the process exits, so
+ * it does not outlive the run either.
+ *
+ * @internal exported for its test only.
+ */
+export function execWithoutHoldingExit(
+  binary: string,
+  args: readonly string[],
+  options: { encoding: "utf8"; timeout: number },
+): Promise<{ stdout: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(binary, [...args], { stdio: ["ignore", "pipe", "ignore"] });
+    const reap = (): void => {
+      child.kill("SIGKILL");
+    };
+    const timer = setTimeout(() => {
+      reap();
+      reject(new Error(`${binary} ${args.join(" ")} did not answer in ${options.timeout} ms`));
+    }, options.timeout);
+    const settled = (): void => {
+      clearTimeout(timer);
+      process.removeListener("exit", reap);
+    };
+    let stdout = "";
+    child.stdout.setEncoding(options.encoding);
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.once("error", (err) => {
+      settled();
+      reject(err);
+    });
+    child.once("close", (code, signal) => {
+      settled();
+      if (code === 0) resolve({ stdout });
+      else reject(new Error(`${binary} ${args.join(" ")} ended with ${signal ?? `code ${code}`}`));
+    });
+    process.once("exit", reap);
+    // All three would otherwise each keep the process from exiting.
+    timer.unref();
+    child.unref();
+    (child.stdout as Readable & { unref?: () => void }).unref?.();
+  });
+}
+
+/**
  * Asked before every launch and never cached: the answer vets the binary
  * about to run, which can be upgraded in place mid-run. A failed or empty
  * probe answers `undefined`, which the version gate refuses.
@@ -550,8 +601,10 @@ export function checkpointProbe(
     binary: string,
     args: readonly string[],
     options: { encoding: "utf8"; timeout: number },
-  ) => Promise<{ stdout: string }> = execFileAsync,
-  pause: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  ) => Promise<{ stdout: string }> = execWithoutHoldingExit,
+  // Unref'd for the same reason as the listing itself.
+  pause: (ms: number) => Promise<void> = (ms) =>
+    new Promise((resolve) => setTimeout(resolve, ms).unref()),
 ): (binary: string, name: string) => Promise<CheckpointAnswer | undefined> {
   const found = new Set<string>();
   // One answer per name for every provision that asks while it is being
