@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 import { configDefaults, defineConfig } from "vitest/config";
 
 // Tests that call hoisted `vi.mock(...)` on Node built-ins or shared internal
@@ -33,6 +34,16 @@ const ISOLATED_TEST_FILES = [
 const BASE_EXCLUDE = [...configDefaults.exclude, "**/fixtures/**", "**/.context/**"];
 
 export default defineConfig({
+  resolve: {
+    // A project-side example imports the package by name. Without this it would
+    // load `dist` beside a test that loads `src`: two copies of every class.
+    alias: [
+      {
+        find: /^@sageox\/attest$/,
+        replacement: fileURLToPath(new URL("./src/index.ts", import.meta.url)),
+      },
+    ],
+  },
   test: {
     globalSetup: ["./tests/helpers/vitest-pack-cache.ts"],
     // Since Vitest 3.2 an over-budget test or hook fails even when it blocks the
