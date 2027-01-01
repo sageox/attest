@@ -421,6 +421,12 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
   let lastActivityMs = Number.NEGATIVE_INFINITY;
   /** In-flight requests that count for the quiet clock: key → start and identity. */
   const holding = new Map<string, { started: number; identity: string | undefined }>();
+  /**
+   * The loader (document) the main frame is navigating to or showing, its
+   * document request, and the loader before it. A main-frame request from any
+   * other loader belongs to a document on its way out: see `requestWillBeSent`.
+   */
+  let mainLoader: { id: string; key: string; previous: string | undefined } | undefined;
   /** Answers per request identity in the current main document; see REPEAT_REQUEST_ANSWERS. */
   const answers = new Map<string, number>();
   /**
@@ -688,6 +694,7 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
           };
           type?: unknown;
           frameId?: unknown;
+          loaderId?: unknown;
           redirectResponse?: unknown;
         };
         const requestId = p?.requestId;
@@ -700,12 +707,15 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
         const url = typeof request.url === "string" ? redactCapturedUrl(request.url) : "";
         const startedAt = now();
         startedMs.set(key, startedAt);
-        if (
+        const inMainFrame =
           source === undefined &&
-          p.type === "Document" &&
           typeof p.frameId === "string" &&
-          p.frameId === opts.mainFrameId?.()
-        ) {
+          p.frameId === opts.mainFrameId?.();
+        const loaderId = typeof p.loaderId === "string" ? p.loaderId : undefined;
+        if (inMainFrame && p.type === "Document") {
+          // A redirect hop is the same loader again, not another navigation.
+          if (loaderId !== undefined && loaderId !== mainLoader?.id)
+            mainLoader = { id: loaderId, key, previous: mainLoader?.id };
           // The page is navigating: what the old document still awaited will
           // never be drawn, and Chromium does not always report those requests
           // as failed, so they would hold the new page's quiet clock at zero.
@@ -716,7 +726,17 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
         const stream = typeof p.type === "string" && STREAM_RESOURCE_TYPES.has(p.type);
         const poll =
           identity !== undefined && (answers.get(identity) ?? 0) >= REPEAT_REQUEST_ANSWERS;
-        if (stream || poll) holding.delete(key);
+        // Until the new document commits, the old one keeps running: a timer
+        // there can still send a request after the navigation began. It is
+        // torn down with its document, and Chromium reports neither an answer
+        // nor a failure for it, so it would hold the new page for the whole
+        // in-flight horizon.
+        const outgoing =
+          inMainFrame &&
+          loaderId !== undefined &&
+          mainLoader !== undefined &&
+          loaderId !== mainLoader.id;
+        if (stream || poll || outgoing) holding.delete(key);
         else {
           holding.set(key, { started: startedAt, identity });
           lastActivityMs = startedAt;
@@ -830,6 +850,13 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
         noteSpanSource(source);
         startedMs.delete(key);
         settleHeld(key, now());
+        // A navigation that never commits (a download, a 204, a cancel) leaves
+        // the old document in place, and its requests count again.
+        if (mainLoader?.key === key)
+          mainLoader =
+            mainLoader.previous === undefined
+              ? undefined
+              : { id: mainLoader.previous, key: "", previous: undefined };
         span.failed = true;
         span.errorText = typeof p.errorText === "string" ? p.errorText : "unknown";
         span.outcome = "failed";

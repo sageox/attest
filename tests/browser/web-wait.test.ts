@@ -227,6 +227,14 @@ describe.skipIf(!enabled)("what a web step waits for — real Chromium", () => {
     expect(looks).toBeLessThan(40);
   }, 30_000);
 
+  it("aPollTheOutgoingPageSendsDuringANavigationNeverHoldsTheNextPage", async () => {
+    // Roughly one navigation in five lands while the old page's poll is going out.
+    for (let round = 0; round < 8; round++) {
+      expect((await open("bg-pollslow")).status).toBe("completed");
+      expect(pending(await open("bg-ws"))).toEqual([]);
+    }
+  }, 120_000);
+
   it("aRequestHeldOpenSinceLoadCapsTheGotoOnceSaysSoAndNeverHoldsALaterStep", async () => {
     // A long poll is an ordinary fetch that is never answered: the goto cannot tell it from
     // slow content, so it waits out the navigation cap and reports it. The click that follows

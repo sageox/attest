@@ -903,6 +903,52 @@ describe("ambient network capture — what never holds the quiet clock", () => {
     r.requestWillBeSent(request("fresh", poll));
     expect(r.quietMs()).toBe(0);
   });
+
+  it("aRequestTheOutgoingDocumentSendsAfterTheNavigationBeganNeverHoldsTheNewPage", () => {
+    // Until the new document commits, the old one keeps running its timers. A
+    // poll it sends in that gap is torn down with it, and Chromium reports
+    // neither an answer nor a failure for it.
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now, mainFrameId: () => "main" });
+    const doc = (id: string, url: string) =>
+      request(id, url, { type: "Document", frameId: "main", loaderId: id });
+    r.requestWillBeSent(doc("old-doc", "https://app.example/"));
+    answer(r, "old-doc", "https://app.example/");
+    r.requestWillBeSent(doc("new-doc", "https://app.example/next"));
+    r.requestWillBeSent(
+      request("late", "https://app.example/poll", { frameId: "main", loaderId: "old-doc" }),
+    );
+    answer(r, "new-doc", "https://app.example/next");
+    c.advance(300);
+    expect(r.quietMs()).toBe(300);
+    // The new document's own request, and an iframe's, still hold it.
+    r.requestWillBeSent(
+      request("own", "https://app.example/api", { frameId: "main", loaderId: "new-doc" }),
+    );
+    expect(r.quietMs()).toBe(0);
+    answer(r, "own", "https://app.example/api");
+    r.requestWillBeSent(
+      request("framed", "https://ads.example/x", { frameId: "child", loaderId: "child-doc" }),
+    );
+    expect(r.quietMs()).toBe(0);
+  });
+
+  it("aNavigationThatNeverCommitsLeavesTheStayingDocumentsRequestsCounting", () => {
+    // A download or a 204 starts a navigation the page never makes.
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now, mainFrameId: () => "main" });
+    const doc = (id: string, url: string) =>
+      request(id, url, { type: "Document", frameId: "main", loaderId: id });
+    r.requestWillBeSent(doc("page", "https://app.example/"));
+    answer(r, "page", "https://app.example/");
+    r.requestWillBeSent(doc("download", "https://app.example/report.csv"));
+    r.loadingFailed({ requestId: "download", errorText: "net::ERR_ABORTED" });
+    c.advance(100);
+    r.requestWillBeSent(
+      request("after", "https://app.example/api", { frameId: "main", loaderId: "page" }),
+    );
+    expect(r.quietMs()).toBe(0);
+  });
 });
 
 describe("sent-request ring is opt-in", () => {
