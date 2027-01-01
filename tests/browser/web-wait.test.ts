@@ -163,6 +163,70 @@ describe.skipIf(!enabled)("what a web step waits for — real Chromium", () => {
     expect(pending(outcome)).toEqual([]);
   }, 30_000);
 
+  it("aWaitForTextIsMetByContentThatArrivesAfterANavigationMidWait", async () => {
+    expect((await open("static")).status).toBe("completed");
+    // The page leaves for another document while the wait is running; that document only
+    // shows the text once its own fetch has answered.
+    await page.evaluate(
+      `document.getElementById("box").className = ""; setTimeout(function () { location.href = ${JSON.stringify(fixtures.url("spa-fetch"))}; }, 150); 0`,
+    );
+    const outcome = await executor.execute(
+      webExecutor.actions.waitFor({ textContains: 'id="box" class="on"', timeoutMs: 10_000 }),
+      ctx(),
+    );
+    expect(outcome.status).toBe("completed");
+    expect(page.url()).toContain("load=fetch300");
+  }, 30_000);
+
+  it("aWaitForGoneIsMetWhenTheSkeletonLeavesAndATextThatNeverComesTimesOut", async () => {
+    expect((await open("static")).status).toBe("completed");
+    await page.evaluate(
+      `var sk = document.getElementById("sk"); sk.hidden = false; setTimeout(function () { sk.hidden = true; }, 300); 0`,
+    );
+    const left = await executor.execute(
+      webExecutor.actions.waitFor({ gone: "#sk", timeoutMs: 10_000 }),
+      ctx(),
+    );
+    expect(left.status).toBe("completed");
+    const never = await executor.execute(
+      webExecutor.actions.waitFor({ textContains: "text-no-page-shows", timeoutMs: 700 }),
+      ctx(),
+    );
+    expect(never.status).toBe("timeout");
+  }, 30_000);
+
+  it("aWaitForGoneOnAMalformedSelectorFailsAtOnceInsteadOfTimingOut", async () => {
+    expect((await open("static")).status).toBe("completed");
+    // A typo in the test must read as a broken step, not as a slow page.
+    const outcome = await executor.execute(
+      webExecutor.actions.waitFor({ gone: "#sk[[", timeoutMs: 3_000 }),
+      ctx(),
+    );
+    expect(outcome.status).toBe("failed");
+  }, 30_000);
+
+  it("aTextWaitLeavesMostOfTheMainThreadToAPageThatNeverStopsMutating", async () => {
+    expect((await open("static")).status).toBe("completed");
+    // Stands in for a large document: each serialization holds the main thread for 10 ms.
+    await page.evaluate(`window.__looks = 0;
+      Object.defineProperty(document.documentElement, "outerHTML", { configurable: true, get: function () {
+        window.__looks += 1;
+        var until = performance.now() + 10;
+        while (performance.now() < until) {}
+        return "";
+      } });
+      window.__storm = setInterval(function () { document.body.setAttribute("data-n", String(Math.random())); }, 1); 0`);
+    const outcome = await executor.execute(
+      webExecutor.actions.waitFor({ textContains: "text-no-page-shows", timeoutMs: 1_000 }),
+      ctx(),
+    );
+    const looks = await page.evaluate<number>("clearInterval(window.__storm), window.__looks");
+    expect(outcome.status).toBe("timeout");
+    // 1 s holds about 20 looks at one fifth of the time, and about 90 back to back.
+    expect(looks).toBeGreaterThan(1);
+    expect(looks).toBeLessThan(40);
+  }, 30_000);
+
   it("aRequestHeldOpenSinceLoadCapsTheGotoOnceSaysSoAndNeverHoldsALaterStep", async () => {
     // A long poll is an ordinary fetch that is never answered: the goto cannot tell it from
     // slow content, so it waits out the navigation cap and reports it. The click that follows

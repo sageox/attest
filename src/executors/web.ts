@@ -1706,6 +1706,67 @@ function goneExpression(selector: string): string {
   })()`;
 }
 
+/** How long one in-page wait runs before the host asks again. A wedged renderer is noticed within it. */
+const IN_PAGE_WAIT_SLICE_MS = 1_000;
+
+/**
+ * Waits inside the page for `condition` (an expression that is `true` once
+ * met) and resolves `true` on the DOM mutation that meets it, or `false` when
+ * the slice ends. One round trip per slice, where a host poll costs one per
+ * look and still answers up to a full interval late.
+ *
+ * A look costs what the condition costs, and serializing a large document can
+ * take many milliseconds of the page's own thread. So after each look the next
+ * one waits at least four times as long as it took: a page that never stops
+ * mutating keeps four fifths of its thread. The interval catches what no
+ * mutation reports (a stylesheet or a finished animation changing what is
+ * visible).
+ *
+ * The first look throws what the condition throws, so a malformed selector
+ * fails the step at once. A later throw is the page's doing and reads as unmet.
+ *
+ * The wait dies with its document. The caller re-asks through
+ * {@link pollInPage}, which is how it survives a navigation mid-wait.
+ */
+function waitInPageExpression(condition: string, sliceMs: number): string {
+  return `(function () {
+  var restUntil = 0;
+  function met() {
+    var started = performance.now();
+    try { return (${condition}) === true; }
+    finally { var ended = performance.now(); restUntil = ended + 4 * (ended - started); }
+  }
+  if (met()) return true;
+  return new Promise(function (resolve) {
+    var done = false, queued = false, observer = null;
+    function finish(value) {
+      if (done) return;
+      done = true;
+      if (observer) observer.disconnect();
+      clearInterval(ticker);
+      clearTimeout(end);
+      resolve(value);
+    }
+    function look() {
+      queued = false;
+      if (done) return;
+      try { if (met()) finish(true); } catch (e) {}
+    }
+    function queueLook() {
+      if (queued || done) return;
+      queued = true;
+      setTimeout(look, Math.max(0, restUntil - performance.now()));
+    }
+    try {
+      observer = new MutationObserver(queueLook);
+      observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+    } catch (e) {}
+    var ticker = setInterval(queueLook, ${IN_PAGE_POLL_INTERVAL_MS});
+    var end = setTimeout(function () { finish(false); }, ${JSON.stringify(sliceMs)});
+  });
+})()`;
+}
+
 /**
  * The errors a poll may re-ask through while a navigation replaces the
  * document. `Inspected target navigated or closed` is ambiguous but safe to
@@ -2041,7 +2102,34 @@ async function waitUntilSatisfied(
     );
     if (!selected) return false;
   }
-  if (wp.textContains !== null) {
+  const evaluateInPage = driver.page.evaluate?.bind(driver.page);
+  // Resolved by the mutation that meets the condition; `pollInPage` re-asks
+  // after each slice and after a navigation replaced the document.
+  const waitInPage = (condition: string, what: string): Promise<boolean> =>
+    pollInPage(
+      {
+        attempt: (remainingMs) =>
+          (evaluateInPage as NonNullable<typeof evaluateInPage>)(
+            waitInPageExpression(condition, Math.min(IN_PAGE_WAIT_SLICE_MS, remainingMs)),
+          ),
+        satisfied: (answer) => answer === true,
+        what,
+        // The attempt itself waits, so this only spaces re-asks while a new
+        // document commits.
+        intervalMs: SETTLE_POLL_INTERVAL_MS,
+      },
+      deadline,
+      signal,
+    );
+  if (wp.textContains !== null && evaluateInPage !== undefined) {
+    // The same serialization `content()` reads, searched where it lives: a
+    // host poll would ship the whole document across on every look.
+    const found = await waitInPage(
+      `document.documentElement.outerHTML.includes(${JSON.stringify(wp.textContains)})`,
+      "wait for text",
+    );
+    if (!found) return false;
+  } else if (wp.textContains !== null) {
     const needle = wp.textContains;
     for (;;) {
       if (signal.aborted) return false;
@@ -2092,18 +2180,7 @@ async function waitUntilSatisfied(
         "this driver cannot wait on an element leaving (the browser handle exposes no evaluate); wait on the next screen's selector or textContains instead",
       );
     }
-    const gone = wp.gone;
-    const evaluate = driver.page.evaluate.bind(driver.page);
-    const left = await pollInPage(
-      {
-        attempt: () => evaluate(goneExpression(gone)),
-        satisfied: (answer) => answer === true,
-        what: `gone poll for ${wp.gone}`,
-        intervalMs: IN_PAGE_POLL_INTERVAL_MS,
-      },
-      deadline,
-      signal,
-    );
+    const left = await waitInPage(goneExpression(wp.gone), `gone wait for ${wp.gone}`);
     if (!left) return false;
   }
   return true;

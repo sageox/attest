@@ -2980,7 +2980,7 @@ describe("web executor — waitFor action", () => {
             expressions.push(expression);
             // The new document has the handlers, but still shows the outgoing
             // card: every named half ran after recovery and shares its budget.
-            return expression.includes("__reactProps$");
+            return expression.includes("__reactProps$") || expression.includes("outerHTML");
           },
         }),
       );
@@ -3001,7 +3001,11 @@ describe("web executor — waitFor action", () => {
       expect(outcome.status).toBe("timeout");
       expect(webWaitForRawSchema.parse(outcome.raw).waitedMs).toBe(1_000);
       expect(selectorTimeouts).toEqual([1_000, 750]);
-      expect(contentReads).toBe(1);
+      // The text is searched where it lives, never shipped across to be read here.
+      expect(contentReads).toBe(0);
+      expect(expressions.some((expression) => expression.includes('includes("receipt")'))).toBe(
+        true,
+      );
       expect(expressions.some((expression) => expression.includes("__reactProps$"))).toBe(true);
       expect(expressions.some((expression) => expression.includes("querySelectorAll"))).toBe(true);
     } finally {
@@ -3537,10 +3541,19 @@ describe("web executor — waitFor gone condition", () => {
     const { evaluate, expressions } = scriptedEvaluate([true]);
     const { exec } = await buildReal(fakeDriver({ evaluate }));
     await exec.execute(webExecutor.actions.waitFor({ gone: "#card" }), ctx());
-    const predicate = new Function("document", "window", `return ${expressions[0]}`) as (
-      document: unknown,
-      window: unknown,
-    ) => boolean;
+    // Unmet, the expression goes on to wait in the page; the stubs keep that
+    // wait from arming real timers here.
+    const inPage = new Function(
+      "document",
+      "window",
+      "setInterval",
+      "setTimeout",
+      "MutationObserver",
+      `return ${expressions[0]}`,
+    ) as (document: unknown, window: unknown, ...timers: unknown[]) => unknown;
+    const inert = () => 0;
+    const predicate = (document: unknown, window: unknown): boolean =>
+      inPage(document, window, inert, inert, undefined) === true;
     const box = { width: 120, height: 40 };
     const flat = { width: 0, height: 0 };
     const shown = { visibility: "visible", display: "block" };
@@ -3560,6 +3573,62 @@ describe("web executor — waitFor gone condition", () => {
     expect(gone(el(box, { ...shown, display: "none" }))).toBe(true);
     // Every match must be off screen: one visible copy keeps it "there".
     expect(gone(el(flat, shown), el(box, shown))).toBe(false);
+  });
+
+  it("aTextWaitIsOneInPageWaitPerSliceNotAPollOfTheWholeDocument", async () => {
+    vi.useFakeTimers();
+    try {
+      // Each answer is one in-page wait that ran out its slice unmet; the third meets it.
+      const { evaluate, expressions } = scriptedEvaluate([false, false, true]);
+      let contentReads = 0;
+      const { exec } = await buildReal(
+        fakeDriver({
+          evaluate,
+          content: async () => {
+            contentReads += 1;
+            return "";
+          },
+        }),
+      );
+      const pending = exec.execute(
+        webExecutor.actions.waitFor({ textContains: "Saved", timeoutMs: 5_000 }),
+        ctx(),
+      );
+      await vi.advanceTimersByTimeAsync(500);
+      const outcome = await pending;
+      expect(outcome.status).toBe("completed");
+      expect(contentReads).toBe(0);
+      expect(expressions).toHaveLength(3);
+      expect(expressions.every((e) => e.includes("MutationObserver"))).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("aTextWaitSurvivesTheDocumentBeingReplacedMidWait", async () => {
+    vi.useFakeTimers();
+    try {
+      let asks = 0;
+      const { exec } = await buildReal(
+        fakeDriver({
+          evaluate: async () => {
+            asks += 1;
+            // The wait died with its document; the re-ask lands in the new one.
+            if (asks === 1) throw new Error("-32000 Inspected target navigated or closed");
+            return true;
+          },
+        }),
+      );
+      const pending = exec.execute(
+        webExecutor.actions.waitFor({ textContains: "Saved", timeoutMs: 5_000 }),
+        ctx(),
+      );
+      await vi.advanceTimersByTimeAsync(500);
+      expect((await pending).status).toBe("completed");
+      expect(asks).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("anUnmetGoneWaitIsAPerActionTimeoutNamingTheStillVisibleMatch", async () => {
