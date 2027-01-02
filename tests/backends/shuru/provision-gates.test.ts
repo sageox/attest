@@ -205,6 +205,7 @@ const descriptorSchema = z
     diagnosticsEnabled: z.boolean().optional(),
     requestToken: z.string().regex(/^[0-9a-f]{64}$/),
     helloProof: z.string().regex(/^[0-9a-f]{64}$/),
+    reuse: z.literal("vm").optional(),
   })
   .strict();
 
