@@ -292,7 +292,7 @@ describe.skipIf(!enabled)("what a web step waits for — real Chromium", () => {
   it("aSaveSlowerThanItsStepStillHoldsTheNextStepsScreenshot", async () => {
     expect((await open("click-slow-save")).status).toBe("completed");
     const saved = await press();
-    // 3 s is past what one step waits for, and the step says so.
+    // 2.4 s is past what one step waits for, and the step says so.
     expect(pending(saved)).toEqual(["network"]);
     expect(await clickContent(saved)).toBeGreaterThan(240);
     const next = await executor.execute(webExecutor.actions.waitFor({ textContains: "Go" }), ctx());

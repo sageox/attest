@@ -50,7 +50,7 @@ function arrive(kind,name,el){
   else if(kind==="chunked")fetch("/body?first=1&n=6&gap=200").then(function(r){return r.json()}).then(function(){stamp(name,el,"on")});
   else if(kind==="repost"){el.className="";fetch("/count",{method:"POST",headers:{"content-type":"application/json"},body:'{"op":"increment"}'}).then(function(){stamp(name,el,"on")})}
   else if(kind==="refetch"){el.className="";fetch("/todos").then(function(){stamp(name,el,"on")})}
-  else if(kind==="save3000"){el.className="";get(3000).then(function(){stamp(name,el,"on")})}
+  else if(kind==="save2400"){el.className="";get(2400).then(function(){stamp(name,el,"on")})}
   else if(kind==="fetch3000")get(3000).then(function(){stamp(name,el,"on")});
   else if(kind==="graphql5")gql(1,50).then(function(){return gql(2,50)}).then(function(){return gql(3,50)}).then(function(){return gql(4,50)}).then(function(){return gql(5,900)}).then(function(){stamp(name,el,"on")});
   else if(kind==="chain")get(200).then(function(){return get(200)}).then(function(){return get(200)}).then(function(){stamp(name,el,"on")});
@@ -107,7 +107,7 @@ export const SCENARIOS: Record<string, { q: string; click?: true }> = {
   // every click refetches the same list with the same request; each one must be waited for
   "click-refetch": { q: "click=refetch", click: true as const },
   // a save slower than one step waits for; the step after it must not photograph the loading state in silence
-  "click-slow-save": { q: "click=save3000", click: true as const },
+  "click-slow-save": { q: "click=save2400", click: true as const },
   "mount-gap-150": { q: "load=gap150" },
   "mount-gap-400": { q: "load=gap400" },
   "click-fetch": { q: "click=fetch300", click: true as const },
