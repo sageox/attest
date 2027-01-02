@@ -7,7 +7,7 @@
 import { readFileSync } from "node:fs";
 import type { LoadHookSync, ResolveHookSync } from "node:module";
 import { fileURLToPath } from "node:url";
-import { transpileTypeScript } from "../runtime/ts-transpile.js";
+import { transpileTypeScript } from "../runtime/index.js";
 
 const TS_URL_RE = /\.(ts|tsx|mts|cts)(\?[^#]*)?$/;
 // TS's NodeNext convention writes JS-form specifiers for TS sources; when the

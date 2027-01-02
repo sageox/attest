@@ -230,9 +230,9 @@ app.registerExecutor(webExecutor, {
 ```
 
 ```bash
-attest exec            # first run: one small model request per act
-attest plans           # record what that run resolved
-attest compile && attest exec   # second run: recorded steps make no model call
+npx --no-install attest exec            # first run: one small model request per act
+npx --no-install attest plans           # record what that run resolved
+npx --no-install attest compile && npx --no-install attest exec   # second run: recorded steps make no model call
 ```
 
 | Step | Model calls |

@@ -59,14 +59,15 @@ import {
   runReportPath,
   writeCorpusSnapshotFile,
 } from "../events/index.js";
-import { webPlainHttpRefusal, webRealModeRefusal } from "../executors/index.js";
 import {
   actPlansPathIn,
   collectActPlans,
   mergeActPlans,
   readActPlans,
+  webPlainHttpRefusal,
+  webRealModeRefusal,
   writeActPlans,
-} from "../executors/web-act-plans.js";
+} from "../executors/index.js";
 import type { FixtureSnapshot } from "../index.js";
 import type {
   ExpandedRunPlan,
