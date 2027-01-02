@@ -70,6 +70,14 @@ export const ANIMATION_SETTLE_CAP_MS = 1_000;
 export const NETWORK_QUIET_WINDOW_MS = 250;
 
 /**
+ * The quiet window after a navigation: Playwright's `networkidle`, which is
+ * what a `goto` has always promised. Longer than the per-screenshot window
+ * because a freshly loaded app often starts its first fetch from a timer or
+ * attaches its handlers a beat after `load`, and a goto runs once per page.
+ */
+export const NAVIGATION_QUIET_WINDOW_MS = 500;
+
+/**
  * A settle read costs a few milliseconds, and this interval is how far a
  * screenshot can trail the moment its page settled, so it is half the 100 ms
  * cadence the `waitFor` in-page polls use.
@@ -292,5 +300,12 @@ export type SettleCondition = "ready-state" | "network" | "busy" | "animations" 
 
 /** The diagnostic a screenshot taken before its page settled carries. */
 export const WEB_CAPTURE_UNSETTLED = "attest.web.capture-unsettled";
+
+/**
+ * Info diagnostic on a `goto` whose wait for the page to go quiet ran out its
+ * cap. The navigation still completes; without this the cap was spent in
+ * silence and the step only looked slow.
+ */
+export const WEB_GOTO_UNSETTLED = "attest.web.goto-unsettled";
 /** The overlay stylesheet could not be removed after a screenshot. */
 export const WEB_CAPTURE_RESTORE_FAILED = "attest.web.capture-restore-failed";

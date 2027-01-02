@@ -20,6 +20,9 @@ importers:
       '@xterm/headless':
         specifier: ^6.0.0
         version: 6.0.0
+      esbuild:
+        specifier: ^0.28.2
+        version: 0.28.2
       tough-cookie:
         specifier: ^6.1.0
         version: 6.1.0
@@ -39,9 +42,6 @@ importers:
       '@types/node':
         specifier: ^22.20.7
         version: 22.20.7
-      esbuild:
-        specifier: ^0.28.2
-        version: 0.28.2
       node-pty:
         specifier: ^1.1.0
         version: 1.1.0

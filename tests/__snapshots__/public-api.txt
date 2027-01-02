@@ -1,4 +1,4 @@
-# @sageox/attest (309)
+# @sageox/attest (310)
 type  ActionConstructor
 type  ActionConstructors
 type  AliasCorpus
@@ -172,6 +172,7 @@ type  ProjectFixture
 type  ProvisionedSession
 type  PublicationRun
 type  RawOf
+value readActPlans
 value readBundleManifest
 value redactAdapterError
 type  RenderedScreen

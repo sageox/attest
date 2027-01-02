@@ -10,6 +10,7 @@ import {
   compileCommand,
   execCommand,
   exportCommand,
+  plansCommand,
   pruneCommand,
   reportCommand,
   verifyCommand,
@@ -45,6 +46,7 @@ Usage:
   attest report [run]
   attest export <run> --out <dir> [--run-title <text>] [--run-tag <tag>]...
   attest baseline [run]
+  attest plans [run]
 
 Commands:
   init      Scaffold a runnable project (app file, acceptance corpus, agent
@@ -78,6 +80,10 @@ Commands:
             file it adopts every gap; with one it only DROPS entries the run
             no longer finds, never adds: gaps it does not list are printed
             and the command exits 1.
+  plans     Record the act steps the compact resolver resolved in [run]
+            (default: the newest) in <acceptanceRoot>/web-act-plans.json, so
+            the next run replays them with no model call. Only steps that
+            passed inside scenarios that passed are recorded.
   prune     Reclaim sessions left behind by interrupted runs.
             NEVER run automatically: it cannot tell a leftover from a
             CONCURRENT run's live session, so invoke it only when you know
@@ -174,6 +180,7 @@ const KNOWN_COMMANDS = new Set([
   "export",
   "prune",
   "baseline",
+  "plans",
 ]);
 
 /** How many positional operands each command takes beyond the command word. */
@@ -182,6 +189,7 @@ const POSITIONAL_OPERANDS: Record<string, number> = {
   report: 1,
   export: 1,
   baseline: 1,
+  plans: 1,
   exec: Number.POSITIVE_INFINITY,
 };
 
@@ -222,6 +230,7 @@ const COMMAND_OPTIONS: Record<string, ReadonlySet<string>> = {
   export: new Set(["app", "runs-root", "out", "allow-incomplete", ...RUN_LABEL_OPTIONS]),
   prune: new Set(["app"]),
   baseline: new Set(["app", "runs-root"]),
+  plans: new Set(["app", "runs-root"]),
 };
 
 /** `--tag is an exec option`, `--open is an exec and report option`, … */
@@ -513,7 +522,10 @@ export async function main(argv: string[]): Promise<number> {
     ...(values.open === true ? { open: true } : {}),
     ...(values.report === true ? { report: true } : {}),
     ...(values["no-html"] === true ? { html: false } : {}),
-    ...((command === "report" || command === "export" || command === "baseline") &&
+    ...((command === "report" ||
+      command === "export" ||
+      command === "baseline" ||
+      command === "plans") &&
     positionals[1] !== undefined
       ? { run: positionals[1] }
       : {}),
@@ -552,6 +564,8 @@ export async function main(argv: string[]): Promise<number> {
       return pruneCommand(opts);
     case "baseline":
       return baselineCommand(opts);
+    case "plans":
+      return plansCommand(opts);
     default:
       // Unreachable: KNOWN_COMMANDS gated the switch.
       return run(argv);

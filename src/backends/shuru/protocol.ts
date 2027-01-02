@@ -99,6 +99,25 @@ export interface SessionDescriptor {
    * produce it.
    */
   helloProof: string;
+  /**
+   * Default absent. The VM outlives this session: the guest
+   * entry runs as a supervisor that answers {@link ROUTE.rearm} and runs each
+   * session's daemon as a child process of its own.
+   */
+  reuse?: "vm";
+}
+
+/**
+ * The body of {@link ROUTE.rearm}: the fields that differ
+ * between two sessions of one VM. Everything else is fixed by the boot, and a
+ * reused VM never has secret names.
+ */
+export interface RearmRequest {
+  sessionId: string;
+  env: Record<string, string>;
+  scenarioName?: string;
+  requestToken: string;
+  helloProof: string;
 }
 
 /**
@@ -180,6 +199,16 @@ export const ROUTE = {
   screencast: "/screencast",
   prepareForCollection: "/prepare-for-collection",
   shutdown: "/shutdown",
+  /**
+   * `POST` a {@link RearmRequest}: the supervisor ends the
+   * current session's daemon, resets the guest and answers the next session's
+   * hello. `404` unless the boot descriptor carried `reuse`; `409` when the
+   * session held a secret; `500` when the reset could not be proven, after
+   * which the VM exits.
+   */
+  rearm: "/rearm",
+  /** `GET` → `{ reusable: boolean }`: false once the session's daemon holds any secret. */
+  reuseEligibility: "/reuse-eligibility",
 } as const;
 
 /** The SSE `event:` name: the guest writes it and the host dispatches on it. */
@@ -208,3 +237,13 @@ export function artifactReadStatus(err: unknown): 404 | 500 {
   });
   return unknown ? 404 : 500;
 }
+
+/** Environment variables that name a directory programs keep their state in. */
+export const HOME_VARIABLES = [
+  "HOME",
+  "TMPDIR",
+  "XDG_CONFIG_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_DATA_HOME",
+  "XDG_STATE_HOME",
+] as const;

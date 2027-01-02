@@ -1,5 +1,5 @@
 import type { ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -20,8 +20,8 @@ import { repoRoot } from "./tier1.js";
 
 /**
  * The real `daemon-entry.js` runs as a host child process from the runtime
- * tree the adapter staged, with the compiled `protocol.js` byte-patched to an
- * older revision: what a stale runtime carries. Everything else is the real
+ * tree the adapter staged, with the compiled protocol revision patched to an
+ * older one: what a stale runtime carries. Everything else is the real
  * provisioning pipeline. The daemon's own boot guard refuses before `/hello`.
  *
  * Skips, never fails, when `dist/` is absent.
@@ -77,19 +77,27 @@ function hostProcessLauncher(patchRuntimeToProtocol?: number): ShuruLauncher {
       ? {}
       : {
           beforeLaunch: (guestPath) => {
-            const protocolJs = guestPath("/attest/runtime/backends/shuru/protocol.js");
-            const source = readFileSync(protocolJs, "utf8");
-            const current = `export const SESSION_PROTOCOL_VERSION = ${SESSION_PROTOCOL_VERSION};`;
-            if (!source.includes(current)) {
+            // The runtime is staged as bundles, so the constant sits in whichever
+            // file the bundler put `protocol.ts` in.
+            const runtime = guestPath("/attest/runtime");
+            const current = new RegExp(
+              `\\b(const|var) SESSION_PROTOCOL_VERSION = ${SESSION_PROTOCOL_VERSION};`,
+            );
+            const declaring = readdirSync(runtime, { recursive: true, encoding: "utf8" })
+              .filter((rel) => rel.endsWith(".js") && !rel.startsWith("node_modules"))
+              .map((rel) => join(runtime, rel))
+              .filter((file) => current.test(readFileSync(file, "utf8")));
+            if (declaring.length !== 1) {
               throw new Error(
-                `staged protocol.js does not declare "${current}" — the compiled shape moved; update this harness`,
+                `${declaring.length} staged files declare SESSION_PROTOCOL_VERSION, expected 1: the staged shape moved; update this harness`,
               );
             }
+            const file = declaring[0] as string;
             writeFileSync(
-              protocolJs,
-              source.replace(
+              file,
+              readFileSync(file, "utf8").replace(
                 current,
-                `export const SESSION_PROTOCOL_VERSION = ${patchRuntimeToProtocol};`,
+                `$1 SESSION_PROTOCOL_VERSION = ${patchRuntimeToProtocol};`,
               ),
             );
           },

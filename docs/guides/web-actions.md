@@ -215,6 +215,86 @@ export const verbs = {
 it is carried out and are kept out of the recorded instruction. Pass `null` when
 there are none.
 
+### Resolve `act` with fewer tokens (opt-in)
+
+```ts
+import { readActPlans, webExecutor } from "@sageox/attest";
+
+app.registerExecutor(webExecutor, {
+  model: "anthropic/claude-sonnet-5",
+  act: {
+    resolver: "compact",
+    plans: readActPlans(new URL("./acceptance/web-act-plans.json", import.meta.url)),
+  },
+});
+```
+
+```bash
+npx --no-install attest exec            # first run: one small model request per act
+npx --no-install attest plans           # record what that run resolved
+npx --no-install attest compile && npx --no-install attest exec   # second run: recorded steps make no model call
+```
+
+| Step | Model calls |
+|---|---|
+| A recorded plan whose control is the only one with its identity | 0 |
+| Anything else in the main document | 1 small closed-choice request |
+| A checkbox, switch or other control that shows a state | 1 request, every run |
+| A frame, shadow root, dropdown option, drag or non-plain text field | Stagehand's `act`, as before |
+
+- **Off by default.** Without `act`, or with `resolver: "stagehand"`, nothing changes.
+- **A changed control is never replayed.** A plan runs only when exactly one control has the recorded role, name, neighboring text and region. A different control behind the same selector, or two identical rows, goes back to the model.
+- **Toggles are never replayed.** The click that ticks a box on one run unticks it on the next, so a control that shows a state always goes to the model, which can answer "already in that state" and click nothing.
+- **Refusal needs a complete list.** When no listed control is the target, the step fails without touching the page. If the page may hold a control the list does not show, the step goes to Stagehand.
+- **Recording is explicit.** `attest plans [run]` writes `<acceptanceRoot>/web-act-plans.json` from a finished run. It keeps only steps that passed inside scenarios that passed. `exec` never writes it.
+
+<details><summary>Safety details and limits</summary>
+
+- **Recompile after recording.** Plans ride in the executor config, so a changed plans file changes the compiled manifest.
+- **Checked again at the click.** The control is re-read and marked in one step, and the click targets that mark. If the page changed in between, the step fails and touches nothing.
+- **Plans hold no text.** A plan is two digests, a selector, an action and the offsets of the typed value inside the instruction. The selector is tag names and positions only, never an id, class or attribute value. A `%variable%` value is never stored.
+- **Only steps that name their control are recorded.** "Remove the first item" picks by position, so it goes to the model every run. A step is recorded when every word of the control's name is in the instruction and no other control fits as well.
+- **No guessing between look-alikes.** Two controls that read the same to the model, or a frame that could not be read, send the step to Stagehand.
+- **What makes a list incomplete.** An unreadable frame; an unlisted element with a widget role, a tab stop, a click handler, a pointer cursor or editable text; a canvas or plugin; a transparent or covered control; a custom element that may hide a closed shadow root.
+- **What still looks complete.** An element made clickable only by a script listener, with no role, tab stop or pointer cursor, is invisible to this check.
+- **A timed-out click retires the browser.** As with `click` and `fill`, a page read or input still in flight when the step times out or is aborted invalidates the session's browser, so no later step runs beside it.
+- **Usage.** The compact request is billed in the same per-action usage record as Stagehand's calls.
+- The plans file only gains and updates entries. Delete it to record from scratch.
+- A toggle is recognized by its checked, pressed, expanded or selected state. A plain button that toggles without any of those looks like any other button and can be recorded.
+- During the click the target carries a `data-attest-act` attribute, removed right after. A page that watches its own attributes can observe it.
+
+</details>
+
+### One-request `extract` (same opt-in)
+
+With `act.resolver: "compact"`, a schema'd `extract` makes one model request instead of two.
+
+| Page | What `extract` does |
+|---|---|
+| Plain page, text within 24,000 characters | one request over the whole visible text |
+| Has something text cannot stand for, or longer text | Stagehand's `extract`, as before |
+| No `schema` | Stagehand's `extract`, as before |
+
+- **Missing is not a word.** The model fills your schema's own fields and may leave any of them `null`. A `null` your schema allows is returned; one it forbids fails the step.
+- **No usable answer goes to Stagehand.** A reply that is cut off, is not JSON or does not fit the schema hands the step to Stagehand's `extract`.
+- **"None" needs evidence.** A value of `null`, `none` or `n/a` is accepted only when the page shows that word; otherwise the step fails.
+- **Never cut.** Page text is sent whole or not at all.
+- **Never reworded.** Text nodes are joined as the page has them, so `$12.99` split across two nodes stays `$12.99`.
+
+<details><summary>What sends a page to Stagehand</summary>
+
+- A frame, shadow root, canvas or media element.
+- A list with several options selected, or a table with merged cells.
+- An image, or an element with no text, that carries its meaning in `alt` or `aria-label`.
+- Text changed by `text-transform`, text made by `::before` / `::after`, and preformatted whitespace.
+- A table cell whose own text contains `|`.
+
+A label on a link, button or field is not read: it names a control.
+
+</details>
+
+Measurements: [`scripts/evals/act-speed`](../../scripts/evals/act-speed/README.md).
+
 ### Structured extraction
 
 Add a JSON Schema to an `extract` payload to get a validated object back:

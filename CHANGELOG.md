@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Scenarios reuse microVMs by default.** On the Shuru backend, a scenario that passes and never held a secret leaves its microVM to a later scenario with the same setup. Each scenario still gets its own daemon process and browser, and the guest is reset in between. Files written outside `/tmp`, the home directory and the artifacts directory, and kernel state such as the clock, can carry over. Set `sessionReuse: "off"` on the Shuru adapter for a fresh microVM every time, as before.
+
+### Added
+
+- `web` executor: opt-in `act: { resolver: "compact", plans }`. `act` resolves through one compact closed-choice model request, replays recorded plans with no model call while the recorded control is unchanged, and hands frames, shadow roots and non-click/fill steps to Stagehand. Default behavior is unchanged.
+- `web` executor, same opt-in: a schema'd `extract` on a plain page makes one model request instead of two and reports a missing value as missing instead of the word "null". Pages with frames or shadow roots, and page text over 24,000 characters, still go to Stagehand's `extract`.
+- `attest plans [run]`: records the steps the compact resolver resolved in a finished run into `<acceptanceRoot>/web-act-plans.json`; `readActPlans` loads it for the executor config.
+
 ## [0.5.3] - 2027-01-01
 
 ### Added
