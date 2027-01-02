@@ -499,6 +499,34 @@ describe("controls that hold a state", () => {
     expect(h.touched).toEqual([]);
   });
 
+  it.each(["number", "date", "range", "color", "file", ""])(
+    "hands over typing into an input of type %s, which the fill helper refuses",
+    async (type) => {
+      const field = control({ role: "textbox", type, name: "Quantity" });
+      const h = harness([field], { action: "fill", index: 0, value: "3" });
+      const out = await runFastAct(h.deps, {
+        instruction: "Enter 3 in Quantity",
+        pathname: PATH,
+        plans: new Map(),
+      });
+      expect(out.kind).toBe("handoff");
+      expect(h.touched).toEqual([]);
+    },
+  );
+
+  it("does not pass a step as already done when the control changed while the model answered", async () => {
+    const box = control({ role: "checkbox", type: "checkbox", name: "Terms", state: "checked" });
+    const answer = { action: "already", index: 0, value: "" };
+    const input = { instruction: "Check Terms", pathname: PATH, plans: new Map() };
+    expect((await runFastAct(harness([box], answer, true).deps, input)).kind).toBe("refused");
+
+    const still = harness([box], answer);
+    expect((await runFastAct(still.deps, input)).kind).toBe("done");
+    expect(still.claimed).toEqual([box]);
+    expect(still.released()).toBe(1);
+    expect(still.touched).toEqual([]);
+  });
+
   it("hands over a page that lists no control at all", async () => {
     const h = harness([], { action: "none", index: 0, value: "" });
     const out = await runFastAct(h.deps, {

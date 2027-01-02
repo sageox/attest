@@ -98,6 +98,40 @@ describe.skipIf(!enabled)("compact act — real Chromium", () => {
     expect(out.kind).toBe("done");
   });
 
+  it("doesNotPassAnAlreadyTickedBoxThatTheAppClearedWhileTheModelAnswered", async () => {
+    await show(TERMS.replace('id="terms"', 'id="terms" checked'));
+    const d = deps((lines) => ({
+      action: "already",
+      index: indexOf(lines, "Accept terms"),
+      value: "",
+    }));
+    const choose = d.choose;
+    d.choose = async (messages) => {
+      await page.evaluate("document.getElementById('terms').checked = false");
+      return choose(messages);
+    };
+    const out = await runFastAct(d, {
+      instruction: "Tick Accept terms",
+      pathname: "/",
+      plans: new Map(),
+    });
+    expect(out.kind).toBe("refused");
+  });
+
+  it("typesOnlyIntoFieldsTheFillHelperTakes", async () => {
+    await show(`<textarea aria-label="Notes"></textarea><input type="number" aria-label="Quantity">
+      <input type="date" aria-label="Due"><div role="textbox" contenteditable="true" tabindex="0" aria-label="Body">x</div>`);
+    const fill = async (name: string) =>
+      (
+        await runFastAct(
+          deps((lines) => ({ action: "fill", index: indexOf(lines, name), value: "3" })),
+          { instruction: `Enter 3 in ${name}`, pathname: "/", plans: new Map() },
+        )
+      ).kind;
+    expect(await fill("Notes")).toBe("done");
+    for (const name of ["Quantity", "Due", "Body"]) expect(await fill(name), name).toBe("handoff");
+  });
+
   it("showsTheStateOfEveryKindOfToggle", async () => {
     await show(
       `<div role="switch" aria-checked="true" tabindex="0">Wifi</div>

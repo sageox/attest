@@ -15,7 +15,7 @@ import { z } from "zod";
 /** One visible control, as the page reports it. */
 export const actControlSchema = z.strictObject({
   role: z.string(),
-  /** The `type` attribute of an `<input>`, empty otherwise. */
+  /** The `type` attribute of an `<input>`, `textarea` for a `<textarea>`, empty otherwise. */
   type: z.string(),
   name: z.string(),
   /** Text beside the control that belongs to no other control: its row or field. */
@@ -37,6 +37,13 @@ export const actControlSchema = z.strictObject({
   selector: z.string().nullable(),
 });
 export type ActControl = z.infer<typeof actControlSchema>;
+
+/**
+ * The input types the deterministic fill accepts; a number, date or range
+ * field, or a rich-text editor (an element with only a textbox role), makes it
+ * throw.
+ */
+const FILLABLE_TYPES = new Set(["textarea", "text", "search", "email", "url", "tel", "password"]);
 
 /**
  * The only selector shape a snapshot produces and a plan may hold: tag names
@@ -200,7 +207,7 @@ const SNAPSHOT_BODY = `
   };
   const listed = walk(document, []).filter(visible).map((el) => ({ el, control: {
     role: roleOf(el),
-    type: el.tagName === 'INPUT' ? (el.getAttribute('type') || 'text').toLowerCase() : '',
+    type: el.tagName === 'INPUT' ? (el.getAttribute('type') || 'text').toLowerCase() : el.tagName === 'TEXTAREA' ? 'textarea' : '',
     name: nameOf(el),
     context: contextOf(el),
     region: regionOf(el),
@@ -508,7 +515,7 @@ export async function runFastAct(
   }
   // A combobox or searchbox input, or an editable region without a role, is
   // not listed as a textbox yet takes text. Stagehand knows how to type there.
-  if (action === "fill" && control.role !== "textbox") {
+  if (action === "fill" && (control.role !== "textbox" || !FILLABLE_TYPES.has(control.type))) {
     return { kind: "handoff", reason: "the control to type into is not a plain textbox" };
   }
   if (action === "already") {
@@ -517,6 +524,11 @@ export async function runFastAct(
     if (control.state.split(", ").every((s) => /^(|disabled|state unknown)$/.test(s))) {
       return { kind: "handoff", reason: "the model reported a state the control does not show" };
     }
+    // Asked of the page again, state included: the app may have changed the
+    // control while the model was answering.
+    const held = await deps.claim(control, false);
+    if (held === null) return { kind: "refused", message: PAGE_CHANGED };
+    await held.release().catch(() => undefined);
     return { kind: "done", via: "already", selector: control.selector };
   }
 
