@@ -200,6 +200,76 @@ describe.skipIf(!enabled)("compact act — real Chromium", () => {
     expect(framed.controls.map((c) => c.name)).toEqual(["Save"]);
   });
 
+  // "None of these" may fail a step only when the list is everything a person
+  // could click or type into. Each page here holds a Save button plus one
+  // thing a person can use that the list does not show.
+  const HIDDEN_FROM_THE_LIST: [string, string][] = [
+    ["a menu item that is a checkbox", '<div role="menuitemcheckbox" tabindex="-1">Wrap</div>'],
+    ["a role this path has never heard of", '<div role="treeitem">Inbox</div>'],
+    ["an editor with a bare contenteditable", '<div contenteditable="">Notes</div>'],
+    ["a plain-text editor", '<div contenteditable="plaintext-only">Notes</div>'],
+    ["an element with a click handler", '<div onclick="void 0">Archive</div>'],
+    ["an element styled as clickable", '<div style="cursor:pointer">Archive</div>'],
+    ["a focusable element", '<div tabindex="0">Archive</div>'],
+    ["a canvas", '<canvas width="200" height="80"></canvas>'],
+    [
+      "a real checkbox hidden behind a drawn one",
+      '<label><input type="checkbox" style="opacity:0;position:absolute"><span>Remember me</span></label>',
+    ],
+    [
+      "a button under an overlay",
+      '<div style="position:relative"><button>Pay</button><div style="position:absolute;inset:0;background:#fff"></div></div>',
+    ],
+    ["a details element with no summary of its own", "<details><p>More</p></details>"],
+  ];
+  it.each(HIDDEN_FROM_THE_LIST)("aPageWith %s isHandedOverOnNone", async (_what, extra) => {
+    await show(`<button>Save</button>${extra}`);
+    const snapshot = actSnapshotSchema.parse(await page.evaluate(ACT_SNAPSHOT_EXPRESSION));
+    expect(snapshot.controls.map((c) => c.name)).toContain("Save");
+    expect(snapshot.unseen).toBe(true);
+    const out = await runFastAct(
+      deps(() => ({ action: "none", index: 0, value: "" })),
+      { instruction: "Do the other thing", pathname: "/", plans: new Map() },
+    );
+    expect(out.kind).toBe("handoff");
+  });
+
+  it("aCustomElementThatMayHoldAClosedShadowRootIsHandedOverOnNone", async () => {
+    await show("<button>Save</button><x-closed></x-closed>");
+    await page.evaluate(`(() => {
+      if (!customElements.get('x-closed')) customElements.define('x-closed', class extends HTMLElement {
+        constructor() { super(); this.attachShadow({ mode: 'closed' }).innerHTML = '<button>Pay</button>'; }
+      });
+    })()`);
+    const snapshot = actSnapshotSchema.parse(await page.evaluate(ACT_SNAPSHOT_EXPRESSION));
+    expect(snapshot.unseen).toBe(true);
+  });
+
+  it("anOrdinaryPageIsStillCompleteSoNoneFailsTheStep", async () => {
+    await show(
+      `<header><nav aria-label="Main"><a href="/a">Home</a></nav></header>
+       <main role="main"><h1 tabindex="-1">Orders</h1>
+         <form><label>Email <input type="email"></label>
+           <label><input type="checkbox"> Remember me</label>
+           <select aria-label="Sort"><option>Newest</option></select>
+           <button style="cursor:pointer"><span>Save</span></button></form>
+         <ul role="list"><li role="listitem">One</li></ul>
+         <div role="tablist"><button role="tab" aria-selected="true">All</button></div>
+         <details><summary>More</summary><p>Text</p></details>
+         <button disabled>Delete</button>
+         <button style="display:none">Hidden</button>
+         <img alt="logo" role="img" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">
+       </main><footer role="contentinfo">Footer</footer>`,
+    );
+    const snapshot = actSnapshotSchema.parse(await page.evaluate(ACT_SNAPSHOT_EXPRESSION));
+    expect(snapshot.unseen).toBe(false);
+    const out = await runFastAct(
+      deps(() => ({ action: "none", index: 0, value: "" })),
+      { instruction: "Cancel the order", pathname: "/", plans: new Map() },
+    );
+    expect(out.kind).toBe("refused");
+  });
+
   it("aTextFieldWithAnotherRoleIsHandedOverNotRefused", async () => {
     await show(
       `<input role="combobox" aria-label="City"><input type="search" role="searchbox" aria-label="Find">

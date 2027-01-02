@@ -95,6 +95,7 @@ describe("runFastAct", () => {
     expect(out).toEqual({
       kind: "done",
       via: "model",
+      action: "click",
       selector: "body:nth-of-type(1) > primary-action:nth-of-type(1)",
       plan: planFor("Click Place order", place),
     });
@@ -119,6 +120,7 @@ describe("runFastAct", () => {
     expect(out).toEqual({
       kind: "done",
       via: "replay",
+      action: "click",
       selector: "body:nth-of-type(1) > primary-action:nth-of-type(1)",
     });
   });
@@ -153,6 +155,7 @@ describe("runFastAct", () => {
     expect(out).toEqual({
       kind: "done",
       via: "relocated",
+      action: "click",
       selector: "body:nth-of-type(1) > confirm:nth-of-type(1)",
       plan: planFor("Click Place order", moved),
     });
@@ -274,6 +277,7 @@ describe("runFastAct", () => {
     expect(out).toEqual({
       kind: "done",
       via: "model",
+      action: "fill",
       selector: "body:nth-of-type(1) > qty:nth-of-type(1)",
     });
   });
@@ -441,6 +445,7 @@ describe("controls that hold a state", () => {
     expect(out).toEqual({
       kind: "done",
       via: "model",
+      action: "click",
       selector: "body:nth-of-type(1) > terms:nth-of-type(1)",
     });
     expect(h.touched).toHaveLength(1);

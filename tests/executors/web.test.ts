@@ -3792,6 +3792,231 @@ describe("web executor — waitFor gone condition", () => {
       expect(handedOff[0]).toBeGreaterThan(0);
       expect(handedOff[0]).toBeLessThanOrEqual(1_710);
     }, 5_000);
+
+    // The guards direct click and fill have, asked of the compact path.
+    describe("it guards the browser the way a direct click does", () => {
+      const click = async () => ({ action: "click", index: 0, value: "" });
+      const EXTRACT = webExecutor.actions.extract("the total", {
+        schema: { type: "object", properties: { total: { type: "string" } } },
+        timeoutMs: 200,
+      });
+      const never = () => new Promise<never>(() => undefined);
+
+      async function guarded(overrides: {
+        evaluate?: (expression: string) => Promise<unknown>;
+        interact?: NonNullable<FakeDriver["page"]["interact"]>;
+        choose?: () => Promise<unknown>;
+      }) {
+        const asked: string[] = [];
+        const clicks: string[] = [];
+        const driver = {
+          ...fakeDriver({
+            evaluate: (async (expression: string) => {
+              asked.push(expression);
+              return (overrides.evaluate ?? evaluate)(expression);
+            }) as NonNullable<FakeDriver["page"]["evaluate"]>,
+            interact:
+              overrides.interact ??
+              (async (kind) => {
+                clicks.push(kind);
+              }),
+          }),
+          choose: overrides.choose ?? click,
+        };
+        const built = await buildReal(driver as FakeDriver, { act: { resolver: "compact" } });
+        return { ...built, asked, clicks };
+      }
+      const act = (timeoutMs: number) =>
+        webExecutor.actions.act({ instruction: "Save it", timeoutMs });
+
+      it("aClickStillInFlightAtTheDeadlineRetiresTheBrowser", async () => {
+        const { exec, resource } = await guarded({ interact: never });
+        const outcome = await exec.execute(act(200), ctx());
+        expect(outcome.status).toBe("timeout");
+        expect(outcome.subAction?.failureMessage).toMatch(/timed out after 200ms/);
+        expect(resource.operations?.invalid).toBe(true);
+        // The next step must not run beside the click that is still pending.
+        const next = await exec.execute(act(200), ctx());
+        expect(next.status).not.toBe("completed");
+      }, 5_000);
+
+      it.each([
+        ["the page list", "listed.map", act(200)],
+        ["the claim on the control", "setAttribute(", act(200)],
+        ["the page text for an extract", "opaque", EXTRACT],
+      ])(
+        "%s stillInFlightAtTheDeadlineRetiresTheBrowser",
+        async (_what, part, action) => {
+          const { exec, resource, clicks } = await guarded({
+            evaluate: (expression) => (expression.includes(part) ? never() : evaluate(expression)),
+          });
+          const outcome = await exec.execute(action, ctx());
+          expect(outcome.status).toBe("timeout");
+          expect(resource.operations?.invalid).toBe(true);
+          expect(clicks).toEqual([]);
+        },
+        5_000,
+      );
+
+      it("aModelThatOutlivesTheStepLeavesTheBrowserUsable: nothing is pending in it", async () => {
+        const { exec, resource } = await guarded({ choose: never });
+        expect((await exec.execute(act(200), ctx())).status).toBe("timeout");
+        expect(resource.operations?.invalid).toBe(false);
+      }, 5_000);
+
+      it("aSlowCleanupAfterTheClickDoesNotRetireTheBrowser", async () => {
+        const { exec, resource } = await guarded({
+          evaluate: (expression) =>
+            expression.includes("removeAttribute(") ? never() : evaluate(expression),
+        });
+        expect((await exec.execute(act(20_000), ctx())).status).toBe("completed");
+        expect(resource.operations?.invalid).toBe(false);
+      }, 6_000);
+
+      it("anAnswerThatArrivesAfterTheInvocationAbortedTouchesNothing", async () => {
+        const controller = new AbortController();
+        let answer: (value: unknown) => void = () => undefined;
+        let asking!: () => void;
+        const atTheModel = new Promise<void>((resolve) => {
+          asking = resolve;
+        });
+        const { exec, asked, clicks } = await guarded({
+          choose: () =>
+            new Promise((resolve) => {
+              answer = resolve;
+              asking();
+            }),
+        });
+        const pending = exec.execute(act(20_000), ctx(controller.signal));
+        await atTheModel;
+        const before = asked.length;
+        controller.abort();
+        expect((await pending).status).toBe("timeout");
+        answer({ action: "click", index: 0, value: "" });
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(clicks).toEqual([]);
+        // Not even the claim, which would mark an element on a page in teardown.
+        expect(asked.slice(before)).toEqual([]);
+      }, 5_000);
+
+      it("aHandoffDecidedAfterTheInvocationAbortedStartsNoStagehandCall", async () => {
+        const controller = new AbortController();
+        let answer: (value: unknown) => void = () => undefined;
+        let asking!: () => void;
+        const atTheModel = new Promise<void>((resolve) => {
+          asking = resolve;
+        });
+        const handedOff: string[] = [];
+        const driver = {
+          ...fakeDriver({
+            evaluate,
+            interact: async () => undefined,
+            act: async (instruction) => {
+              handedOff.push(instruction);
+              return { success: true, message: "", actionDescription: "", actions: [] };
+            },
+          }),
+          choose: () =>
+            new Promise((resolve) => {
+              answer = resolve;
+              asking();
+            }),
+        };
+        const { exec } = await buildReal(driver as FakeDriver, { act: { resolver: "compact" } });
+        const pending = exec.execute(act(20_000), ctx(controller.signal));
+        await atTheModel;
+        controller.abort();
+        expect((await pending).status).toBe("timeout");
+        answer({ action: "other", index: 0, value: "" });
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(handedOff).toEqual([]);
+      }, 5_000);
+
+      it("anAbortMidClickRetiresTheBrowser", async () => {
+        const controller = new AbortController();
+        let entered!: () => void;
+        const clicking = new Promise<void>((resolve) => {
+          entered = resolve;
+        });
+        const { exec, resource } = await guarded({
+          interact: () => {
+            entered();
+            return never();
+          },
+        });
+        const pending = exec.execute(act(20_000), ctx(controller.signal));
+        await clicking;
+        controller.abort();
+        expect((await pending).status).toBe("timeout");
+        expect(resource.operations?.invalid).toBe(true);
+      }, 5_000);
+
+      it("aBrowserErrorIsReducedToACategory: typed or page text never reaches the record", async () => {
+        const { exec } = await guarded({
+          interact: async () => {
+            throw new Error("could not type hunter2 into person@test.example");
+          },
+        });
+        const outcome = await exec.execute(act(2_000), ctx());
+        expect(outcome.status).toBe("failed");
+        expect(outcome.subAction?.failureMessage).toBe("web browser interaction failed");
+        expect(JSON.stringify(outcome)).not.toContain("hunter2");
+      }, 5_000);
+
+      it("theRecordNamesWhatWasDone: the method and the control, never a value", async () => {
+        const { exec } = await guarded({
+          choose: async () => ({ action: "fill", index: 0, value: "hunter2" }),
+          evaluate: async (expression) =>
+            expression.includes("listed.map")
+              ? { controls: [{ ...control, role: "textbox", type: "text" }], unseen: false }
+              : evaluate(expression),
+        });
+        const outcome = await exec.execute(
+          webExecutor.actions.act({ instruction: "Type hunter2 into Save", timeoutMs: 2_000 }),
+          ctx(),
+        );
+        expect(outcome.status).toBe("completed");
+        expect(outcome.subAction?.llm?.actions).toEqual([
+          {
+            method: "fill",
+            arguments: [],
+            selector: "#save",
+            description: "chosen by the compact resolver (model)",
+          },
+        ]);
+      }, 5_000);
+
+      it("aBrowserWithNoOperationGuardIsHandedToStagehand", async () => {
+        const handedOff: string[] = [];
+        const clicks: string[] = [];
+        const driver = {
+          ...fakeDriver({
+            evaluate,
+            interact: async (kind) => {
+              clicks.push(kind);
+            },
+            act: async (instruction) => {
+              handedOff.push(instruction);
+              return { success: true, message: "", actionDescription: "", actions: [] };
+            },
+          }),
+          choose: click,
+        };
+        const { resource } = await createBrowserResource(
+          async () => ({ page: driver as FakeDriver, close: async () => undefined }),
+          { artifactsDir: evidenceDir() },
+        );
+        const { operations: _dropped, ...unguarded } = resource;
+        const exec = await createWebExecutor(
+          { model: "anthropic/claude-test", act: { resolver: "compact" } } as never,
+          createFixedSessionResources({ browser: unguarded as typeof resource }),
+        );
+        const outcome = await exec.execute(act(2_000), ctx());
+        expect(outcome.status).toBe("completed");
+        expect(handedOff).toEqual(["Save it"]);
+        expect(clicks).toEqual([]);
+      }, 5_000);
+    });
   });
 
   it("aTextWaitSurvivesTheDocumentBeingReplacedMidWait", async () => {

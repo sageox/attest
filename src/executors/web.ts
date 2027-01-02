@@ -1481,6 +1481,41 @@ function stepBudget(timeoutMs: number, what: string) {
   };
 }
 
+/**
+ * One browser call of the compact path, guarded as a direct click is: it does
+ * not start once the invocation has aborted or the browser was retired, and a
+ * call still in flight when the step gives up retires the browser, so a later
+ * step never runs beside it.
+ */
+function supervisedCall<T>(
+  budget: ReturnType<typeof stepBudget>,
+  invocation: AbortSignal,
+  operations: NonNullable<BrowserSessionResource["operations"]>,
+  start: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  if (invocation.aborted) return Promise.reject(new Error("web invocation aborted"));
+  if (operations.invalid)
+    return Promise.reject(
+      new Error("web browser resource is invalid after an abandoned operation"),
+    );
+  const signal = AbortSignal.any([invocation, AbortSignal.timeout(budget.left())]);
+  let settled = false;
+  const operation = operations.track(
+    start(signal).finally(() => {
+      settled = true;
+    }),
+  );
+  // Async, so the throw rejects the race instead of escaping the abort event.
+  return raceAbort(signal, operation, async () => {
+    if (!settled) operations.invalidate();
+    throw invocation.aborted ? new Error("web invocation aborted") : budget.timedOut();
+  }).catch((error: unknown) => {
+    // A call cut off by its own signal at the deadline says "aborted"; the
+    // step ran out of time and must say so.
+    throw budget.expired() && !invocation.aborted ? budget.timedOut() : error;
+  });
+}
+
 function looksLikeNetworkChanged(error: unknown): boolean {
   return (
     error instanceof Error &&
@@ -3546,10 +3581,15 @@ function realExecute<A extends WebAction>(
             resolved.fastActPlans === undefined ||
             evaluate === undefined ||
             interact === undefined ||
-            choose === undefined
+            choose === undefined ||
+            // Without the operation guard a timed-out click could not retire
+            // the browser, and a later step would run beside it.
+            operations === undefined
           ) {
             return viaStagehand();
           }
+          const browserCall = <T>(start: (signal: AbortSignal) => Promise<T>) =>
+            supervisedCall(budget, ctx.signal, operations, start);
           for (const plan of resolved.fastActPlans) {
             if (!state.actPlans.has(plan.key)) state.actPlans.set(plan.key, plan);
           }
@@ -3561,12 +3601,13 @@ function realExecute<A extends WebAction>(
           }
           fast = await runFastAct(
             {
-              snapshot: () => budget.within(evaluate.call(driver.page, ACT_SNAPSHOT_EXPRESSION)),
+              snapshot: () =>
+                browserCall(() => evaluate.call(driver.page, ACT_SNAPSHOT_EXPRESSION)),
               choose: (messages) => withinBudget(budget, choose.call(driver, messages)),
               claim: async (expected, unique) => {
                 const nonce = randomUUID();
                 const selector = `[${ACT_CLAIM_ATTRIBUTE}="${nonce}"]`;
-                const held = await budget.within(
+                const held = await browserCall(() =>
                   evaluate.call(driver.page, actClaimExpression(expected, unique, nonce)),
                 );
                 if (held !== true) return null;
@@ -3576,29 +3617,29 @@ function realExecute<A extends WebAction>(
                   // On its own short clock, not the step's: a renderer that
                   // stalls after the click would otherwise hold a finished
                   // step until the whole invocation is killed.
-                  release: () =>
-                    withDeadline(
-                      evaluate.call(
-                        driver.page,
-                        `document.querySelector(${JSON.stringify(selector)})?.removeAttribute(${JSON.stringify(ACT_CLAIM_ATTRIBUTE)})`,
+                  // Tracked but never a reason to retire the browser: late,
+                  // it can only remove this step's own mark.
+                  release: async () => {
+                    if (ctx.signal.aborted || operations.invalid) return;
+                    await withDeadline(
+                      operations.track(
+                        evaluate.call(
+                          driver.page,
+                          `document.querySelector(${JSON.stringify(selector)})?.removeAttribute(${JSON.stringify(ACT_CLAIM_ATTRIBUTE)})`,
+                        ),
                       ),
                       ACT_RELEASE_TIMEOUT_MS,
                       "web act cleanup",
-                    ).then(
-                      () => undefined,
-                      () => undefined,
-                    ),
+                    ).catch(() => undefined);
+                  },
                 };
               },
               interact: (kind, selector, value) =>
-                budget.within(
-                  interact.call(
-                    driver.page,
-                    kind,
-                    selector,
-                    value,
-                    AbortSignal.any([ctx.signal, AbortSignal.timeout(budget.left())]),
-                  ),
+                browserCall((signal) =>
+                  interact.call(driver.page, kind, selector, value, signal).catch(() => {
+                    // A driver's error may quote the typed value or page text.
+                    throw new WebInteractionError("web browser interaction failed");
+                  }),
                 ),
             },
             {
@@ -3608,7 +3649,12 @@ function realExecute<A extends WebAction>(
               plans: state.actPlans,
             },
           );
-          if (fast.kind === "handoff") return viaStagehand(budget.left());
+          if (fast.kind === "handoff") {
+            // Decided on a late answer, after the invocation gave up: a
+            // Stagehand call started now would act on a page in teardown.
+            if (ctx.signal.aborted) throw new Error("web invocation aborted");
+            return viaStagehand(budget.left());
+          }
           if (fast.kind === "refused") {
             return {
               success: false,
@@ -3626,7 +3672,19 @@ function realExecute<A extends WebAction>(
                 ? `Nothing to do, the control already holds the requested state: ${fast.selector}`
                 : `Action performed on selector: ${fast.selector}`,
             actionDescription: ap.instruction,
-            actions: [],
+            // What was done and to which control, as Stagehand's record has
+            // it. No arguments: they would be the typed value.
+            actions:
+              fast.via === "already"
+                ? []
+                : [
+                    {
+                      method: fast.action,
+                      arguments: [],
+                      selector: fast.selector,
+                      description: `chosen by the compact resolver (${fast.via})`,
+                    },
+                  ],
           };
         });
         // A replayed step reached no model, so it reports as the cache hit it is
@@ -3700,13 +3758,17 @@ function realExecute<A extends WebAction>(
             resolved.fastActPlans === undefined ||
             schema === undefined ||
             evaluate === undefined ||
-            choose === undefined
+            choose === undefined ||
+            operations === undefined
           ) {
             return await viaStagehand();
           }
           const fast = await runFastExtract(
             {
-              pageText: () => budget.within(evaluate.call(driver.page, EXTRACT_TEXT_EXPRESSION)),
+              pageText: () =>
+                supervisedCall(budget, ctx.signal, operations, () =>
+                  evaluate.call(driver.page, EXTRACT_TEXT_EXPRESSION),
+                ),
               ask: (messages, replySchema) =>
                 withinBudget(budget, choose.call(driver, messages, replySchema)),
             },
@@ -3716,6 +3778,7 @@ function realExecute<A extends WebAction>(
           // like any other failed request. It is a timeout: starting
           // Stagehand then would spend a model call nobody waits for.
           if (fast.kind === "handoff") {
+            if (ctx.signal.aborted) throw new Error("web invocation aborted");
             if (budget.expired()) throw budget.timedOut();
             return await viaStagehand(budget.left());
           }

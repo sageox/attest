@@ -72,12 +72,44 @@ const SNAPSHOT_BODY = `
     if (root instanceof ShadowRoot) return root.host;
     return (root.defaultView && root.defaultView.frameElement) || null;
   };
-  // Set when part of the page could not be read: a frame from another origin.
-  // Its controls are missing from the list, not from the page.
+  // Set when the list cannot be shown to hold everything a person could click
+  // or type into: a frame that could not be read, or an element that is not a
+  // listed kind yet may take input. Such a control is missing from the list,
+  // not from the page.
   let unseen = false;
+  // Roles that only describe structure. Named so that a role this code has
+  // never heard of counts as a possible control, not as nothing.
+  const STRUCTURE = new Set('alert alertdialog article banner blockquote caption cell code complementary contentinfo definition deletion dialog directory document emphasis feed figure form generic group heading image img insertion list listitem log main marquee math menu menubar meter navigation none note paragraph presentation progressbar radiogroup region rowgroup search status strong subscript superscript table tablist tabpanel term time timer toolbar tooltip'.split(' '));
+  const rendered = (el) => el.checkVisibility({ checkVisibilityCSS: true });
+  const mayTakeInput = (el) => {
+    const tag = el.tagName;
+    // Frames are walked, or reported unseen, below.
+    if (tag === 'IFRAME' || tag === 'FRAME') return false;
+    const role = (el.getAttribute('role') || '').trim().toLowerCase().split(/\\s+/)[0];
+    const view = el.ownerDocument.defaultView;
+    const label = el.closest('label');
+    return (
+      (role !== '' && !STRUCTURE.has(role)) ||
+      (el.isContentEditable && !(el.parentElement && el.parentElement.isContentEditable)) ||
+      el.tabIndex >= 0 ||
+      // Pixels and plugins can draw controls no element stands for.
+      tag === 'CANVAS' || tag === 'OBJECT' || tag === 'EMBED' ||
+      // The browser draws this one's toggle itself.
+      (tag === 'DETAILS' && !el.querySelector(':scope > summary')) ||
+      // A defined custom element may hold a closed shadow root, which a page
+      // script cannot tell from none.
+      (tag.includes('-') && !el.shadowRoot && !!(view && view.customElements.get(el.localName))) ||
+      el.getAttributeNames().some((n) => /^on(?!load|error|unload|beforeunload|resize|scroll|animation|transition)/.test(n)) ||
+      // Listeners added from script are invisible here; a pointer cursor is
+      // how a page shows one. Inherited, so text inside a listed control or
+      // its label does not count.
+      (!!view && view.getComputedStyle(el).cursor === 'pointer' && !el.closest(CONTROL) && !(label && label.control))
+    ) && rendered(el);
+  };
   const walk = (root, out) => {
     for (const el of root.querySelectorAll('*')) {
       if (el.matches(CONTROL)) out.push(el);
+      else if (!unseen && mayTakeInput(el)) unseen = true;
       if (el.shadowRoot) walk(el.shadowRoot, out);
       if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
         let doc = null;
@@ -205,7 +237,14 @@ const SNAPSHOT_BODY = `
     const css = parts.join(' > ');
     return document.querySelectorAll(css).length === 1 ? css : null;
   };
-  const listed = walk(document, []).filter(visible).map((el) => ({ el, control: {
+  // A control that is on the page but transparent, empty or covered is left
+  // out, yet a person may still reach it through whatever is drawn over it.
+  const shown = (el) => {
+    if (visible(el)) return true;
+    if (rendered(el)) unseen = true;
+    return false;
+  };
+  const listed = walk(document, []).filter(shown).map((el) => ({ el, control: {
     role: roleOf(el),
     type: el.tagName === 'INPUT' ? (el.getAttribute('type') || 'text').toLowerCase() : el.tagName === 'TEXTAREA' ? 'textarea' : '',
     name: nameOf(el),
@@ -227,7 +266,11 @@ export const ACT_SNAPSHOT_EXPRESSION = `(() => {${SNAPSHOT_BODY}  return { contr
 /** What {@link ACT_SNAPSHOT_EXPRESSION} returns. */
 export const actSnapshotSchema = z.strictObject({
   controls: z.array(actControlSchema),
-  /** True when a frame could not be read, so a control may exist that is not listed. */
+  /**
+   * True when a control may exist that is not listed: a frame could not be
+   * read, or the page holds something that may take input and is not a listed
+   * kind, or a listed kind that is transparent or covered.
+   */
   unseen: z.boolean(),
 });
 
@@ -383,7 +426,13 @@ export interface FastActDeps {
 
 export type FastActOutcome =
   /** Acted. `plan` is set when the step can be replayed next time. */
-  | { kind: "done"; via: "replay" | "relocated" | "model"; selector: string; plan?: ActPlan }
+  | {
+      kind: "done";
+      via: "replay" | "relocated" | "model";
+      action: "click" | "fill";
+      selector: string;
+      plan?: ActPlan;
+    }
   /** The control already holds the state the step asks for. Nothing was touched. */
   | { kind: "done"; via: "already"; selector: string; plan?: undefined }
   /**
@@ -473,10 +522,11 @@ export async function runFastAct(
         return { kind: "refused", message: PAGE_CHANGED };
       }
       return target.selector === plan.selector
-        ? { kind: "done", via: "replay", selector: target.selector }
+        ? { kind: "done", via: "replay", action: plan.action, selector: target.selector }
         : {
             kind: "done",
             via: "relocated",
+            action: plan.action,
             selector: target.selector,
             plan: { ...plan, selector: target.selector },
           };
@@ -495,7 +545,9 @@ export async function runFastAct(
   const { action, index, value } = choice.data;
   if (action === "none") {
     // "None of these" is only "not on the page" when the list is the page.
-    if (unseen) return { kind: "handoff", reason: "a frame on the page could not be read" };
+    if (unseen) {
+      return { kind: "handoff", reason: "the page may hold a control the list does not show" };
+    }
     return { kind: "refused", message: "no control on the page matches the instruction" };
   }
   const control = controls[index];
@@ -554,6 +606,7 @@ export async function runFastAct(
   return {
     kind: "done",
     via: "model",
+    action,
     selector: control.selector,
     ...(recordable
       ? {
