@@ -612,6 +612,41 @@ Two steps, so adopters can find it:
   [community executors](runner-catalog.md#community-executor-packages) table:
   the package name, what it drives, and the platforms its dependencies load on.
 
+## Driving something a microVM cannot hold
+
+A Windows desktop, an iOS simulator or a phone on a cable lives on a real
+machine, not in the Linux microVM. Run the session on that machine with
+`hostSessionProvider`:
+
+```ts
+import { hostSessionProvider } from "@sageox/attest/backends/host";
+
+app.useSessionProvider(
+  hostSessionProvider({
+    name: "pixel-9 (this machine)",
+    async prepare({ sessionId }) {
+      const device = await bootDevice("pixel-9"); // give every external call a timeout
+      return {
+        env: { DEVICE_ID: device.id },
+        diagnostics: [{ severity: "info", code: "phone.device", message: `ran on ${device.name}` }],
+        release: () => device.reset(),
+      };
+    },
+  }),
+);
+```
+
+It loads the bundle and installed executor packages, queues sessions for the
+one device, masks secrets in errors, and cleans up. You write `prepare`.
+
+| Know this | Why |
+|---|---|
+| **It is no sandbox** | Scenario code runs as you, with your network. Use a machine or runner you can throw away. |
+| **No allowlist, no browser** | It says so in `capabilities`, so Attest refuses a project that needs either. One project has one backend, so it cannot mix in Shuru web sessions. |
+| **One session at a time** by default | One screen, one pointer. A scenario with two personas is refused, not left waiting. Raise `maxSessions` only if the device has room. |
+
+An executor package can wrap it, and export a provider with the device's own options.
+
 ## Reaching a device or service outside the session
 
 Executors run inside the session's Linux microVM. A phone on a USB cable, a

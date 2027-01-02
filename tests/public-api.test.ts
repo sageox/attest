@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const ENTRY_POINTS = {
   "@sageox/attest": "src/index.ts",
+  "@sageox/attest/backends/host": "src/backends/host/index.ts",
   "@sageox/attest/backends/shuru": "src/backends/shuru/index.ts",
 } as const;
 

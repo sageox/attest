@@ -759,3 +759,20 @@ addon still fails to load in the guest; that is the package's to fix.
   network.
 
 </details>
+
+## Amendment (2027-01-01): a backend for real machines
+
+Core now ships `hostSessionProvider` (`@sageox/attest/backends/host`), which runs
+a session in the host process. **Why: some things no microVM can hold.** A
+Windows desktop, an iOS simulator and a phone on a cable each needed their own
+backend, and each wrote the same hundred lines: staging, queueing, masking,
+teardown.
+
+**Decision 11 holds: it is never a default.**
+
+- **Chosen by name:** a project imports it and registers it. `attest init` does
+  not write it, and no error falls back to it.
+- **Honest about itself:** it declares no network allowlist and no browser, so
+  the core refuses a project that needs either.
+- **Not a test double:** real executors run against a real device. The fake
+  provider stays unexported.
