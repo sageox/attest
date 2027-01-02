@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -740,6 +740,37 @@ describe("a published runtime is reused by later runs and never rewritten", () =
     chmodSync(cache, 0o777);
     expect(() => stageRun(root)).toThrow(/runtime cache .* writable by no one else/);
   });
+
+  it.skipIf(process.platform !== "darwin")(
+    "refusesACacheDirectoryWhoseMacAclLetsOthersWriteDespiteItsMode",
+    () => {
+      const root = tempDir("shuru-cache-acl-");
+      stageRun(root);
+      endRun();
+      const cache = join(stagingBaseFor(root), "runtime-cache");
+      execFileSync("/bin/chmod", ["+a", "everyone allow add_file,delete_child", cache]);
+      expect(() => stageRun(root)).toThrow(/runtime cache .* writable by no one else/);
+    },
+  );
+
+  it.skipIf(process.platform !== "darwin")(
+    "doesNotReuseAPublishedRuntimeWithOneFileOthersCanWrite",
+    () => {
+      // Its size can stay the same, so the file and byte counts would not show it.
+      const root = tempDir("shuru-cache-acl-file-");
+      const first = stageRun(root);
+      endRun();
+      const [file] = readdirSync(first.runtimeDir, { recursive: true, withFileTypes: true }).filter(
+        (entry) => entry.isFile() && entry.name.endsWith(".js"),
+      );
+      execFileSync("/bin/chmod", [
+        "+a",
+        "everyone allow write",
+        join(file?.parentPath ?? "", file?.name ?? ""),
+      ]);
+      expect(stageRun(root).runtimeDir).not.toBe(first.runtimeDir);
+    },
+  );
 
   it("pruneKeepsPublishedRuntimesWhileARunIsAliveAndRemovesThemWhenNoneIs", () => {
     const root = tempDir("shuru-cache-prune-");

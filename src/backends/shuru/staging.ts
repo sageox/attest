@@ -38,7 +38,7 @@ import {
   executorPackagesDigest,
 } from "../../runtime/executor-packages.js";
 import { FRAMEWORK_PACKAGE } from "../../runtime/framework-package.js";
-import { macAclGrantsWrite } from "../../runtime/mac-acl.js";
+import { macAclGrantsWrite, macAclGrantsWriteWithin } from "../../runtime/mac-acl.js";
 import {
   type ClosureEdge,
   type PackageInstance,
@@ -518,7 +518,7 @@ function runtimeCacheFor(base: string): string {
   }
   // The base itself was vetted by `runRootFor`. This catches a cache another
   // account prepared inside it before the base's mode was tightened.
-  if (!ownedAndClosed(cache)) {
+  if (!ownedAndClosed(cache) || (process.platform === "darwin" && macAclGrantsWrite(cache))) {
     throw stagingOffense(
       `runtime cache ${cache} is not a directory owned by this user and writable by no one else; another local user could swap the code every session runs. Remove it and retry`,
       cache,
@@ -659,6 +659,8 @@ function publishedRuntime(cache: string, digest: string): string | undefined {
 function runtimeIsWhole(dir: string): boolean {
   try {
     if (!ownedAndClosed(dir)) return false;
+    // The counts below cannot show an edit that keeps a file's size.
+    if (process.platform === "darwin" && macAclGrantsWriteWithin(dir)) return false;
     const recorded = JSON.parse(readFileSync(join(dir, RUNTIME_COMPLETE), "utf8")) as {
       files?: unknown;
       bytes?: unknown;

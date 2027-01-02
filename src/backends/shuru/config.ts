@@ -110,8 +110,9 @@ export interface ShuruProviderConfig {
    * top-level entries and everything under `/root`.
    * If that reset cannot be proven, the VM is discarded and a fresh one boots.
    * A VM is never reused after a session that had `secretNames`, handled a
-   * private value, timed out, threw or reported a cleanup failure, nor across
-   * different files, network posture, base URL, persona or device.
+   * private value, had a step fail, throw or time out, or reported a cleanup
+   * failure, nor across different files, network posture, base URL, persona or
+   * device.
    *
    * NOT isolated between the sessions of one reused VM:
    *  - files written anywhere else, such as `/var/tmp` or `/etc`;

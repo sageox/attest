@@ -171,7 +171,9 @@ export class SessionReuseVerdict<V extends WarmVm = WarmVm> {
       settled = true;
       this.outstanding -= 1;
       if (exportedPrivate) this.dirty ??= "the session exported a private value";
-      if (status === "timeout") this.dirty ??= "an invocation timed out";
+      // Any other ending may have stopped halfway through changing the guest:
+      // a driver that throws comes back as `failed`, not as a rejection.
+      if (status !== "completed") this.dirty ??= `an invocation ended as ${status}`;
     };
   }
 

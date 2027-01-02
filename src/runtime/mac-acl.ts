@@ -15,6 +15,14 @@ export function macAclGrantsWrite(...paths: string[]): boolean {
   );
 }
 
+/** As {@link macAclGrantsWrite}, for a directory and everything in it. */
+export function macAclGrantsWriteWithin(dir: string): boolean {
+  return macAclListingGrantsWrite(
+    // A copied runtime is thousands of files, past the default 1 MB of output.
+    execFileSync("/bin/ls", ["-laeR", dir], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }),
+  );
+}
+
 export function macAclListingGrantsWrite(listing: string): boolean {
   // The rights are the last word of an entry and hold no space, so a name
   // such as `group:Read and write` is never read as a right.

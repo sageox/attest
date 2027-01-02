@@ -67,7 +67,7 @@ interface Guest {
   /** The status the supervisor answers `/rearm` with; 200 opens the session. */
   rearmStatus: number;
   /** The envelope status and private exports the next invokes answer with. */
-  envelopeStatus: "completed" | "timeout";
+  envelopeStatus: "completed" | "failed" | "timeout";
   privateExports?: Record<string, string>;
   cleanupDiagnostics: unknown[];
 }
@@ -307,13 +307,18 @@ describe("by default: which sessions share a VM", () => {
     expect(alive(guest)).toBe(0);
   });
 
-  it("killsTheVmAfterATimedOutInvocation", async () => {
-    const guest = newGuest();
-    guest.envelopeStatus = "timeout";
-    const adapter = provider(guest);
-    await runSession(adapter, "timed-out");
-    expect(alive(guest)).toBe(0);
-  });
+  // A driver that throws comes back as a "failed" envelope, not as a rejected
+  // request, and may have stopped halfway through changing the guest.
+  it.each(["timeout", "failed"] as const)(
+    "killsTheVmAfterAnInvocationThatEnds: %s",
+    async (status) => {
+      const guest = newGuest();
+      guest.envelopeStatus = status;
+      const adapter = provider(guest);
+      await runSession(adapter, "not-completed");
+      expect(alive(guest)).toBe(0);
+    },
+  );
 
   it("killsTheVmWhenSessionCleanupReportedAProblem", async () => {
     const guest = newGuest();
