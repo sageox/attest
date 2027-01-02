@@ -692,13 +692,25 @@ if (token === undefined) {
 }
 ```
 
-<details><summary>Images from a device, today</summary>
+<details><summary>Images from a device</summary>
 
-- The public evidence path is `createScreenCapturer`, which draws email HTML
-  and terminal text. There is no public way yet to attach a device's own
-  image (ADR-008 D2, D5).
-- Return the image's metadata (type, size, SHA-256) in `raw` with a warning
-  diagnostic. Don't wrap a photo in an email: the report would file it as one.
+Attach the device's own picture with the evidence writer. It lands on the step
+in the report, filed as a native screen:
+
+```ts
+const image = await device.screenshot(); // PNG bytes
+const ref = await resources.evidence.write(`after-tap-${++shots}`, image, "png", {
+  label: "After the tap",
+  screen: { kind: "native", name: "home" },
+});
+```
+
+- Return it in the outcome: `evidence: ref ? [ref] : []`. It is `undefined` when
+  the run keeps no diagnostics.
+- A name works once per session, hence the counter (`let shots = 0` in the
+  factory).
+- **Pixels are never masked.** Use a test account and a device with nothing
+  personal on it.
 
 </details>
 
