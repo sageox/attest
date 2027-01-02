@@ -13,6 +13,7 @@ import {
   redactAdapterError,
   withRedactedInvokeErrors,
 } from "../../runtime/orchestrator/index.js";
+import { createSecretValueRedactor, redactJsonLeaves } from "../../runtime/redaction.js";
 import {
   hostPathFor,
   materializeSessionFiles,
@@ -196,7 +197,15 @@ export function hostSessionProvider(options: HostSessionProviderOptions): Sessio
             });
             return ended;
           },
-          ...(diagnostics !== undefined ? { diagnostics } : {}),
+          // `prepare` is the project's own code, and its words go straight into the report.
+          ...(diagnostics !== undefined
+            ? {
+                diagnostics: redactJsonLeaves(
+                  diagnostics,
+                  createSecretValueRedactor(secrets),
+                ) as Diagnostic[],
+              }
+            : {}),
         };
       } catch (error) {
         // What stopped the session is the finding; a cleanup that also failed is not.

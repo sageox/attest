@@ -120,6 +120,28 @@ describe("what prepare hands the session", () => {
     expect(existsSync(dir)).toBe(false);
   });
 
+  it("never carries an approved secret into the report", async () => {
+    const provider = hostSessionProvider({
+      name: "phone",
+      prepare: async () => ({
+        diagnostics: [
+          {
+            severity: "info",
+            code: "phone.device",
+            message: `paired with ${SECRET}`,
+            detail: { pairing: [SECRET] },
+          },
+        ],
+      }),
+    });
+    const session = await provider.provision(spec("a"));
+    await session.teardown();
+    expect(session.diagnostics?.[0]).toMatchObject({
+      message: "paired with <redacted-secret>",
+      detail: { pairing: ["<redacted-secret>"] },
+    });
+  });
+
   it("is undone when the session then fails to start", async () => {
     const release = vi.fn();
     const provider = hostSessionProvider({ name: "phone", prepare: async () => ({ release }) });

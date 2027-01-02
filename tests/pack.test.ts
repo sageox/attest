@@ -487,6 +487,7 @@ describe("pack guard: tarball contents", () => {
     // Pinned, so an entry point cannot appear or vanish without this test changing.
     expect(Object.keys(manifest.exports).sort()).toEqual([
       ".",
+      "./backends/host",
       "./backends/shuru",
       "./executors/hyprland",
     ]);
