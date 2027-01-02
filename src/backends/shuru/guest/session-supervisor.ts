@@ -19,7 +19,7 @@ import {
   createServer,
   request as httpRequest,
 } from "node:http";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 
 import {
@@ -28,7 +28,7 @@ import {
   SESSION_TOKEN_HEADER,
   type SessionDescriptor,
 } from "../protocol.js";
-import { type GuestBaseline, captureGuestBaseline } from "./guest-reset.js";
+import { type GuestBaseline, captureGuestBaseline, guestResetRoots } from "./guest-reset.js";
 import { gateRequest } from "./request-gate.js";
 
 /** The argv marker that makes `daemon-entry` run a session instead of supervising. */
@@ -103,13 +103,15 @@ export async function superviseSessions(
   // by it: it is the one path under /tmp the supervisor itself rewrites.
   const ownDir = mkdtempSync(join(tmpdir(), "attest-supervisor-"));
   const descriptorPath = join(ownDir, "session.json");
-  const home = process.env.HOME;
   const capture =
     options.captureBaseline ??
     ((input: { artifactsDir: string; ownDir: string }) =>
       captureGuestBaseline({
-        // `/` as a home would make the whole image the reset's business.
-        roots: [tmpdir(), ...(home !== undefined && home !== "" && home !== "/" ? [home] : [])],
+        ...guestResetRoots({
+          tmp: tmpdir(),
+          home: process.env.HOME,
+          accountHome: userInfo().homedir,
+        }),
         artifactsDir: input.artifactsDir,
         skip: [input.ownDir],
       }));

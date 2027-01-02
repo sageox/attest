@@ -103,14 +103,16 @@ export interface ShuruProviderConfig {
    * guest daemon process and its own Chromium.
    *
    * Between sessions the guest kills every process the boot did not start,
-   * and removes what was added to `/tmp`, `$HOME` and the artifacts directory.
+   * and removes what was added to `/tmp`, the home directory and the
+   * artifacts directory. The base image sets `HOME=/`, where that means new
+   * top-level entries and everything under `/root`.
    * If that reset cannot be proven, the VM is discarded and a fresh one boots.
    * A VM is never reused after a session that had `secretNames`, handled a
    * private value, timed out, threw or reported a cleanup failure, nor across
    * different files, network posture, base URL, persona or device.
    *
    * NOT isolated between the sessions of one reused VM:
-   *  - files written outside `/tmp`, `$HOME` and the artifacts directory;
+   *  - files written anywhere else, such as `/var/tmp` or `/etc`;
    *  - a file under those directories that is rewritten with its old size
    *    and modification time;
    *  - kernel and system state: sysctl, mounts, network configuration, the

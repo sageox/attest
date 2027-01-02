@@ -72,7 +72,12 @@ interface FileFact {
  */
 const MAX_TRACKED_ENTRIES = 50_000;
 
-function walk(root: string, skip: ReadonlySet<string>, into: Map<string, FileFact>): void {
+function walk(
+  root: string,
+  skip: ReadonlySet<string>,
+  into: Map<string, FileFact>,
+  deep = true,
+): void {
   const pending = [root];
   while (pending.length > 0) {
     const dir = pending.pop() as string;
@@ -94,7 +99,7 @@ function walk(root: string, skip: ReadonlySet<string>, into: Map<string, FileFac
       if (stat.isDirectory()) {
         // A directory's own times change whenever an entry is added or removed.
         into.set(path, { kind: "dir", stamp: "" });
-        pending.push(path);
+        if (deep) pending.push(path);
       } else if (stat.isSymbolicLink()) {
         into.set(path, { kind: "link", stamp: readlinkSync(path) });
       } else if (stat.isFile()) {
@@ -107,8 +112,10 @@ function walk(root: string, skip: ReadonlySet<string>, into: Map<string, FileFac
 }
 
 export interface GuestBaselineOptions {
-  /** Directories returned to their boot content. */
+  /** Directories returned to their boot content, at any depth. */
   roots: readonly string[];
+  /** Directories whose own entries are returned to what the boot had, without looking inside those. */
+  topLevelOf?: readonly string[];
   /** Removed whole: it does not exist at boot. */
   artifactsDir: string;
   /** Paths under a root that the supervisor itself owns and rewrites. */
@@ -117,6 +124,25 @@ export interface GuestBaselineOptions {
   kill?: (pid: number) => void;
   /** How long killed processes get to disappear before the reset is refused. */
   killWaitMs?: number;
+}
+
+/**
+ * Where a session's code may leave files behind in its home. `HOME` and the
+ * account's home are both covered because they differ in the Attest base image
+ * (`/` and `/root`), and programs use either. A home of `/` is covered at its
+ * top level only: below it lies the whole image.
+ */
+export function guestResetRoots(dirs: {
+  tmp: string;
+  home: string | undefined;
+  accountHome: string;
+}): { roots: string[]; topLevelOf: string[] } {
+  const homes = [dirs.home, dirs.accountHome].filter((dir) => dir !== undefined && dir !== "");
+  const all = [...new Set([dirs.tmp, ...(homes as string[])])];
+  return {
+    roots: all.filter((dir) => dir !== "/"),
+    topLevelOf: all.filter((dir) => dir === "/"),
+  };
 }
 
 export interface GuestBaseline {
@@ -133,8 +159,14 @@ export function captureGuestBaseline(options: GuestBaselineOptions): GuestBaseli
   const kill = options.kill ?? ((pid: number) => process.kill(pid, "SIGKILL"));
   const skip = new Set(options.skip ?? []);
   const bootProcesses = new Map(listProcesses().map((p) => [p.pid, p.startTime]));
-  const bootFiles = new Map<string, FileFact>();
-  for (const root of options.roots) walk(root, skip, bootFiles);
+
+  function currentFiles(): Map<string, FileFact> {
+    const now = new Map<string, FileFact>();
+    for (const root of options.roots) walk(root, skip, now);
+    for (const dir of options.topLevelOf ?? []) walk(dir, skip, now, false);
+    return now;
+  }
+  const bootFiles = currentFiles();
 
   const strays = (): GuestProcess[] =>
     listProcesses().filter(
@@ -169,12 +201,6 @@ export function captureGuestBaseline(options: GuestBaselineOptions): GuestBaseli
       }
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
-  }
-
-  function currentFiles(): Map<string, FileFact> {
-    const now = new Map<string, FileFact>();
-    for (const root of options.roots) walk(root, skip, now);
-    return now;
   }
 
   function resetFiles(): void {

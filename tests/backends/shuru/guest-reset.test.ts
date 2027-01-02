@@ -6,6 +6,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import {
   type GuestProcess,
   captureGuestBaseline,
+  guestResetRoots,
   parseProcStat,
 } from "../../../src/backends/shuru/guest/guest-reset.js";
 
@@ -157,5 +158,46 @@ describe("the guest reset between two sessions of a reused VM", () => {
     const baseline = vm.capture();
     rmSync(join(vm.root, "boot-file"));
     await expect(baseline.reset()).rejects.toThrow(/boot-file was deleted by a session/);
+  });
+});
+
+describe("which directories the reset returns to their boot content", () => {
+  it("coversAnImageWhoseHomeIsTheFilesystemRoot: its new top-level entries, and root's own home", () => {
+    // What the Attest base image really has: HOME=/ and /root in passwd.
+    expect(guestResetRoots({ tmp: "/tmp", home: "/", accountHome: "/root" })).toEqual({
+      roots: ["/tmp", "/root"],
+      topLevelOf: ["/"],
+    });
+  });
+
+  it("walksAnOrdinaryHomeWholeAndListsNoDirectoryTwice", () => {
+    expect(guestResetRoots({ tmp: "/tmp", home: "/home/a", accountHome: "/home/a" })).toEqual({
+      roots: ["/tmp", "/home/a"],
+      topLevelOf: [],
+    });
+    expect(guestResetRoots({ tmp: "/tmp", home: undefined, accountHome: "/root" })).toEqual({
+      roots: ["/tmp", "/root"],
+      topLevelOf: [],
+    });
+  });
+
+  it("removesWhatASessionAddedAtTheTopLevelWithoutWalkingTheBootDirectoriesBelowIt", async () => {
+    const top = freshDir();
+    mkdirSync(join(top, "usr"));
+    writeFileSync(join(top, "usr", "boot"), "1");
+    const baseline = captureGuestBaseline({
+      roots: [],
+      topLevelOf: [top],
+      artifactsDir: join(freshDir(), "artifacts"),
+      listProcesses: () => [],
+    });
+    writeFileSync(join(top, ".marker"), "1");
+    mkdirSync(join(top, ".config", "app"), { recursive: true });
+    writeFileSync(join(top, ".config", "app", "state"), "1");
+    writeFileSync(join(top, "usr", "added"), "1");
+    await baseline.reset();
+    expect(readdirSync(top)).toEqual(["usr"]);
+    // Outside what the reset promises, and documented so.
+    expect(readdirSync(join(top, "usr")).sort()).toEqual(["added", "boot"]);
   });
 });
