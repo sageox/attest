@@ -66,6 +66,23 @@ describe("transpileTypeScript", () => {
     expect(entries()).toHaveLength(3);
   });
 
+  it.each(["", "relative/cache"])(
+    "ignores XDG_CACHE_HOME=%j: what is cached is executed, so it never lands in the project",
+    (value) => {
+      const project = mkdtempSync(join(tmpdir(), "attest-ts-project-"));
+      const cwd = process.cwd();
+      process.chdir(project);
+      process.env.XDG_CACHE_HOME = value;
+      try {
+        transpileTypeScript(SOURCE, "/x/mod.ts");
+        expect(readdirSync(project)).toEqual([]);
+      } finally {
+        process.chdir(cwd);
+        rmSync(project, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("writes nothing when the cache is switched off", () => {
     process.env.ATTEST_NO_TRANSPILE_CACHE = "1";
     expect(transpileTypeScript(SOURCE, "/x/mod.ts")).toContain("export const n = 1;");

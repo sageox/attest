@@ -6,7 +6,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { extname, join } from "node:path";
+import { extname, isAbsolute, join } from "node:path";
 
 const require = createRequire(import.meta.url);
 
@@ -50,8 +50,11 @@ const trusted = new Map<string, boolean>();
 function trustedCacheDir(): string | null {
   // The escape hatch for a cache suspected of serving a wrong entry.
   if (process.env.ATTEST_NO_TRANSPILE_CACHE === "1") return null;
+  // The XDG spec: an empty or relative value is ignored. Honoring one would
+  // put files this process executes into whatever project it runs in.
+  const xdg = process.env.XDG_CACHE_HOME ?? "";
   const dir = join(
-    process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"),
+    isAbsolute(xdg) ? xdg : join(homedir(), ".cache"),
     "attest",
     `ts-transpile-v${CACHE_FORMAT}`,
   );
