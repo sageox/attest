@@ -1,10 +1,10 @@
 /**
- * EXPERIMENTAL (`experimentalSessionReuse`): the host half of VM reuse. A VM
+ * `sessionReuse`: the host half of VM reuse. A VM
  * whose session ended cleanly and never touched a secret waits here for a
  * later session with the same boot inputs.
  *
- * Kept apart from `provider.ts` on purpose: everything here is off unless the
- * option is set, and the adapter reaches it through three calls only.
+ * Kept apart from `provider.ts` on purpose: with `sessionReuse: "off"` nothing
+ * here runs, and the adapter reaches it through a few calls only.
  */
 
 import type { ChildProcess } from "node:child_process";
@@ -104,7 +104,7 @@ export async function reapVm(vm: WarmVm, graceful: boolean): Promise<boolean> {
  * has a bound placeholder in the guest environment for the VM's whole life.
  */
 export function reuseKeyFor(spec: SessionSpec, config: ResolvedShuruConfig): string | undefined {
-  if (config.experimentalSessionReuse !== "vm") return undefined;
+  if (config.sessionReuse !== "vm") return undefined;
   if ((spec.secretNames ?? []).length > 0) return undefined;
   const hash = createHash("sha256");
   const add = (value: string | Uint8Array) => {

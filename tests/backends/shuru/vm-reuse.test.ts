@@ -28,7 +28,7 @@ import type { SessionSpec } from "../../../src/runtime/orchestrator/provider.js"
 import type { SessionFile } from "../../../src/runtime/session-files.js";
 import { SESSION_DESCRIPTOR, hostPathOf } from "./staged-mounts.js";
 
-// EXPERIMENTAL session reuse, host side: which sessions leave their VM to the
+// Session reuse, host side: which sessions leave their VM to the
 // pool and which VMs are killed instead. The substrate is replaced at the
 // launcher seam by a loopback daemon that also plays the guest supervisor.
 
@@ -190,10 +190,7 @@ function launcherFor(guest: Guest): ShuruLauncher {
   };
 }
 
-function provider(
-  guest: Guest,
-  config: Record<string, unknown> = { experimentalSessionReuse: "vm" },
-) {
+function provider(guest: Guest, config: Record<string, unknown> = {}) {
   return shuruProviderWithLauncher(
     { stagingRoot, bootTimeoutMs: 15_000, ...config },
     launcherFor(guest),
@@ -230,10 +227,10 @@ async function runSession(
 
 const alive = (guest: Guest) => guest.vms.filter((vm) => vm.exitCode === null).length;
 
-describe("without the option, every session boots and kills its own VM", () => {
+describe('with `sessionReuse: "off"`, every session boots and kills its own VM', () => {
   it("neverAsksTheGuestToSuperviseAndNeverRearms", async () => {
     const guest = newGuest();
-    const adapter = provider(guest, {});
+    const adapter = provider(guest, { sessionReuse: "off" });
     await runSession(adapter, "off-1");
     const codes = await runSession(adapter, "off-2");
 
@@ -245,7 +242,7 @@ describe("without the option, every session boots and kills its own VM", () => {
   });
 });
 
-describe("experimentalSessionReuse: which sessions share a VM", () => {
+describe("by default: which sessions share a VM", () => {
   it("opensTheNextCleanSessionInTheSameVmUnderFreshSecretsAndSaysSoInItsDiagnostics", async () => {
     const guest = newGuest();
     const adapter = provider(guest);
@@ -297,7 +294,6 @@ describe("experimentalSessionReuse: which sessions share a VM", () => {
   it("neverAsksForASupervisedGuestWhenTheSessionHasSecretNames", async () => {
     const guest = newGuest();
     const adapter = provider(guest, {
-      experimentalSessionReuse: "vm",
       secrets: { API_KEY: { env: "ATTEST_VM_REUSE_TEST_KEY", hosts: ["api.example.com"] } },
     });
     const withSecret = {
@@ -370,7 +366,7 @@ describe("experimentalSessionReuse: which sessions share a VM", () => {
   });
 });
 
-describe("experimentalSessionReuse: idle VMs never add to what the run would hold without it", () => {
+describe("by default: idle VMs never add to what the run would hold without it", () => {
   it("evictsAnIdleVmOfAnotherKeyAndSeesItGoneBeforeBootingAFreshOne", async () => {
     const guest = newGuest();
     const adapter = provider(guest);

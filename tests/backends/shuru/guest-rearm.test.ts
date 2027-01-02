@@ -16,7 +16,7 @@ import {
 import { sessionHelloSchema } from "../../../src/backends/shuru/wire.js";
 import { generateContractBundleInto } from "../../runtime/contract-bundle.js";
 
-// EXPERIMENTAL session reuse, guest side. The supervisor runs in this process
+// Session reuse, guest side. The supervisor runs in this process
 // with a stand-in for the `/proc` and filesystem reset (covered on its own in
 // guest-reset.test.ts); each session's daemon is the shipped `dist/` entry.
 

@@ -690,7 +690,7 @@ export function shuruProviderWithLauncher(
   launcher: ShuruLauncher,
 ): SessionProvider {
   const resolved = resolveShuruConfig(config);
-  // EXPERIMENTAL: stays empty unless `experimentalSessionReuse` is set.
+  // Stays empty with `sessionReuse: "off"`.
   const warm = new WarmVmPool<ReusableVm>();
 
   return {
@@ -1143,7 +1143,7 @@ class ShuruDaemonClient implements DaemonClient {
     private readonly tracked: TrackedVm,
     /** Longer than the guest's invocation budget (protocol.ts `transportTimeoutFor`). */
     private readonly transportTimeoutMs: number = transportTimeoutFor(),
-    /** EXPERIMENTAL: present when this session's VM may be reused; see `vm-reuse.ts`. */
+    /** Present when this session's VM may be reused; see `vm-reuse.ts`. */
     private readonly reuse?: SessionReuseVerdict<ReusableVm>,
   ) {
     this.sessionId = hello.sessionId;
@@ -1314,7 +1314,7 @@ class ShuruDaemonClient implements DaemonClient {
     this.disposed = true;
     clearInterval(this.poll);
     const exited = this.child.exitCode !== null || this.child.signalCode !== null;
-    // EXPERIMENTAL: a clean, secret-free session leaves its VM to the pool,
+    // A clean, secret-free session leaves its VM to the pool,
     // which now owns the kill, the sweep entry and the staging tree.
     if (!exited && this.reuse?.park() === true) {
       this.reaped = true;
@@ -1410,7 +1410,7 @@ function sameSecret(presented: string, expected: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-/** EXPERIMENTAL: a {@link WarmVm} plus what a later session's client needs to tear it down. */
+/** A {@link WarmVm} plus what a later session's client needs to tear it down. */
 interface ReusableVm extends WarmVm {
   staged: StagedSession;
   tracked: TrackedVm;
@@ -1439,7 +1439,7 @@ function reusableVm(
 }
 
 /**
- * EXPERIMENTAL: opens `spec`'s session inside an idle VM, or answers
+ * Opens `spec`'s session inside an idle VM, or answers
  * `undefined` when there is none to reuse. The spec's refusals are not re-run:
  * the reuse key covers every input they read, so a VM with this key already
  * passed them.
@@ -1492,7 +1492,7 @@ async function rearmedSession(
         {
           severity: "info",
           code: "attest.backend.shuru.vm-reused",
-          message: `session opened in a reused microVM (experimentalSessionReuse, rearm took ${rearmed.rearmMs}ms); see the option's documentation for what is not isolated between sessions`,
+          message: `session opened in a reused microVM (sessionReuse, rearm took ${rearmed.rearmMs}ms); see the option's documentation for what is not isolated between sessions`,
         },
       ],
     };

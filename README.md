@@ -52,7 +52,7 @@ What each gives the coding agent doing the work, and the person reviewing it.
 |---|---|---|---|---|
 | **What you write** | Gherkin scenarios; your agent writes the step code with the shipped skill | Test code: selectors, actions and assertions | Gherkin, mapped to step-definition code you write | A prompt |
 | **What it drives** | A real browser, CLIs, REST APIs, terminal programs, or an executor you write | Browsers and HTTP APIs | Whatever your step code calls | Whatever the agent tries |
-| **Where it runs** | A fresh microVM per persona per scenario, with an allowlisted network, discarded after | Your machine or CI runner, with a fresh browser context per test | Wherever your step code runs | Inside the agent's own session |
+| **Where it runs** | A microVM with an allowlisted network and a new browser for each persona in each scenario; clean scenarios without secrets reuse a microVM unless you set `sessionReuse: "off"` | Your machine or CI runner, with a fresh browser context per test | Wherever your step code runs | Inside the agent's own session |
 | **What the agent gets back** | A verdict per scenario, with each step's evidence | Pass or fail per test, with the failing assertion | Pass or fail per step | Its own judgment |
 | **What a reviewer opens** | An offline HTML report: each step's screenshot, HTTP exchange or redacted transcript | An HTML report, with screenshots and traces when enabled | A step-by-step report, plus anything your steps attach | The agent's summary; no recorded evidence |
 

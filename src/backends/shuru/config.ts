@@ -97,10 +97,12 @@ export interface ShuruProviderConfig {
    */
   requireCurrentBaseImage?: boolean;
   /**
-   * EXPERIMENTAL, default off. Keep a session's microVM alive after a clean
-   * teardown and open a later session with the same boot inputs inside it,
-   * instead of booting one VM per session. Each session still gets its own
-   * guest daemon process and its own Chromium.
+   * Default `"vm"`: keep a session's microVM alive after a clean teardown and
+   * open a later session with the same boot inputs inside it, instead of
+   * booting one VM per session. Each session still gets its own guest daemon
+   * process and its own Chromium. `"off"` boots a fresh VM for every session:
+   * choose it when the code under test is not trusted, or when scenarios
+   * change anything on the "not isolated" list below.
    *
    * Between sessions the guest kills every process the boot did not start,
    * and removes what was added to `/tmp`, the home directory and the
@@ -120,7 +122,7 @@ export interface ShuruProviderConfig {
    *  - anything done by code that sets out to defeat the reset. It runs as
    *    root in the guest, so only a fresh VM is a boundary against it.
    */
-  experimentalSessionReuse?: "vm";
+  sessionReuse?: "vm" | "off";
 }
 
 export interface ResolvedShuruConfig extends ShuruProviderConfig {
@@ -128,6 +130,7 @@ export interface ResolvedShuruConfig extends ShuruProviderConfig {
   memoryMb: number;
   requireCurrentBaseImage: boolean;
   bootTimeoutMs: number;
+  sessionReuse: "vm" | "off";
 }
 
 /**
@@ -172,5 +175,6 @@ export function resolveShuruConfig(config: ShuruProviderConfig): ResolvedShuruCo
     memoryMb: config.memoryMb ?? DEFAULT_MEMORY_MB,
     requireCurrentBaseImage: config.requireCurrentBaseImage ?? true,
     bootTimeoutMs: config.bootTimeoutMs ?? DEFAULT_BOOT_TIMEOUT_MS,
+    sessionReuse: config.sessionReuse ?? "vm",
   };
 }

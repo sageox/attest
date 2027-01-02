@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Scenarios reuse microVMs by default.** On the Shuru backend, a scenario that ends cleanly and never held a secret leaves its microVM to a later scenario with the same setup. Each scenario still gets its own daemon process and browser, and the guest is reset in between. Files written outside `/tmp`, the home directory and the artifacts directory, and kernel state, can carry over. Set `sessionReuse: "off"` on the Shuru adapter for a fresh microVM every time, as before.
+
 ### Added
 
 - `web` executor: opt-in `act: { resolver: "compact", plans }`. `act` resolves through one compact closed-choice model request, replays recorded plans with no model call while the recorded control is unchanged, and hands frames, shadow roots and non-click/fill steps to Stagehand. Default behavior is unchanged.

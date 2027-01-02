@@ -1,5 +1,5 @@
 /**
- * EXPERIMENTAL (`experimentalSessionReuse`): the guest entry of a reused VM.
+ * `sessionReuse`: the guest entry of a reused VM.
  *
  * The supervisor holds the forwarded port and runs each session's daemon as a
  * child process, the unchanged `daemon-entry`. A session's driver module

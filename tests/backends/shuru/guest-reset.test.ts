@@ -10,7 +10,7 @@ import {
   parseProcStat,
 } from "../../../src/backends/shuru/guest/guest-reset.js";
 
-// EXPERIMENTAL session reuse: the reset between two sessions of one VM must
+// Session reuse: the reset between two sessions of one VM must
 // either prove the guest is back to its boot state or throw.
 
 const tmpDirs: string[] = [];

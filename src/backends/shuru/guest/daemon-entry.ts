@@ -111,7 +111,7 @@ async function main(): Promise<void> {
     throw new Error("session descriptor carries no request token or hello proof");
   }
 
-  // EXPERIMENTAL: a reused VM runs this entry as a supervisor, which starts
+  // A reused VM runs this entry as a supervisor, which starts
   // this same entry once per session with the worker flag.
   if (descriptor.reuse === "vm" && process.argv[3] !== SESSION_WORKER_FLAG) {
     await superviseSessions(descriptor, { entryPath: process.argv[1] as string });

@@ -1,5 +1,5 @@
 /**
- * EXPERIMENTAL (`experimentalSessionReuse`): returns a guest to what it was
+ * `sessionReuse`: returns a guest to what it was
  * when the supervisor started, between two sessions of one VM.
  *
  * The rule is "prove it or refuse": every step ends with a re-read of the
