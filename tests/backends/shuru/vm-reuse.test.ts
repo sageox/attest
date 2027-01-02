@@ -1,4 +1,4 @@
-import type { ChildProcess } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { type Server, createServer } from "node:http";
@@ -476,6 +476,38 @@ describe("the reuse verdict does not depend on invokes running one at a time", (
 });
 
 describe("an idle VM does not outlive its time limit", () => {
+  it("aParkedVmDoesNotHoldTheProcessOpen_neitherItsProcessNorItsOutputPipes", async () => {
+    // A real child with piped output, as `shuru run` has: a fake one has no
+    // pipes, and it was the pipes that kept a finished run alive until the
+    // idle limit.
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    child.stdout.on("data", () => undefined);
+    child.stderr.on("data", () => undefined);
+    const gone = new Promise((resolve) => child.once("exit", resolve));
+    const holding = () =>
+      process.getActiveResourcesInfo().filter((kind) => /^(ProcessWrap|PipeWrap)$/.test(kind))
+        .length;
+    try {
+      const running = holding();
+      const pool = new WarmVmPool();
+      pool.park("key", {
+        child,
+        baseUrl: "http://127.0.0.1:9",
+        requestToken: "unused",
+        substrateVersion: undefined,
+        release: () => undefined,
+      });
+      expect(running - holding()).toBe(3);
+      await pool.drain();
+      expect(pool.idleCount()).toBe(0);
+    } finally {
+      child.kill("SIGKILL");
+      await gone;
+    }
+  });
+
   it("shutsDownAndReleasesAVmNoSessionClaimedWithinTheLimit", async () => {
     const pool = new WarmVmPool(40);
     const vm = fakeWarmVm();

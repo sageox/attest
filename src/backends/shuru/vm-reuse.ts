@@ -29,6 +29,19 @@ export interface WarmVm {
   release(): void;
 }
 
+/**
+ * Whether a running VM keeps this process alive. Its output pipes count
+ * separately from the process itself: unref'ing the child alone left a
+ * finished run waiting out the whole idle limit.
+ */
+function holdProcessOpen(child: ChildProcess, hold: boolean): void {
+  type Handle = { ref?: () => void; unref?: () => void } | null | undefined;
+  for (const handle of [child, child.stdout, child.stderr] as Handle[]) {
+    if (hold) handle?.ref?.();
+    else handle?.unref?.();
+  }
+}
+
 function exited(child: ChildProcess): boolean {
   return child.exitCode !== null || child.signalCode !== null;
 }
@@ -275,7 +288,7 @@ export class WarmVmPool<V extends WarmVm = WarmVm> {
     // exits by letting the event loop drain, and `beforeExit` then shuts the
     // idle VMs down.
     expiry.unref?.();
-    vm.child.unref?.();
+    holdProcessOpen(vm.child, false);
     const parked = this.idle.get(key) ?? [];
     parked.push({ vm, expiry });
     this.idle.set(key, parked);
@@ -296,7 +309,7 @@ export class WarmVmPool<V extends WarmVm = WarmVm> {
     if (parked.length === 0) this.idle.delete(key);
     clearTimeout(entry?.expiry);
     // Undo `park`'s unref: the VM is about to hold a session, or be awaited dead.
-    vm.child.ref?.();
+    holdProcessOpen(vm.child, true);
     return true;
   }
 
