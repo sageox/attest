@@ -10,6 +10,7 @@ import {
   realpathSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
@@ -17,7 +18,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { execSummarySchema, exportFrozenRun, parseRunReport } from "../../src/index.js";
 
@@ -1102,5 +1103,85 @@ describe.skipIf(process.platform === "win32").concurrent("the system under test"
         ),
       120_000,
     );
+  });
+});
+
+describe.concurrent("older runs are packed on their own", () => {
+  /** The green run of the project, as if it had finished yesterday. */
+  function ageRun(dir: string, runId: string): string {
+    const runDir = join(runsRootOf(dir), runId);
+    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    for (const path of [join(runDir, "run-report.json"), runDir])
+      utimesSync(path, yesterday, yesterday);
+    return runDir;
+  }
+  function withPlainRuns(dir: string, value: string): void {
+    const app = join(dir, "attest.server.ts");
+    const source = readFileSync(app, "utf8");
+    const edited = source.replace("evidence: {", `evidence: { plainRuns: ${value},`);
+    if (edited === source) throw new Error("fixture app moved its evidence line");
+    writeFileSync(app, edited);
+  }
+
+  it(
+    "execPacksTheOlderRunInTheBackground, and report opens it by run id",
+    () =>
+      withProject("green", async ({ dir, runId }) => {
+        withPlainRuns(dir, "1");
+        const older = ageRun(dir, runId);
+        const before = readFileSync(join(older, "run-report.json"), "utf8");
+        const result = await runCli(dir, ["exec"]);
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stderr).toContain("packing runs older than the newest 1;");
+        // The lock goes last, so nothing is still writing when the project is deleted.
+        await vi.waitFor(
+          () => {
+            expect(runDirs(dir)).toEqual([finalRun(result)]);
+            expect(existsSync(`${older}.attestpack`)).toBe(true);
+            expect(existsSync(join(runsRootOf(dir), ".packing"))).toBe(false);
+          },
+          { timeout: 60_000, interval: 100 },
+        );
+
+        const report = await runCli(dir, ["report", runId]);
+        expect(report.status, report.stderr).toBe(0);
+        expect(report.stdout).toContain(`run ${runId}: passed\n`);
+        expect(readFileSync(join(older, "run-report.json"), "utf8")).toBe(before);
+        // Opening an old run does not make it the newest.
+        const newest = await runCli(dir, ["report"]);
+        expect(newest.stdout).toContain(`run ${finalRun(result)}: passed\n`);
+      }),
+    120_000,
+  );
+
+  it(
+    "plainRunsAllLeavesThemAlone, and pack --old still packs on request",
+    () =>
+      withProject("green", async ({ dir, runId }) => {
+        withPlainRuns(dir, '"all"');
+        ageRun(dir, runId);
+        const result = await runCli(dir, ["exec"]);
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.stderr).not.toContain("packing runs");
+
+        const packed = await runCli(dir, ["pack", "--old", "--keep", "1"]);
+        expect(packed.status, packed.stderr).toBe(0);
+        expect(packed.stdout).toMatch(/^pack .*: 1 runs, /);
+        expect(runDirs(dir)).toEqual([finalRun(result)]);
+      }),
+    120_000,
+  );
+
+  it("packOldRefusesOptionsThatMeanOneRun", async () => {
+    for (const [args, reason] of [
+      [["pack", "--old", "run_x"], "pack --old takes only"],
+      [["pack", "--old", "--remove"], "pack --old takes only"],
+      [["pack", "run_x", "--keep", "2"], "--keep describes pack --old"],
+      [["pack", "--old", "--keep", "few"], "must be a whole number"],
+    ] as const) {
+      const result = await runCli(repoRoot, [...args]);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(reason);
+    }
   });
 });

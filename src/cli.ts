@@ -48,6 +48,7 @@ Usage:
   attest report [run]
   attest export <run> --out <dir> [--run-title <text>] [--run-tag <tag>]...
   attest pack <run> [--out <file>] [--remove]
+  attest pack --old [--keep <n>]
   attest unpack <file> [--out <dir>]
   attest baseline [run]
   attest plans [run]
@@ -136,6 +137,11 @@ Options:
                       restore the run under.
   --remove            pack: delete the run directory once the pack has been
                       read back and matches it.
+  --old               pack: every finished run but the newest few, removing
+                      each once its pack matches. exec does this by itself in
+                      the background (evidence.plainRuns).
+  --keep <n>          pack --old: how many of the newest runs to leave as they
+                      are (default evidence.plainRuns, else 2).
   --run-title <text>  exec, export: name the run, for whoever reads the export.
   --run-tag <tag>     exec, export: tag the whole run, such as nightly or
                       official (repeatable; stored lowercase). Unrelated to
@@ -244,7 +250,7 @@ const COMMAND_OPTIONS: Record<string, ReadonlySet<string>> = {
   ]),
   report: new Set(["app", "runs-root", "open", "no-html"]),
   export: new Set(["app", "runs-root", "out", "allow-incomplete", ...RUN_LABEL_OPTIONS]),
-  pack: new Set(["app", "runs-root", "out", "remove"]),
+  pack: new Set(["app", "runs-root", "out", "remove", "old", "keep"]),
   unpack: new Set(["out"]),
   prune: new Set(["app"]),
   baseline: new Set(["app", "runs-root"]),
@@ -323,6 +329,8 @@ export async function main(argv: string[]): Promise<number> {
     quiet?: boolean;
     out?: string;
     remove?: boolean;
+    old?: boolean;
+    keep?: string;
     "allow-incomplete"?: boolean;
     "run-title"?: string;
     "run-tag"?: string[];
@@ -362,6 +370,8 @@ export async function main(argv: string[]): Promise<number> {
         quiet: { type: "boolean" },
         out: { type: "string" },
         remove: { type: "boolean" },
+        old: { type: "boolean" },
+        keep: { type: "string" },
         "allow-incomplete": { type: "boolean" },
         "run-title": { type: "string" },
         "run-tag": { type: "string", multiple: true },
@@ -479,9 +489,27 @@ export async function main(argv: string[]): Promise<number> {
     );
     return EXIT.USAGE;
   }
-  if ((command === "pack" || command === "unpack") && positionals[1] === undefined) {
+  if (values.old === true) {
+    // --out and --remove are about one named run; --old always removes what it packed.
+    if (positionals[1] !== undefined || values.out !== undefined || values.remove === true) {
+      writeErr("attest: pack --old takes only --keep, --app and --runs-root\n");
+      return EXIT.USAGE;
+    }
+  } else if (values.keep !== undefined) {
+    writeErr("attest: --keep describes pack --old, which is not set\n");
+    return EXIT.USAGE;
+  }
+  if (values.keep !== undefined && !/^\d{1,6}$/.test(values.keep)) {
+    writeErr(`attest: --keep "${values.keep}" must be a whole number of runs\n`);
+    return EXIT.USAGE;
+  }
+  if (
+    (command === "pack" || command === "unpack") &&
+    positionals[1] === undefined &&
+    values.old !== true
+  ) {
     writeErr(
-      `attest: ${command} needs ${command === "pack" ? "the run to pack" : "the file to unpack"}\nRun 'attest --help' for usage.\n`,
+      `attest: ${command} needs ${command === "pack" ? "the run to pack, or --old" : "the file to unpack"}\nRun 'attest --help' for usage.\n`,
     );
     return EXIT.USAGE;
   }
@@ -559,6 +587,8 @@ export async function main(argv: string[]): Promise<number> {
     ...(values.quiet === true ? { quiet: true } : {}),
     ...(values.out !== undefined ? { out: values.out } : {}),
     ...(values.remove === true ? { remove: true } : {}),
+    ...(values.old === true ? { old: true } : {}),
+    ...(values.keep !== undefined ? { keep: Number(values.keep) } : {}),
     ...(runLabels !== undefined ? { runLabels } : {}),
     ...(values["allow-incomplete"] === true ? { allowIncomplete: true } : {}),
     // Passed through verbatim; exec resolves the scopes against cwd.

@@ -24,6 +24,7 @@ import {
   readdir,
   rename,
   rm,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
@@ -37,6 +38,10 @@ import { RUN_REPORT_FILENAME } from "../events/report-file.js";
 import { joinPng, splitPng } from "./png-pixels.js";
 
 export const RUN_PACK_EXTENSION = ".attestpack";
+
+/** Working directories beside the runs; the sweep clears any a crash left behind. */
+export const STAGING_PREFIX = ".unpack-";
+export const DISCARDED_PREFIX = ".packed-";
 
 /**
  * 2^27 = 128 MiB, the largest window zstd decoders accept by default, and the
@@ -55,6 +60,11 @@ const MAX_HEADER_BYTES = 64 * 1024;
  */
 const MAX_FILE_BYTES = 512 * 1024 * 1024;
 
+/** Files rebuilt at once while unpacking: twice zlib's four threads keeps them busy. */
+const MAX_WRITES = 8;
+/** Bounds what those files hold in memory; one larger file still goes alone. */
+const MAX_HELD_BYTES = 128 * 1024 * 1024;
+
 /**
  * The last bytes of every complete pack. Node 22 reports no error for a zstd
  * stream that lost its final bytes, and its checksum with them.
@@ -68,6 +78,8 @@ const packSchema = z.object({
   version: z.literal(1),
   runId: pathSegmentSchema,
   files: count,
+  /** When the run finished. Without it, unpacking would make an old run the newest. */
+  finishedAtMs: z.number().nonnegative().optional(),
 });
 const recordSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("bytes"), path: relativePathSchema, size: count, sha256: digest }),
@@ -103,6 +115,12 @@ export interface PackRunOptions {
   out?: string;
   /** Delete the run directory once the pack has been read back and matches. */
   remove?: boolean;
+  /** Write over an existing pack, once the new one has been read back and matches. */
+  replace?: boolean;
+  /** Accept a run that never wrote its report. Only for one known to be dead. */
+  unfinished?: boolean;
+  /** zstd level, default 3. 19 packs screenshots about a quarter smaller and is far slower. */
+  level?: number;
 }
 
 export async function packRun(opts: PackRunOptions): Promise<PackRunResult> {
@@ -110,22 +128,24 @@ export async function packRun(opts: PackRunOptions): Promise<PackRunResult> {
   const out = resolve(opts.out ?? `${runDir}${RUN_PACK_EXTENSION}`);
   if (out.startsWith(`${runDir}/`))
     throw new RunPackError("write the pack outside the run it packs");
-  if (await exists(out)) throw new RunPackError(`${out} already exists`);
+  if (opts.replace !== true && (await exists(out))) throw new RunPackError(`${out} already exists`);
   // The report is written last (ADR-007). Without it something may still be
   // writing here, and a pack would freeze a partial run.
-  if (!(await exists(join(runDir, RUN_REPORT_FILENAME))))
+  const report = await lstat(join(runDir, RUN_REPORT_FILENAME)).catch(() => undefined);
+  if (report === undefined && opts.unfinished !== true)
     throw new RunPackError(
       `${runDir} has no ${RUN_REPORT_FILENAME}: only a finished run can be packed`,
     );
 
   const files = await listFiles(runDir);
+  const opened = await openedAt(runDir);
   const tmp = `${out}.${randomUUID()}.tmp`;
   try {
     await pipeline(
-      Readable.from(writeRecords(runDir, files)),
+      Readable.from(writeRecords(runDir, files, report?.mtimeMs)),
       createZstdCompress({
         params: {
-          [constants.ZSTD_c_compressionLevel]: 3,
+          [constants.ZSTD_c_compressionLevel]: opts.level ?? 3,
           [constants.ZSTD_c_windowLog]: WINDOW_LOG,
           [constants.ZSTD_c_enableLongDistanceMatching]: 1,
           [constants.ZSTD_c_checksumFlag]: 1,
@@ -136,7 +156,10 @@ export async function packRun(opts: PackRunOptions): Promise<PackRunResult> {
     await appendFile(tmp, TRAILER);
     // Read back before anything is published or deleted.
     await verifyAgainst(tmp, runDir, files);
-    await publish(tmp, out);
+    if (opts.replace === true) {
+      await flush(tmp);
+      await rename(tmp, out);
+    } else await publish(tmp, out);
   } finally {
     await rm(tmp, { force: true });
   }
@@ -145,7 +168,7 @@ export async function packRun(opts: PackRunOptions): Promise<PackRunResult> {
     // only copy, so it must survive a power cut first.
     await flush(out);
     await flush(dirname(out));
-    await removePacked(runDir, files);
+    await removePacked(runDir, files, opened);
   }
   return {
     path: out,
@@ -193,36 +216,73 @@ export async function unpackRun(opts: UnpackRunOptions): Promise<string> {
   const pack = resolve(opts.pack);
   const into = resolve(opts.into ?? dirname(pack));
   await mkdir(into, { recursive: true });
-  const staging = join(into, `.unpack-${randomUUID()}`);
+  const staging = join(into, `${STAGING_PREFIX}${randomUUID()}`);
   let runId = "";
+  let finishedAtMs: number | undefined;
+  const repeats: { path: string; as: string }[] = [];
+  const writes: Promise<void>[] = [];
+  const active = new Set<Promise<void>>();
+  let held = 0;
   await mkdir(staging);
   try {
     for await (const item of readRecords(pack)) {
       if (item.kind === "pack") {
         runId = item.runId;
+        finishedAtMs = item.finishedAtMs;
         if (await exists(join(into, runId)))
           throw new RunPackError(`${join(into, runId)} already exists`);
         continue;
       }
-      const target = join(staging, item.path);
-      await mkdir(dirname(target), { recursive: true });
-      const written =
-        item.kind === "same"
-          ? linkOrCopy(join(staging, item.as), target)
-          : writeFile(target, item.file, { flag: "wx" });
-      await written.catch((error: NodeJS.ErrnoException) => {
-        // Paths in a pack are unique, so only a case-insensitive disk gets here.
-        throw error.code === "EEXIST"
-          ? new RunPackError(`${item.path} has the same name as another file on this disk`)
-          : error;
+      if (item.kind === "same") {
+        repeats.push(item);
+        continue;
+      }
+      // Rebuilding a screenshot costs far more than reading it from the pack.
+      while (active.size > 0 && (active.size >= MAX_WRITES || held + item.size > MAX_HELD_BYTES))
+        await Promise.race(active);
+      held += item.size;
+      const write = restore(staging, item.path, async (target) =>
+        // Flushed: the run may be packed again over this pack, from these files.
+        writeFile(target, await item.file(), { flag: "wx", flush: true }),
+      ).finally(() => {
+        held -= item.size;
+        active.delete(write);
       });
+      active.add(write);
+      writes.push(write);
+      // `writes` is awaited below; until then a failure would count as unhandled.
+      write.catch(() => undefined);
+    }
+    await Promise.all(writes);
+    for (const { path, as } of repeats)
+      await restore(staging, path, (target) => linkOrCopy(join(staging, as), target));
+    if (finishedAtMs !== undefined) {
+      const finished = new Date(finishedAtMs);
+      await utimes(join(staging, RUN_REPORT_FILENAME), finished, finished);
     }
     await rename(staging, join(into, runId));
   } catch (error) {
+    // A write still going would put its file back after the delete.
+    await Promise.allSettled(writes);
     await rm(staging, { recursive: true, force: true });
     throw error;
   }
   return join(into, runId);
+}
+
+async function restore(
+  staging: string,
+  path: string,
+  write: (target: string) => Promise<void>,
+): Promise<void> {
+  const target = join(staging, path);
+  await mkdir(dirname(target), { recursive: true });
+  await write(target).catch((error: NodeJS.ErrnoException) => {
+    // Paths in a pack are unique, so only a case-insensitive disk gets here.
+    throw error.code === "EEXIST"
+      ? new RunPackError(`${path} has the same name as another file on this disk`)
+      : error;
+  });
 }
 
 interface SourceFile {
@@ -271,15 +331,32 @@ function uniqueBytes(files: readonly SourceFile[]): number {
 }
 
 /** A report rebuilt, a file edited or one added since the listing is not in the pack. */
-async function removePacked(runDir: string, packed: readonly SourceFile[]): Promise<void> {
+async function removePacked(
+  runDir: string,
+  packed: readonly SourceFile[],
+  opened: number,
+): Promise<void> {
   const state = (files: readonly SourceFile[]) => JSON.stringify(files);
-  if (state(await listFiles(runDir)) !== state(packed))
-    throw new RunPackError(`${runDir} changed while it was being packed, so it was kept`);
-  await rm(runDir, { recursive: true });
+  if (state(await listFiles(runDir)) !== state(packed) || (await openedAt(runDir)) !== opened)
+    throw new RunPackError(`${runDir} changed or was opened while being packed, so it was kept`);
+  // Moved aside in one step: a delete cut short must not leave half a run under its name.
+  const discarded = join(dirname(runDir), `${DISCARDED_PREFIX}${randomUUID()}`);
+  await rename(runDir, discarded);
+  await rm(discarded, { recursive: true });
 }
 
-async function* writeRecords(runDir: string, files: readonly SourceFile[]): AsyncGenerator<Buffer> {
-  yield frame({ kind: "pack", version: 1, runId: basename(runDir), files: files.length });
+/** Commands that read a run touch its directory, so it is not packed under them. */
+async function openedAt(runDir: string): Promise<number> {
+  return (await lstat(runDir)).mtimeMs;
+}
+
+async function* writeRecords(
+  runDir: string,
+  files: readonly SourceFile[],
+  finishedAtMs: number | undefined,
+): AsyncGenerator<Buffer> {
+  const runId = basename(runDir);
+  yield frame({ kind: "pack", version: 1, runId, files: files.length, finishedAtMs });
   const seen = new Map<string, string>();
   for (const { path } of files) {
     const file = await readFile(join(runDir, path));
@@ -312,7 +389,7 @@ function frame(header: PackRecord | z.infer<typeof packSchema>): Buffer {
 
 type ReadItem =
   | z.infer<typeof packSchema>
-  | { kind: "file"; path: string; file: Buffer }
+  | { kind: "file"; path: string; size: number; file: () => Promise<Buffer> }
   | { kind: "same"; path: string; as: string };
 
 /** Every record's contents are checked against its digest before it is yielded. */
@@ -359,7 +436,8 @@ async function* readRecords(pack: string): AsyncGenerator<ReadItem> {
       yield {
         kind: "file",
         path: record.path,
-        file: record.kind === "png" ? joinPng(body, record.layout) : body,
+        size: record.size,
+        file: async () => (record.kind === "png" ? joinPng(body, record.layout) : body),
       };
     }
   } catch (error) {
@@ -425,7 +503,7 @@ async function verifyAgainst(
   for await (const item of readRecords(pack)) {
     if (item.kind === "pack") continue;
     const original = await readFile(join(runDir, item.path));
-    const packed = item.kind === "same" ? await readFile(join(runDir, item.as)) : item.file;
+    const packed = item.kind === "same" ? await readFile(join(runDir, item.as)) : await item.file();
     if (!sameContent(original, packed))
       throw new RunPackError(`${item.path} changed while it was being packed`);
     unseen.delete(item.path);

@@ -371,24 +371,28 @@ Writes a run as a publication package: `run.json`, the static report and the run
 
 ## `attest pack` and `attest unpack`
 
-Keep an old run without keeping its size. `pack` writes a finished run as one file; `unpack` restores the directory, ready for `report` and `export`.
+Old runs take little space without you doing anything. When `exec` ends, runs older than the newest two are packed in the background, each into one `<runId>.attestpack`. Name a packed run to any command and it is unpacked first.
 
 ```bash
-npx --no-install attest pack run_… --remove
+npx --no-install attest report run_…          # opens a packed run like any other
+npx --no-install attest pack --old --keep 1   # pack now, leaving only the newest
+npx --no-install attest pack run_… --remove   # pack one run
 npx --no-install attest unpack .attest/runs/run_….attestpack
 ```
 
-| A real run's contents | Before | Packed | Smaller by |
-|---|---|---|---|
-| Mostly response bodies and logs | 57.2 MB | 0.42 MB | 137x |
-| Many near-identical screenshots | 94.7 MB | 2.09 MB | 45x |
-| Mostly screenshots of changing pages | 49.1 MB | 8.05 MB | 6x |
+| 47 real runs from four projects | Before | After |
+|---|---|---|
+| The 39 older runs, packed | 296 MB | 30 MB |
+| Everything, newest two of each project left as files | 353 MB | 87 MB |
 
-- **How much it saves** depends on repetition: six real runs shrank 3 to 137 times.
+- **Keep more runs as plain files:** set `evidence.plainRuns` in the app config to a number, or to `"all"` to turn packing off.
+- **Reading files directly:** a script or agent that opens `.attest/runs/<runId>/…` itself must run `attest unpack` first if the run is packed.
+- **Each run stands alone.** A pack never refers to another run, so you can copy or delete any of them.
+- **Left alone:** a run a command opened in the last hour, and an unfinished run until it has been silent for a day.
 - **What comes back:** text byte for byte; a PNG with the same pixels and metadata, though its file bytes may differ. Export a run before packing it if something recorded its image hashes.
-- **`--remove`** deletes the run directory, and only after the pack has been read back and matches it. Without it, the run stays.
-- **Refused:** a run with no `run-report.json`, a file over 512 MiB, an existing target, and a damaged or truncated pack.
-- **Cost:** about 0.5 GB of memory, and seconds to a few minutes for a run of tens of megabytes. Nothing packs automatically.
+- **Deleted only when safe:** the run directory goes after its pack has been read back and matches it. `pack <run>` without `--remove` keeps it.
+- **Refused:** a file over 512 MiB, and a damaged or truncated pack. `pack <run>` never replaces an existing pack.
+- **Cost:** packing uses about 0.6 GB of memory at low priority, and took one to five seconds a run on average. Opening a packed run took half a second at the median and 11 seconds at most, on a busy laptop.
 
 ## `attest baseline`
 

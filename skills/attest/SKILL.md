@@ -236,6 +236,12 @@ run <runId>: <finalizeStatus>
 report <path/to/run-report.json>
 ```
 
+Runs older than the newest two become `<runId>.attestpack` after an `exec`.
+`attest report <runId>`, `export` and `exec --rerun` open one by themselves.
+Before reading an older run's files yourself (its screenshots, say), run
+`attest unpack <evidence.runsRoot>/<runId>.attestpack`. Set
+`evidence.plainRuns` to a number, or to `"all"`, to keep more runs as files.
+
 Session-captured evidence (screenshots, DOM snapshots, subprocess output,
 request/response transcripts) is referenced from the report by relative path,
 never inlined and never absolute — see review.md for the shape and for how

@@ -8,13 +8,23 @@
  */
 
 import { promisify } from "node:util";
-import { crc32, deflate, deflateSync, inflate, inflateSync } from "node:zlib";
+import { crc32, deflate, inflate, inflateSync } from "node:zlib";
+
+const inflateAsync = promisify(inflate);
+const deflateAsync = promisify(deflate);
 
 const SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const CHANNELS: Readonly<Record<number, number>> = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
 
 /** Bounds the inflate: 64 MP covers a tall full-page capture. */
 const MAX_PIXELS = 1 << 26;
+
+/**
+ * Shared by the recompression at the end of a run and by unpacking, so a
+ * screenshot this package recompressed usually unpacks to the very same bytes.
+ * Level 9 saved 1% more on real screenshots for three times the time.
+ */
+const DEFLATE = { level: 6, memLevel: 9 } as const;
 
 export interface PngLayout {
   width: number;
@@ -118,7 +128,8 @@ export function splitPng(file: Buffer): SplitPng | undefined {
   return { layout: { width, height, channels, head, tail }, body };
 }
 
-export function joinPng(body: Buffer, layout: PngLayout): Buffer {
+/** Deflates on zlib's thread pool, so several images can be joined at once. */
+export async function joinPng(body: Buffer, layout: PngLayout): Promise<Buffer> {
   const { width, height, channels, head, tail } = layout;
   const stride = width * channels;
   const expected = height * (stride + 1);
@@ -131,7 +142,7 @@ export function joinPng(body: Buffer, layout: PngLayout): Buffer {
     rows[y * (stride + 1)] = filter;
     filterRow(pixels, rows, y, stride, channels, filter);
   }
-  const data = deflateSync(rows, { level: 6 });
+  const data = await deflateAsync(rows, DEFLATE);
   return Buffer.concat([body.subarray(0, head), idatChunk(data), body.subarray(head + expected)]);
 }
 
@@ -143,9 +154,6 @@ function idatChunk(data: Buffer): Buffer {
   chunk.writeUInt32BE(crc32(chunk.subarray(4, data.length + 8)), data.length + 8);
   return chunk;
 }
-
-const inflateAsync = promisify(inflate);
-const deflateAsync = promisify(deflate);
 
 /**
  * The same image deflated harder, or `undefined` when that is not possible or
@@ -159,8 +167,7 @@ export async function recompressPng(file: Buffer): Promise<Buffer | undefined> {
   try {
     const rows = await inflateAsync(parts.deflated, { maxOutputLength: parts.expected });
     if (rows.length !== parts.expected) return undefined;
-    // Level 9 saved 1% more on real screenshots for three times the time.
-    data = await deflateAsync(rows, { level: 6, memLevel: 9 });
+    data = await deflateAsync(rows, DEFLATE);
   } catch {
     return undefined;
   }
@@ -172,44 +179,40 @@ export async function recompressPng(file: Buffer): Promise<Buffer | undefined> {
   return smaller.length < file.length * 0.95 ? smaller : undefined;
 }
 
-/** The PNG spec's five row predictors (§9.2); `bpp` equals the channel count at depth 8. */
-function predict(
-  pixels: Buffer,
-  at: number,
-  y: number,
-  i: number,
-  stride: number,
-  bpp: number,
-  filter: number,
-): number {
-  const left = i >= bpp ? (pixels[at - bpp] as number) : 0;
-  const up = y > 0 ? (pixels[at - stride] as number) : 0;
-  switch (filter) {
-    case 1:
-      return left;
-    case 2:
-      return up;
-    case 3:
-      return (left + up) >> 1;
-    case 4: {
-      const upLeft = y > 0 && i >= bpp ? (pixels[at - stride - bpp] as number) : 0;
-      const p = left + up - upLeft;
-      const pa = Math.abs(p - left);
-      const pb = Math.abs(p - up);
-      const pc = Math.abs(p - upLeft);
-      if (pa <= pb && pa <= pc) return left;
-      return pb <= pc ? up : upLeft;
-    }
-    default:
-      return 0;
-  }
+/** The PNG spec's Paeth predictor (§9.4). */
+function paeth(left: number, up: number, upLeft: number): number {
+  const pa = Math.abs(up - upLeft);
+  const pb = Math.abs(left - upLeft);
+  const pc = Math.abs(left + up - 2 * upLeft);
+  if (pa <= pb && pa <= pc) return left;
+  return pb <= pc ? up : upLeft;
 }
+
+// One loop per filter: choosing the filter for every byte made this step most of
+// a pack's time. `bpp` equals the channel count at depth 8. Writes to a Buffer
+// wrap at 256, which is the arithmetic the filters are defined in.
 
 function unfilterRow(pixels: Buffer, y: number, stride: number, bpp: number, filter: number): void {
   const start = y * stride;
-  for (let i = 0; i < stride; i++) {
-    const at = start + i;
-    pixels[at] = (pixels[at] as number) + predict(pixels, at, y, i, stride, bpp, filter);
+  const end = start + stride;
+  // The row above the first is all zeros, and so is the pixel left of each row.
+  const above = y > 0 ? pixels.subarray(start - stride, start) : Buffer.alloc(stride);
+  const at = (index: number) => pixels[index] as number;
+  if (filter === 1) {
+    for (let i = start + bpp; i < end; i++) pixels[i] = at(i) + at(i - bpp);
+  } else if (filter === 2) {
+    for (let i = 0; i < stride; i++) pixels[start + i] = at(start + i) + (above[i] as number);
+  } else if (filter === 3) {
+    for (let i = 0; i < stride; i++) {
+      const left = i >= bpp ? at(start + i - bpp) : 0;
+      pixels[start + i] = at(start + i) + ((left + (above[i] as number)) >> 1);
+    }
+  } else if (filter === 4) {
+    for (let i = 0; i < stride; i++) {
+      const left = i >= bpp ? at(start + i - bpp) : 0;
+      const upLeft = i >= bpp ? (above[i - bpp] as number) : 0;
+      pixels[start + i] = at(start + i) + paeth(left, above[i] as number, upLeft);
+    }
   }
 }
 
@@ -223,8 +226,25 @@ function filterRow(
 ): void {
   const start = y * stride;
   const out = y * (stride + 1) + 1;
-  for (let i = 0; i < stride; i++) {
-    const at = start + i;
-    rows[out + i] = (pixels[at] as number) - predict(pixels, at, y, i, stride, bpp, filter);
+  const above = y > 0 ? pixels.subarray(start - stride, start) : Buffer.alloc(stride);
+  const at = (index: number) => pixels[index] as number;
+  if (filter === 0) {
+    pixels.copy(rows, out, start, start + stride);
+  } else if (filter === 1) {
+    for (let i = 0; i < stride; i++)
+      rows[out + i] = at(start + i) - (i >= bpp ? at(start + i - bpp) : 0);
+  } else if (filter === 2) {
+    for (let i = 0; i < stride; i++) rows[out + i] = at(start + i) - (above[i] as number);
+  } else if (filter === 3) {
+    for (let i = 0; i < stride; i++) {
+      const left = i >= bpp ? at(start + i - bpp) : 0;
+      rows[out + i] = at(start + i) - ((left + (above[i] as number)) >> 1);
+    }
+  } else {
+    for (let i = 0; i < stride; i++) {
+      const left = i >= bpp ? at(start + i - bpp) : 0;
+      const upLeft = i >= bpp ? (above[i - bpp] as number) : 0;
+      rows[out + i] = at(start + i) - paeth(left, above[i] as number, upLeft);
+    }
   }
 }

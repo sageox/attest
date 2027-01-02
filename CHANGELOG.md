@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Older runs are packed automatically.** After an `exec`, runs past the newest
+  two are packed in the background, each on its own, and every command that
+  takes a run opens a packed one by id. 47 real runs went from 353 to 87 MB.
+  Scripts that read an older run's files directly must run `attest unpack`
+  first. Set `evidence.plainRuns` to keep more, or to `"all"` to turn this off.
 - **Image-heavy screenshots hold up a step for less time.** Web captures use
   Chromium's fast PNG mode, and the run recompresses the files after its last
   scenario. Pixels are identical. Inside a sandbox, image-filled 1920x1080
