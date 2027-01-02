@@ -64,7 +64,7 @@ Ground truth is the `data-t` attribute, which no arm shows to the model.
 | `pages.mjs`, `tasks.mjs` | the fixture pages (two variants each) and 60 labeled tasks: 32 act, 28 extract |
 | `inpage.js` | the in-page snapshot the eval's own arms use |
 | `arms.mjs` | the arms |
-| `run.mjs` | one arm, phase and trial; skips tasks already recorded |
+| `run.mjs` | one arm, phase and trial (`--kind act\|extract` for half of it); skips tasks already recorded; keeps the start of each raw model reply |
 | `score.mjs`, `report.mjs` | verdicts and tables; the report refuses incomplete cells |
 
 </details>

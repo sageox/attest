@@ -1,5 +1,8 @@
 import { createServer } from "node:http";
-import { HARNESS_JS, PAGES } from "./pages.mjs";
+import { HELDOUT_PAGES } from "./heldout.mjs";
+import { HARNESS_JS, PAGES as MAIN_PAGES } from "./pages.mjs";
+
+const PAGES = { ...MAIN_PAGES, ...HELDOUT_PAGES };
 
 // Fixed, because Stagehand's act cache keys on the full URL: a port that moved
 // between runs would turn every repeat run into a miss.

@@ -469,21 +469,21 @@ export const TASKS = [
 
   // a page over the one-request text limit: the shipped path hands it to Stagehand
   extract(
-    "log-level-0300",
+    "log-level-0030",
     "/log.html",
-    "Extract the level of the entry evt-0300.",
+    "Extract the level of the entry evt-0030.",
     "string",
-    entry("evt-0300").level,
-    entry("evt-0300").level,
+    entry("evt-0030").level,
+    entry("evt-0030").level,
     ["over-limit"],
   ),
   extract(
-    "log-message-0641",
+    "log-code-0058",
     "/log.html",
-    "Extract the message of the entry evt-0641.",
+    "Extract the code of the entry evt-0058.",
     "string",
-    entry("evt-0641").message,
-    entry("evt-0641").message,
+    entry("evt-0058").code,
+    entry("evt-0058").code,
     ["over-limit"],
   ),
   extract(

@@ -17,8 +17,9 @@ import {
   system1Act,
   system1Extract,
 } from "./arms.mjs";
-import { MODEL, chat, meter, resetMeter } from "./llm.mjs";
-import { scoreAct, scoreExtract } from "./score.mjs";
+import { HELDOUT2_TASKS, HELDOUT_TASKS } from "./heldout.mjs";
+import { LONG_CTX, MODEL, SHORT_CTX, chat, meter, resetMeter, setNumCtx } from "./llm.mjs";
+import { scoreAct, scoreExtract, scoreObject } from "./score.mjs";
 import { ORIGIN, serve } from "./server.mjs";
 import { TASKS } from "./tasks.mjs";
 
@@ -28,6 +29,10 @@ const { values: args } = parseArgs({
     phase: { type: "string" },
     trial: { type: "string", default: "1" },
     only: { type: "string" },
+    // "act" or "extract": the two are run as separate batches.
+    kind: { type: "string" },
+    // "heldout" / "heldout2": extract tasks written after a fix, in place of the main set.
+    set: { type: "string", default: "main" },
     // Comma-separated hard-case tags; tasks run in the order the tags are given.
     tags: { type: "string" },
     // "1/2" runs the first half of the tasks: a Stagehand cell on a local model
@@ -62,9 +67,12 @@ const rank = (task) => {
   const at = wantedTags.findIndex((tag) => task.tags.includes(tag));
   return at === -1 ? wantedTags.length : at;
 };
-const todo = TASKS.filter(
+const SETS = { main: TASKS, heldout: HELDOUT_TASKS, heldout2: HELDOUT2_TASKS };
+if (!(args.set in SETS)) throw new Error("--set main|heldout|heldout2");
+const todo = SETS[args.set].filter(
   (task, position) =>
-    (!args.only || task.id === args.only) &&
+    (!args.only || args.only.split(",").includes(task.id)) &&
+    (!args.kind || task.kind === args.kind) &&
     (wantedTags === null || rank(task) < wantedTags.length) &&
     position % sliceCount === sliceIndex - 1 &&
     !recorded.has(task.id),
@@ -104,6 +112,13 @@ process.on("uncaughtException", async (error) => {
   process.exit(1);
 });
 
+// The long pages are the only ones that need the large context.
+const LONG_PAGES = new Set(["/orders.html", "/log.html"]);
+const ctxFor = (task) => (LONG_PAGES.has(task.page) ? LONG_CTX : SHORT_CTX);
+// Short pages first, so the model is reloaded for the large context once.
+todo.sort((a, b) => ctxFor(a) - ctxFor(b));
+setNumCtx(ctxFor(todo[0]));
+
 // Loads the model so the first task does not pay for it.
 // Retried: a model that another process just unloaded can fail its first request.
 for (let attempt = 1; ; attempt += 1) {
@@ -132,6 +147,7 @@ async function runTask(task) {
 for (const task of todo) {
   await page.goto(`${ORIGIN}${task.page}`, { waitUntil: "load" });
   await page.evaluate("window.__log = []");
+  setNumCtx(ctxFor(task));
   resetMeter();
   const started = performance.now();
   let result = {};
@@ -148,7 +164,8 @@ for (const task of todo) {
     const log = await page.evaluate("window.__log || []");
     verdict = scoreAct(expected, log);
   } else {
-    verdict = error === undefined ? scoreExtract(expected, result.answer) : { outcome: "miss" };
+    const score = task.schema ? scoreObject : scoreExtract;
+    verdict = error === undefined ? score(expected, result.answer) : { outcome: "miss" };
   }
   const record = {
     arm: args.arm,
@@ -170,6 +187,7 @@ for (const task of todo) {
     llmMs: Math.round(meter.llmMs),
     promptMs: Math.round(meter.promptMs),
     genMs: Math.round(meter.genMs),
+    replies: meter.replies,
     load1: Number(loadavg()[0].toFixed(1)),
     ...(error === undefined ? {} : { error }),
     ...(result.detail === undefined ? {} : { detail: String(result.detail).slice(0, 200) }),

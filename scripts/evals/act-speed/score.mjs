@@ -18,6 +18,29 @@ export function scoreAct(expected, log) {
   return { outcome: "correct", touched };
 }
 
+// One comparable form for a whole extracted object: text compared loosely,
+// list order ignored, and a key that is null the same as a key left out.
+function canonical(value) {
+  if (typeof value === "string") return norm(value);
+  if (Array.isArray(value)) return value.map(canonical).sort((a, b) => (a < b ? -1 : 1));
+  if (typeof value !== "object" || value === null) return JSON.stringify(value);
+  return JSON.stringify(
+    Object.keys(value)
+      .filter((key) => value[key] !== null && value[key] !== undefined)
+      .sort()
+      .map((key) => [key, canonical(value[key])]),
+  );
+}
+
+/** A task with its own schema: the whole object must match. */
+export function scoreObject(expected, answer) {
+  const want = expected.answer;
+  const none = answer === null || answer === undefined;
+  if (want === null) return { outcome: none ? "correct" : "wrong_value" };
+  if (none) return { outcome: "miss" };
+  return { outcome: canonical(answer) === canonical(want) ? "correct" : "wrong_value" };
+}
+
 export function scoreExtract(expected, answer) {
   const want = expected.answer;
   if (want === null)

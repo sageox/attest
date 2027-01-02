@@ -29,7 +29,7 @@ td,th{padding:6px 10px;border-bottom:1px solid #dde;text-align:left}.field{margi
 button{margin:2px 4px;padding:5px 10px}.overlay{position:fixed;inset:0;background:rgba(10,20,40,.5)}
 .modal{position:fixed;top:120px;left:200px;width:380px;background:#fff;padding:18px;border-radius:8px}`;
 
-function layout(title, body) {
+export function layout(title, body) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${title}</title>
 <style>${CSS}</style><script src="/harness.js"></script></head><body>
 <nav aria-label="Main"><a href="#" data-t="nav.home">Home</a><a href="#" data-t="nav.products">Products</a><a href="#" data-t="nav.orders">Orders</a><a href="#" data-t="nav.account">Account</a></nav>
@@ -277,12 +277,21 @@ function ordersPage(v) {
   );
 }
 
-/** The entries behind /log.html. */
+/**
+ * The entries behind /log.html. Few and long on purpose: the page must be over
+ * the one-request text limit, yet small enough in nodes that Stagehand's own
+ * snapshot of it still fits a local model's context and patience.
+ */
 export function logEntries() {
-  return Array.from({ length: 700 }, (_, i) => ({
+  return Array.from({ length: 64 }, (_, i) => ({
     id: `evt-${String(i + 1).padStart(4, "0")}`,
     level: ["INFO", "INFO", "WARN", "INFO", "ERROR"][i % 5],
-    message: `Worker ${i % 17} finished batch ${(i * 7) % 911} in ${40 + ((i * 29) % 300)} ms`,
+    code: `E${1000 + ((i * 373) % 9000)}`,
+    message: Array.from(
+      { length: 6 },
+      (_, part) =>
+        `Worker ${(i + part) % 17} finished batch ${(i * 7 + part * 13) % 911} of the nightly reconciliation in ${40 + ((i * 29 + part) % 300)} ms.`,
+    ).join(" "),
   }));
 }
 
@@ -290,7 +299,7 @@ export function logEntries() {
 // page to Stagehand rather than send a cut-off copy.
 function logPage() {
   const rows = logEntries()
-    .map((e) => `<li><code>${e.id}</code> <b>${e.level}</b> ${e.message}</li>`)
+    .map((e) => `<li><code>${e.id}</code> <b>${e.level}</b> code ${e.code}: ${e.message}</li>`)
     .join("\n");
   return layout("Event log", `<h1>Event log</h1><ul>${rows}</ul>`);
 }

@@ -12,6 +12,10 @@ export const EXTRACT_SCHEMAS = {
   list: z.object({ answer: z.array(z.string()) }),
 };
 
+// A held-out task brings its own schema and is scored on the whole object.
+const schemaOf = (task) => task.schema ?? EXTRACT_SCHEMAS[task.type];
+const answerOf = (task, data) => (task.schema ? data : data.answer);
+
 // ── Arm 1: Stagehand as Attest drives it today ────────────────────────────
 
 /**
@@ -61,8 +65,8 @@ export async function stagehandAct(stagehand, task) {
 }
 
 export async function stagehandExtract(stagehand, task) {
-  const result = await stagehand.extract(task.instruction, EXTRACT_SCHEMAS[task.type]);
-  return { path: "llm", answer: result.answer };
+  const result = await stagehand.extract(task.instruction, schemaOf(task));
+  return { path: "llm", answer: answerOf(task, result) };
 }
 
 // ── Arm 3: System 1 ───────────────────────────────────────────────────────
@@ -289,12 +293,14 @@ export async function attestFastExtract(stagehand, page, task) {
   const outcome = await fast.runFastExtract(
     {
       pageText: () => page.evaluate(fast.EXTRACT_TEXT_EXPRESSION),
+      // Throws on an answer that is not JSON, as the product's model client
+      // does; the product path hands that to Stagehand.
       ask: async (messages, schema) =>
         JSON.parse(
           (await chat({ messages, schema: z.toJSONSchema(schema), temperature: 0 })).content,
         ),
     },
-    { query: task.instruction, schema: EXTRACT_SCHEMAS[task.type] },
+    { query: task.instruction, schema: schemaOf(task) },
   );
   if (outcome.kind === "handoff") {
     return {
@@ -305,7 +311,10 @@ export async function attestFastExtract(stagehand, page, task) {
   }
   // A failed extract fails the step: the caller gets no value at all.
   if (outcome.kind === "failed") throw new Error(outcome.message);
-  return { path: "llm", answer: outcome.kind === "missing" ? null : outcome.data.answer };
+  return {
+    path: "llm",
+    answer: outcome.kind === "missing" ? null : answerOf(task, outcome.data),
+  };
 }
 
 export async function attestFastAct(stagehand, page, task, cacheDir) {
