@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { execSummarySchema, exportFrozenRun, parseRunReport } from "../../src/index.js";
 
 // Spawns the built CLI, like cli-commands.test.ts: the claims here are about
@@ -585,6 +586,51 @@ describe.concurrent("export", () => {
   );
 
   it(
+    "runLabelsGivenToExecReachThePackageAndExportAddsToThem",
+    () =>
+      withProject("compiled", async ({ dir, root }) => {
+        const labelsIn = (out: string) =>
+          z
+            .object({
+              extensions: z.object({
+                "attest.title": z.string(),
+                "attest.tags": z.array(z.string()),
+                "attest.device": z.string(),
+                "attest.device_name": z.string(),
+              }),
+            })
+            .parse(JSON.parse(readFileSync(join(out, "run.json"), "utf8"))).extensions;
+        const first = join(root, "first");
+        const exec = await runCli(dir, [
+          ...["exec", "--export", first, "--run-title", "Desktop nightly"],
+          ...[
+            "--run-tag",
+            "@Nightly",
+            "--run-device",
+            "linux",
+            "--run-device-name",
+            "Omarchy 4.6.0",
+          ],
+        ]);
+        expect(exec.status).toBe(0);
+        const started = {
+          "attest.title": "Desktop nightly",
+          "attest.device": "linux",
+          "attest.device_name": "Omarchy 4.6.0",
+        };
+        expect(labelsIn(first)).toEqual({ ...started, "attest.tags": ["nightly"] });
+
+        const second = join(root, "second");
+        const again = await runCli(dir, [
+          ...["export", finalRun(exec), "--out", second, "--run-tag", "official"],
+        ]);
+        expect(again.status).toBe(0);
+        expect(labelsIn(second)).toEqual({ ...started, "attest.tags": ["nightly", "official"] });
+      }),
+    120_000,
+  );
+
+  it(
     "aFailedExecExportWarnsAndLeavesTheExitCodeToTheRun",
     () =>
       withProject("compiled", async ({ dir, root }) => {
@@ -784,6 +830,9 @@ describe.concurrent("usage", () => {
     [["compile", "--rerun", "run_x"], "--rerun is an exec option"],
     [["report", "--json"], "--json is an exec option"],
     [["exec", "--out", "x"], "--out is an export option"],
+    [["exec", "--run-tag", "two words"], "a run tag is 1 to 40 characters"],
+    [["exec", "--run-device-name", "Omarchy"], "--run-device-name describes --run-device"],
+    [["compile", "--run-tag", "nightly"], "--run-tag is an exec and export option"],
   ])("%j is a usage error", async (argv, message) => {
     const result = await runCli(templateRoot, argv);
     expect(result.status).toBe(1);

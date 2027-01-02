@@ -22,6 +22,15 @@ import {
 } from "./admission.js";
 import { type FrozenRunRecord, readFrozenRunRecord } from "./frozen-record.js";
 import {
+  PUBLICATION_DEVICE_EXTENSION,
+  PUBLICATION_DEVICE_NAME_EXTENSION,
+  PUBLICATION_TAGS_EXTENSION,
+  PUBLICATION_TITLE_EXTENSION,
+  type RunLabels,
+  labelExtensions,
+  mergeRunLabels,
+} from "./labels.js";
+import {
   SCREENS_FILENAME,
   type ScreensInstance,
   type ScreensOptions,
@@ -38,8 +47,9 @@ export const PUBLICATION_CORPUS_HASH_EXTENSION = "attest.corpus_hash";
 /** HEAD's first-parent history as admitted, newest first: `<sha40>[ <reference>...]`
  *  per commit. Lets a consumer name whose work landed between two runs. */
 export const PUBLICATION_FIRST_PARENT_EXTENSION = "attest.git.first_parent";
-// The receiving server's cap on the serialized extensions object.
+// The receiving server's caps on the extensions object: its serialized size and key count.
 const EXTENSIONS_MAX_BYTES = 16 * 1024;
+const EXTENSIONS_MAX_KEYS = 32;
 
 export type PublicationOutcomeStatus = "passed" | "failed" | "pending" | "not_run";
 export interface PublicationRun {
@@ -547,8 +557,6 @@ function safeCopySource(
   }
 }
 
-const DEVICE_EXTENSION_KEY = "attest.device";
-
 export interface FrozenRunExport {
   run: PublicationRun;
   directory: string;
@@ -572,6 +580,8 @@ export async function exportFrozenRun(opts: {
   allowIncomplete?: boolean;
   /** Bounded string metadata under existing v1 extension keys, frozen before publication. */
   extensions?: Readonly<Record<string, string>>;
+  /** Title, tags and device, over the labels the run was started with (see {@link RunLabels}). */
+  labels?: RunLabels;
   /** Site names and page sources for the run map (see {@link ScreensOptions}). */
   screens?: ScreensOptions;
 }): Promise<FrozenRunExport> {
@@ -588,6 +598,9 @@ export async function exportFrozenRun(opts: {
     if (
       key === PUBLICATION_CORPUS_HASH_EXTENSION ||
       key === PUBLICATION_FIRST_PARENT_EXTENSION ||
+      // Written from `labels`, whose bounds a bare extension string would skip.
+      key === PUBLICATION_TAGS_EXTENSION ||
+      key === PUBLICATION_TITLE_EXTENSION ||
       ["__proto__", "prototype", "constructor"].includes(key)
     )
       throw new Error(`reserved publication extension key: ${key}`);
@@ -608,19 +621,31 @@ export async function exportFrozenRun(opts: {
   // Fails on inconsistent persisted facts before anything is staged.
   const report = readFrozenRunRecord(runDir, opts.allowIncomplete);
   const { admission, run: draft } = adaptFrozenRunWithInstances(runDir, undefined, report);
-  // One device per run contradicts per-outcome devices, so the engine never
-  // writes this key and a caller cannot smuggle it in beside them.
+  // Merged under `extensions`: a caller that names its device there (as callers
+  // did before labels existed) must not have it replaced by one typed at exec.
+  const labels = labelExtensions(mergeRunLabels(admission.labels, opts.labels));
+  if (PUBLICATION_DEVICE_EXTENSION in extensions) {
+    delete labels[PUBLICATION_DEVICE_EXTENSION];
+    delete labels[PUBLICATION_DEVICE_NAME_EXTENSION];
+  }
+  const named = { ...labels, ...extensions };
+  // One device per run contradicts per-outcome devices, so neither a label nor
+  // a caller may put this key beside them.
   if (
-    DEVICE_EXTENSION_KEY in extensions &&
+    PUBLICATION_DEVICE_EXTENSION in named &&
     draft.outcomes.some((outcome) => (outcome.instance as { device?: string }).device !== undefined)
   )
     throw new Error(
-      `extension ${DEVICE_EXTENSION_KEY} conflicts with per-device outcomes: this run recorded devices per outcome, so drop the extension`,
+      `extension ${PUBLICATION_DEVICE_EXTENSION} conflicts with per-device outcomes: this run recorded devices per outcome, so drop the run device`,
     );
   const combinedExtensions = withFirstParent(
-    { ...extensions, [PUBLICATION_CORPUS_HASH_EXTENSION]: report.snapshot.corpusHash },
+    { ...named, [PUBLICATION_CORPUS_HASH_EXTENSION]: report.snapshot.corpusHash },
     admission.git.firstParent,
   );
+  if (Object.keys(combinedExtensions).length > EXTENSIONS_MAX_KEYS)
+    throw new Error(
+      `publication permits at most ${EXTENSIONS_MAX_KEYS} extension keys, run labels included`,
+    );
   if (serializedExtensionBytes(combinedExtensions) > EXTENSIONS_MAX_BYTES)
     throw new Error("publication extensions exceed the v1 16 KiB serialized limit");
   mkdirSync(directory, { recursive: true });

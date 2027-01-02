@@ -22,6 +22,14 @@ export {
   type PublicationRun,
 } from "./export.js";
 export {
+  PUBLICATION_DEVICE_EXTENSION,
+  PUBLICATION_DEVICE_NAME_EXTENSION,
+  PUBLICATION_TAGS_EXTENSION,
+  PUBLICATION_TITLE_EXTENSION,
+  parseRunLabels,
+  type RunLabels,
+} from "./labels.js";
+export {
   writeScreensDocument,
   type ScreenCaptureInput,
   type ScreenCapture,

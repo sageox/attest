@@ -296,6 +296,7 @@ export {
   type PublicationRun,
   type RouteSegment,
   type RouteSource,
+  type RunLabels,
   type ScreenCapture,
   type ScreenCaptureInput,
   type ScreenGroup,

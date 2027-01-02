@@ -188,6 +188,7 @@ type  RestCallRaw
 type  RouteSegment
 type  RouteSource
 value RUN_REPORT_VERSION
+type  RunLabels
 type  RunPlanV1
 type  RunReport
 type  RunSpecV2

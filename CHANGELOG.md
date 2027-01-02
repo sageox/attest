@@ -17,6 +17,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `web` executor, same opt-in: a schema'd `extract` on a plain page makes one model request instead of two and reports a missing value as missing instead of the word "null". Pages with frames or shadow roots, and page text over 24,000 characters, still go to Stagehand's `extract`.
 - `attest plans [run]`: records the steps the compact resolver resolved in a finished run into `<acceptanceRoot>/web-act-plans.json`; `readActPlans` loads it for the executor config.
 
+## [0.5.3] - 2027-01-01
+
+### Added
+
+- **Name and tag a run.** `--run-title`, `--run-tag` (repeatable), `--run-device` and `--run-device-name` on
+  `attest exec` and `attest export` label the whole run: `nightly`, `official`, `linux`. They are published as
+  the `attest.title`, `attest.tags`, `attest.device` and `attest.device_name` extensions, so a viewer can name
+  and filter runs. `exportFrozenRun` takes the same as `labels`. No label enters a scenario's identity: runs of
+  one suite on macOS, Windows and Linux still line up. See
+  [Name and tag a run](docs/guides/publishing.md#name-and-tag-a-run).
+
+### Changed
+
+- **Hyprland screenshots are over four times faster** on a virtual machine, where compressing the image took most
+  of the time: about 195 ms instead of 880 ms for a 1920x1080 screen. The pixels are the same; the files are
+  about 20% larger. Waiting for a still screen no longer times out on a busy host.
+
 ## [0.5.2] - 2026-12-20
 
 ### Changed
@@ -236,6 +253,7 @@ Initial public release of Attest (`@sageox/attest`).
 - **Exports for other tools**: `exportFrozenRun` freezes a run directory with `run.json` and `screens.json`.
 - **Platforms**: Node.js 22.15 or newer, on Apple Silicon macOS or ARM64 Linux with `/dev/kvm`.
 
+[0.5.3]: https://github.com/sageox/attest/releases/tag/v0.5.3
 [0.5.2]: https://github.com/sageox/attest/releases/tag/v0.5.2
 [0.5.1]: https://github.com/sageox/attest/releases/tag/v0.5.1
 [0.5.0]: https://github.com/sageox/attest/releases/tag/v0.5.0
