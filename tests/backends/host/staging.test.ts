@@ -1,14 +1,19 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
-// Built output: Node itself imports the staged package, and it cannot read TypeScript sources.
-import { stageExecutorPackages } from "../../../dist/backends/host/staging.js";
+import { stageExecutorPackages } from "../../../src/backends/host/staging.js";
 import type { ExecutorPackage } from "../../../src/index.js";
 import { bindExecutorPackage } from "../../../src/runtime/index.js";
 
 const root = mkdtempSync(join(tmpdir(), "attest-host-staging-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+// Stands in for the running Attest: Node itself imports the staged package, and it cannot read
+// TypeScript sources.
+const attest = join(root, "attest.mjs");
+writeFileSync(attest, "export class MissingSessionResourceError extends Error {}\n");
 
 const text = (path: string, content: string) =>
   ({ path, content: { kind: "text", text: content } }) as const;
@@ -43,7 +48,11 @@ const entry = {
 describe("an executor installed from npm", () => {
   it("loads by name, and every session shares one Attest", async () => {
     const errorFrom = async (session: string): Promise<unknown> => {
-      const source = await stageExecutorPackages([phone], join(root, session));
+      const source = await stageExecutorPackages(
+        [phone],
+        join(root, session),
+        pathToFileURL(attest).href,
+      );
       const factory = (await bindExecutorPackage(entry, source)) as unknown as () => {
         error: unknown;
       };

@@ -21,6 +21,7 @@ function write(path: string, content: string | Uint8Array, executable = false): 
 export async function stageExecutorPackages(
   packages: readonly ExecutorPackage[],
   root: string,
+  running: string = new URL("../../index.js", import.meta.url).href,
 ): Promise<ExecutorPackageSource> {
   const modules = join(root, "node_modules");
   for (const pkg of packages) {
@@ -38,7 +39,6 @@ export async function stageExecutorPackages(
     join(framework, "package.json"),
     JSON.stringify({ name: FRAMEWORK_PACKAGE, type: "module", exports: { ".": "./index.js" } }),
   );
-  const running = new URL("../../index.js", import.meta.url).href;
   write(join(framework, "index.js"), `export * from ${JSON.stringify(running)};\n`);
   // Node resolves a bare name from the importing module's own place, so the
   // resolver has to be a module inside the tree.
