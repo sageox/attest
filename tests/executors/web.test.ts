@@ -3626,6 +3626,7 @@ describe("web executor — waitFor gone condition", () => {
     async function compact(choose: () => Promise<unknown>) {
       const clicks: string[] = [];
       const handedOff: (number | undefined)[] = [];
+      const extractsHandedOff: string[] = [];
       const driver = {
         ...fakeDriver({
           evaluate,
@@ -3636,11 +3637,15 @@ describe("web executor — waitFor gone condition", () => {
             handedOff.push(opts?.timeout);
             return { success: true, message: "", actionDescription: "", actions: [] };
           },
+          extract: async (query) => {
+            extractsHandedOff.push(query);
+            return { total: "5" };
+          },
         }),
         choose,
       };
       const { exec } = await buildReal(driver as FakeDriver, { act: { resolver: "compact" } });
-      return { exec, clicks, handedOff };
+      return { exec, clicks, handedOff, extractsHandedOff };
     }
 
     it("clicksTheChosenControlOnce: the harness reaches the compact path", async () => {
@@ -3673,8 +3678,8 @@ describe("web executor — waitFor gone condition", () => {
       expect(clicks).toEqual([]);
     }, 5_000);
 
-    it("anExtractWhoseModelStallsTimesOut", async () => {
-      const { exec } = await compact(() => new Promise(() => undefined));
+    it("anExtractWhoseModelStallsTimesOut: it is not handed to Stagehand", async () => {
+      const { exec, extractsHandedOff } = await compact(() => new Promise(() => undefined));
       const outcome = await exec.execute(
         webExecutor.actions.extract("the total", {
           schema: { type: "object", properties: { total: { type: "string" } } },
@@ -3683,6 +3688,22 @@ describe("web executor — waitFor gone condition", () => {
         ctx(),
       );
       expect(outcome.status).toBe("timeout");
+      expect(extractsHandedOff).toEqual([]);
+    }, 5_000);
+
+    it("anExtractWhoseModelRequestFailsInTimeIsHandedToStagehand", async () => {
+      const { exec, extractsHandedOff } = await compact(async () => {
+        throw new Error("No object generated: could not parse the response.");
+      });
+      const outcome = await exec.execute(
+        webExecutor.actions.extract("the total", {
+          schema: { type: "object", properties: { total: { type: "string" } } },
+          timeoutMs: 2_000,
+        }),
+        ctx(),
+      );
+      expect(outcome.status).toBe("completed");
+      expect(extractsHandedOff).toEqual(["the total"]);
     }, 5_000);
 
     it("aHandoffToStagehandGetsOnlyTheTimeThatIsLeft", async () => {

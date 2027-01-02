@@ -1455,6 +1455,8 @@ function stepBudget(timeoutMs: number, what: string) {
   const left = () => Math.max(1, deadline - Date.now());
   return {
     left,
+    expired: () => Date.now() >= deadline,
+    timedOut: () => new Error(`${what} timed out after ${timeoutMs}ms`),
     within: async <T>(op: Promise<T>): Promise<T> => {
       try {
         return await withDeadline(op, left(), what);
@@ -3656,7 +3658,13 @@ function realExecute<A extends WebAction>(
             },
             { query: ep.query, schema },
           );
-          if (fast.kind === "handoff") return await viaStagehand(budget.left());
+          // A model request that outran the step comes back as a handoff
+          // like any other failed request. It is a timeout: starting
+          // Stagehand then would spend a model call nobody waits for.
+          if (fast.kind === "handoff") {
+            if (budget.expired()) throw budget.timedOut();
+            return await viaStagehand(budget.left());
+          }
           if (fast.kind === "done") return fast.data;
           if (fast.kind === "failed") fastExtractFailure = fast.message;
           // A schema that allows null gets null for a missing value; any

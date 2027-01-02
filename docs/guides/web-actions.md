@@ -267,7 +267,8 @@ With `act.resolver: "compact"`, a schema'd `extract` makes one model request ins
 | Has a frame or shadow root, or longer text | Stagehand's `extract`, as before |
 | No `schema` | Stagehand's `extract`, as before |
 
-- **Missing is not a word.** The model answers `{ found, value }`. Not found returns `null` when the schema allows it, and fails the step when it does not.
+- **Missing is not a word.** The model fills your schema's own fields and may leave any of them `null`. A `null` your schema allows is returned; one it forbids fails the step.
+- **No usable answer goes to Stagehand.** A reply that is cut off, is not JSON or does not fit the schema hands the step to Stagehand's `extract`.
 - **"None" needs evidence.** A value of `null`, `none` or `n/a` is accepted only when the page shows that word; otherwise the step fails.
 - **Never cut.** Page text is sent whole or not at all.
 

@@ -5,9 +5,9 @@ import { z } from "zod";
  *
  * Stagehand's `extract` makes two model requests: the extraction, then a
  * question about whether the extraction is complete, whose answer Attest never
- * reads. This path sends the page's visible text once and asks for
- * `{ found, value }`, so "not on the page" is a field the model sets rather
- * than a word it writes into the value.
+ * reads. This path sends the page's visible text once and asks for the
+ * caller's own fields, each allowed to be null, so "not on the page" is a null
+ * the model sets rather than a word it writes into the value.
  *
  * A page this text cannot represent (frames, shadow roots) or that is over
  * {@link EXTRACT_TEXT_LIMIT} goes to Stagehand's `extract` unchanged. The text
@@ -29,7 +29,9 @@ export const pageTextSchema = z.strictObject({
 /**
  * Self-contained: evaluated in the main frame. Visible text in document order,
  * one line per block, with the current value of each visible field in
- * brackets. A password field's value is never read.
+ * brackets. A password field's value is never read. Table cells are set apart
+ * with "|": run together, "High temperature" beside "warning" read as one
+ * cell, and the model filled the next column with a guess.
  */
 export const EXTRACT_TEXT_EXPRESSION = `(() => {
   const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
@@ -49,15 +51,18 @@ export const EXTRACT_TEXT_EXPRESSION = `(() => {
     else if (n.tagName === 'TEXTAREA' || (n.tagName === 'INPUT' && !/^(password|hidden|file|submit|button|reset|image)$/i.test(n.type))) {
       parts.push(/^(checkbox|radio)$/i.test(n.type) ? (n.checked ? '[checked]' : '[unchecked]') : '[' + norm(n.value) + ']');
     }
+    else if ((n.tagName === 'TD' || n.tagName === 'TH') && n.previousElementSibling) parts.push('|');
     else if (BLOCK.test(n.tagName)) parts.push('\\n');
   }
   return { text: parts.join(' ').replace(/ ?\\n ?/g, '\\n').replace(/\\n+/g, '\\n').trim(), opaque };
 })()`;
 
 const EXTRACT_SYSTEM = `You answer a question from the visible text of a web page.
-- Set "found" to true and put the answer in "value", copying text exactly as the page shows it.
-- Set "found" to false and "value" to null when the page does not contain the answer. Never guess, and never write a word such as null, none or n/a to mean "missing".
-- A value in [brackets] is what a form field currently holds.`;
+- Fill each field of the answer, copying text exactly as the page shows it.
+- Use null for a field the page does not contain. Never guess, and never write a stand-in word of your own to mean "missing".
+- When the page itself shows a word such as None or N/A as the value, that word is the answer: copy it.
+- A value in [brackets] is what a form field currently holds.
+- "|" separates the cells of a table row.`;
 
 export function extractMessages(
   query: string,
@@ -69,9 +74,24 @@ export function extractMessages(
   ];
 }
 
-/** What the model is asked for: the caller's schema, or an explicit "not there". */
-export function extractReplySchema(schema: z.ZodType) {
-  return z.object({ found: z.boolean(), value: schema.nullable() });
+/**
+ * What the model is asked for: the caller's fields, each with null added as
+ * the way to say "not there". The caller's own shape is kept because a local
+ * model asked for a wrapper around it (`{ found, value: <object> | null }`)
+ * answered `found: true, value: null`, or never started the object at all.
+ * Undefined when the schema is not a plain object, which this path cannot widen.
+ */
+export function extractReplySchema(schema: z.ZodType): z.ZodType | undefined {
+  if (!(schema instanceof z.ZodObject)) return undefined;
+  return z.object(
+    Object.fromEntries(
+      Object.entries(callerFields(schema)).map(([key, field]) => [key, field.nullable()]),
+    ),
+  );
+}
+
+function callerFields(schema: z.ZodType): Record<string, z.ZodType> {
+  return schema instanceof z.ZodObject ? (schema.shape as Record<string, z.ZodType>) : {};
 }
 
 /** Words a model writes when it means "missing" and was asked for a string. */
@@ -108,11 +128,11 @@ export interface FastExtractDeps {
 
 export type FastExtractOutcome =
   | { kind: "done"; data: unknown }
-  /** The model reports the page does not hold the answer. */
+  /** The model left a field null that the caller's schema requires: not on the page. */
   | { kind: "missing" }
   /** The answer cannot be trusted; the extract must fail, not return it. */
   | { kind: "failed"; message: string }
-  /** Not a page this path can read whole. Stagehand should run it. */
+  /** Not a page this path can read whole, or no usable answer. Stagehand should run it. */
   | { kind: "handoff"; reason: string };
 
 export async function runFastExtract(
@@ -131,17 +151,42 @@ export async function runFastExtract(
     };
   }
   const replySchema = extractReplySchema(input.schema);
-  const reply = replySchema.safeParse(
-    await deps.ask(extractMessages(input.query, page.data.text), replySchema),
-  );
+  if (replySchema === undefined) {
+    return { kind: "handoff", reason: "the requested schema is not a plain object" };
+  }
+  let answer: unknown;
+  try {
+    answer = await deps.ask(extractMessages(input.query, page.data.text), replySchema);
+  } catch (error) {
+    // An answer cut off by the output cap, or one that is not JSON, surfaces
+    // here as a throw from the model client. Stagehand gets the step rather
+    // than the step failing on an answer nobody could read.
+    return {
+      kind: "handoff",
+      reason: `the model request failed: ${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+  const reply = replySchema.safeParse(answer);
   if (!reply.success) return { kind: "handoff", reason: "the model's answer was not readable" };
-  if (!reply.data.found || reply.data.value === null) return { kind: "missing" };
-  const invented = unsupportedPlaceholders(reply.data.value, page.data.text);
+  const invented = unsupportedPlaceholders(reply.data, page.data.text);
   if (invented.length > 0) {
     return {
       kind: "failed",
       message: `the model answered "${invented[0]}", which the page does not show: the value is missing, not "${invented[0]}"`,
     };
   }
-  return { kind: "done", data: reply.data.value };
+  // Null or absent means "the page does not hold this field". What that is
+  // worth is the caller's call, field by field: a null their schema allows is
+  // the answer, an optional field is left out, and a required one makes the
+  // whole extract missing. Never a partial object.
+  const data: Record<string, unknown> = { ...(reply.data as Record<string, unknown>) };
+  for (const [key, field] of Object.entries(callerFields(input.schema))) {
+    if (data[key] !== null && data[key] !== undefined) continue;
+    if (field.safeParse(null).success) data[key] = null;
+    else if (field.safeParse(undefined).success) delete data[key];
+    else return { kind: "missing" };
+  }
+  const whole = input.schema.safeParse(data);
+  if (!whole.success) return { kind: "handoff", reason: "the model's answer was not readable" };
+  return { kind: "done", data: whole.data };
 }
