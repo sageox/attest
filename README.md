@@ -40,7 +40,7 @@ Feature: Session sanity
 
 - **A target for your coding agent:** A unit test tells an agent the code runs; a scenario tells it what the user must see. It iterates until the report proves it, and you review the evidence, not diffs.
 - **Plain English anyone can read:** Scenarios are standard Gherkin (`Given / When / Then`). Product managers, designers, and reviewers read what the product should do; CSS selectors and plumbing stay in TypeScript drivers.
-- **One isolated sandbox per persona:** Every user in a multi-user scenario gets their own filesystem, browser, and allowlisted network — discarded when the scenario ends.
+- **One isolated sandbox per persona:** Every user in a multi-user scenario gets their own filesystem, browser, and allowlisted network. Each scenario starts with a new browser and reset home and temp directories; [`sessionReuse: "off"`](docs/guides/platforms.md) gives every scenario a brand-new microVM.
 - **Visual proof, not just green checkmarks:** Open the offline HTML report with `attest report` (or `attest exec --report`) to inspect the evidence for each step, such as a browser screenshot, an HTTP exchange, or a redacted command transcript.
 - **Agents wire the plumbing:** The shipped Attest skill lets your coding agent write the step definitions and drivers; you write and review the Gherkin.
 

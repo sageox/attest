@@ -237,3 +237,13 @@ export function artifactReadStatus(err: unknown): 404 | 500 {
   });
   return unknown ? 404 : 500;
 }
+
+/** Environment variables that name a directory programs keep their state in. */
+export const HOME_VARIABLES = [
+  "HOME",
+  "TMPDIR",
+  "XDG_CONFIG_HOME",
+  "XDG_CACHE_HOME",
+  "XDG_DATA_HOME",
+  "XDG_STATE_HOME",
+] as const;

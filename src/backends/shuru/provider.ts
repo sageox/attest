@@ -11,6 +11,7 @@ import { promisify } from "node:util";
 
 import { AttestError, offense } from "../../app/errors.js";
 import type { JsonObject } from "../../contracts/json.js";
+import type { ScenarioOutcome } from "../../contracts/report.js";
 import type { CallAddress } from "../../contracts/run-spec.js";
 import type { RuntimeEnvelope } from "../../contracts/runtime-envelope.js";
 import type {
@@ -742,9 +743,9 @@ export function shuruProviderWithLauncher(
       }
       return {
         client: withRedactedInvokeErrors(session.client, resolvedSecrets),
-        teardown: async () => {
+        teardown: async (outcome) => {
           try {
-            await session.teardown();
+            await session.teardown(outcome);
             // Only once the VM is gone or parked: a failed kill is retried.
             left();
           } catch (thrown) {
@@ -983,7 +984,7 @@ async function provisionSession(
     );
     return {
       client,
-      teardown: () => client.dispose(),
+      teardown: (outcome) => client.dispose(outcome),
       // The revision is the one value of the base-release file that names the
       // image. Null when the guest found no stamp.
       baseRelease: parseBaseRelease(hello.baseRelease)?.[BASE_REVISION_KEY] ?? null,
@@ -1309,14 +1310,14 @@ class ShuruDaemonClient implements DaemonClient {
    * Nothing is untracked or deleted on the failing path: the interrupt sweep
    * still has to reap a live VM, and its staging tree must stay under it.
    */
-  async dispose(): Promise<void> {
+  async dispose(outcome?: ScenarioOutcome): Promise<void> {
     if (this.reaped) return; // Idempotent by contract, once it has actually run.
     this.disposed = true;
     clearInterval(this.poll);
     const exited = this.child.exitCode !== null || this.child.signalCode !== null;
-    // A clean, secret-free session leaves its VM to the pool,
-    // which now owns the kill, the sweep entry and the staging tree.
-    if (!exited && this.reuse?.park() === true) {
+    // A clean, secret-free session of a scenario that passed leaves its VM to
+    // the pool, which now owns the kill, the sweep entry and the staging tree.
+    if (!exited && outcome === "passed" && this.reuse?.park() === true) {
       this.reaped = true;
       return;
     }
@@ -1480,7 +1481,7 @@ async function rearmedSession(
     );
     return {
       client,
-      teardown: () => client.dispose(),
+      teardown: (outcome) => client.dispose(outcome),
       baseRelease: parseBaseRelease(hello.baseRelease)?.[BASE_REVISION_KEY] ?? null,
       diagnostics: [
         {

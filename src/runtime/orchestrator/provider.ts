@@ -7,6 +7,7 @@ import { AttestError } from "../../app/errors.js";
 import type { DeviceProfileName } from "../../contracts/device-profile.js";
 import { type Diagnostic, diagnosticSchema } from "../../contracts/diagnostic.js";
 import type { JsonObject } from "../../contracts/json.js";
+import type { ScenarioOutcome } from "../../contracts/report.js";
 import type { RuntimeEnvelope } from "../../contracts/runtime-envelope.js";
 import type { DaemonClient } from "../daemon.js";
 import type { ExecutorPackage } from "../executor-packages.js";
@@ -105,7 +106,13 @@ export interface SessionSpec {
  */
 export interface ProvisionedSession {
   client: DaemonClient;
-  teardown(): Promise<void>;
+  /**
+   * `outcome` is the scenario's verdict, when the caller has one. Checks run on
+   * the host after every invocation completed, so a backend that keeps a
+   * substrate for a later session cannot learn of a failed one any other way,
+   * and must treat anything but `"passed"` as unfit to keep.
+   */
+  teardown(outcome?: ScenarioOutcome): Promise<void>;
   /**
    * The substrate release the session runs on, in the backend's own vocabulary.
    * `null` when the substrate answered "unknown"; omit when the backend has no

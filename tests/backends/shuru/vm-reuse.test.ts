@@ -1,6 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { type Server, createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +8,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { z } from "zod";
 
 import { ATTEST_BASE_REVISION } from "../../../src/backends/shuru/base-image.js";
+import { resolveShuruConfig } from "../../../src/backends/shuru/config.js";
 import {
   SESSION_PROTOCOL_VERSION,
   SESSION_TOKEN_HEADER,
@@ -22,6 +23,7 @@ import {
   SessionReuseVerdict,
   type WarmVm,
   WarmVmPool,
+  reuseKeyFor,
 } from "../../../src/backends/shuru/vm-reuse.js";
 import type { InvokeOptions } from "../../../src/runtime/daemon.js";
 import type { SessionSpec } from "../../../src/runtime/orchestrator/provider.js";
@@ -216,12 +218,18 @@ function spec(sessionId: string, overrides: Partial<SessionSpec> = {}): SessionS
 async function runSession(
   adapter: ReturnType<typeof provider>,
   sessionId: string,
-  options: { overrides?: Partial<SessionSpec>; invoke?: InvokeOptions; prepare?: boolean } = {},
+  options: {
+    overrides?: Partial<SessionSpec>;
+    invoke?: InvokeOptions;
+    prepare?: boolean;
+    outcome?: "passed" | "failed" | "skipped" | "unstated";
+  } = {},
 ): Promise<string[]> {
   const session = await adapter.provision(spec(sessionId, options.overrides));
   await session.client.invoke({ ...GREET }, undefined, options.invoke);
   if (options.prepare !== false) await session.client.prepareForCollection();
-  await session.teardown();
+  const outcome = options.outcome ?? "passed";
+  await session.teardown(outcome === "unstated" ? undefined : outcome);
   return (session.diagnostics ?? []).map((d) => d.code);
 }
 
@@ -319,6 +327,37 @@ describe("by default: which sessions share a VM", () => {
       expect(alive(guest)).toBe(0);
     },
   );
+
+  // Every invocation here completed: the failed check ran on the host, and
+  // whatever state made it fail is still in the guest.
+  it.each(["failed", "skipped", "unstated"] as const)(
+    "killsTheVmOfAScenarioWhoseOutcomeIsNotPassed: %s",
+    async (outcome) => {
+      const guest = newGuest();
+      await runSession(provider(guest), "not-passed", { outcome });
+      expect(alive(guest)).toBe(0);
+    },
+  );
+
+  it("bootsAnotherVmWhenTheMicrophoneFileWasRegeneratedAtTheSamePath", () => {
+    const wav = join(stagingRoot, "speech.wav");
+    const config = resolveShuruConfig({ fakeAudioCaptureFile: wav });
+    writeFileSync(wav, "one");
+    const before = reuseKeyFor(spec("a"), config);
+    expect(reuseKeyFor(spec("b"), config)).toBe(before);
+    writeFileSync(wav, "two");
+    expect(reuseKeyFor(spec("c"), config)).not.toBe(before);
+    rmSync(wav);
+    expect(reuseKeyFor(spec("d"), config)).toBeUndefined();
+  });
+
+  it("neverSharesAVmBetweenSessionsWhoseHomeOrTempDirectoryDiffers", () => {
+    const config = resolveShuruConfig({});
+    const key = (env: Record<string, string>) => reuseKeyFor(spec("a", { env }), config);
+    expect(key({ HOME: "/work/a" })).not.toBe(key({ HOME: "/work/b" }));
+    expect(key({ TMPDIR: "/work/a" })).not.toBe(key({}));
+    expect(key({ GREETING: "a" })).toBe(key({ GREETING: "b" }));
+  });
 
   it("killsTheVmWhenSessionCleanupReportedAProblem", async () => {
     const guest = newGuest();

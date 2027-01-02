@@ -383,6 +383,31 @@ describe("single persona is a gang of one", () => {
 });
 
 describe("finalize honors caller-asserted verdicts", () => {
+  it("handsTheScenarioVerdictToTheBackend, which may keep a substrate only after a pass", async () => {
+    const seen: unknown[] = [];
+    const fake = new FakeProvider();
+    const orch = new Orchestrator({
+      provider: {
+        capabilities: fake.capabilities,
+        provision: async (spec) => {
+          const session = await fake.provision(spec);
+          return {
+            ...session,
+            teardown: (outcome) => {
+              seen.push(outcome);
+              return session.teardown();
+            },
+          };
+        },
+      },
+    });
+    for (const outcome of ["passed", "failed", undefined] as const) {
+      const s = reqOk(await orch.requestSession({ persona: "p", baseUrl: BASE }));
+      await orch.deleteSession(s.sessionId, outcome === undefined ? {} : { outcome });
+    }
+    expect(seen).toEqual(["passed", "failed", undefined]);
+  });
+
   it("sessionEndsCleanButScenarioFailed: business verdict is separate from lifecycle status", async () => {
     const { orch } = makeHarness({ cap: 2 });
     const run = orch.createRun();

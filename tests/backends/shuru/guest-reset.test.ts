@@ -45,6 +45,9 @@ function guest(boot: GuestProcess[]) {
     spawn: (...added: GuestProcess[]) => {
       processes = [...processes, ...added];
     },
+    exit: (pid: number) => {
+      processes = processes.filter((p) => p.pid !== pid);
+    },
     makeUnkillable: (pid: number) => {
       unkillable = new Set([...unkillable, pid]);
     },
@@ -91,12 +94,12 @@ describe("the guest reset between two sessions of a reused VM", () => {
     expect(vm.killed.sort()).toEqual([900, 901]);
   });
 
-  it("treatsABootPidThatWasReusedByANewProcessAsAStray", async () => {
+  it("killsANewProcessUnderABootPidAndRefusesBecauseTheBootOneIsGone", async () => {
     const vm = guest([proc(1, "10")]);
     const baseline = vm.capture();
     // The same number with another start time is a different process.
     vm.spawn(proc(1, "9999"));
-    await expect(baseline.reset()).resolves.toBeUndefined();
+    await expect(baseline.reset()).rejects.toThrow(/boot process.*gone/);
     expect(vm.killed).toContain(1);
   });
 
@@ -106,6 +109,16 @@ describe("the guest reset between two sessions of a reused VM", () => {
     vm.spawn(proc(300, "400", { kernelThread: true }), proc(301, "401", { zombie: true }));
     await baseline.reset();
     expect(vm.killed).toEqual([]);
+  });
+
+  it("refusesWhenAServiceTheImageStartedIsGone", async () => {
+    // A step that stops it to test an outage must not hand the outage on.
+    const g = guest([proc(1, "10"), proc(20, "30"), proc(2, "5", { kernelThread: true })]);
+    const baseline = g.capture();
+    g.exit(2);
+    await baseline.reset();
+    g.exit(20);
+    await expect(baseline.reset()).rejects.toThrow(/boot process.*gone.*20/);
   });
 
   it("refusesWhenAStrayProcessSurvivesTheKill", async () => {
@@ -178,6 +191,44 @@ describe("which directories the reset returns to their boot content", () => {
     expect(guestResetRoots({ tmp: "/tmp", home: undefined, accountHome: "/root" })).toEqual({
       roots: ["/tmp", "/root"],
       topLevelOf: [],
+    });
+  });
+
+  it("removesALoginSavedInsideADotDirectoryTheImageAlreadyHadUnderAHomeOfRoot", async () => {
+    const top = freshDir();
+    mkdirSync(join(top, ".config", "boot"), { recursive: true });
+    writeFileSync(join(top, ".config", "boot", "kept"), "1");
+    const baseline = captureGuestBaseline({
+      roots: [],
+      topLevelOf: [top],
+      artifactsDir: join(freshDir(), "artifacts"),
+      listProcesses: () => [],
+    });
+    mkdirSync(join(top, ".config", "mycli"));
+    writeFileSync(join(top, ".config", "mycli", "session.json"), "logged in");
+    writeFileSync(join(top, ".config", "boot", "added"), "1");
+    await baseline.reset();
+    expect(readdirSync(join(top, ".config"))).toEqual(["boot"]);
+    expect(readdirSync(join(top, ".config", "boot"))).toEqual(["kept"]);
+  });
+
+  it("coversTheHomeTempAndXdgDirectoriesTheSessionItselfIsGiven", () => {
+    expect(
+      guestResetRoots({
+        tmp: "/tmp",
+        home: "/",
+        accountHome: "/root",
+        sessionEnv: {
+          HOME: "/work/home",
+          TMPDIR: "/work/tmp",
+          XDG_CONFIG_HOME: "/work/config",
+          GREETING: "/not/a/home",
+          XDG_CACHE_HOME: "relative",
+        },
+      }),
+    ).toEqual({
+      roots: ["/tmp", "/root", "/work/home", "/work/tmp", "/work/config"],
+      topLevelOf: ["/"],
     });
   });
 

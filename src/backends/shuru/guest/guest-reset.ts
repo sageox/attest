@@ -9,6 +9,7 @@
 
 import { lstatSync, readFileSync, readdirSync, readlinkSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { HOME_VARIABLES } from "../protocol.js";
 
 /** One process as `/proc` names it. `startTime` tells a reused pid from the original. */
 export interface GuestProcess {
@@ -99,7 +100,9 @@ function walk(
       if (stat.isDirectory()) {
         // A directory's own times change whenever an entry is added or removed.
         into.set(path, { kind: "dir", stamp: "" });
-        if (deep) pending.push(path);
+        // A home of `/` keeps its settings in dot directories (`/.config`), and
+        // an image may ship one, so those are walked whole.
+        if (deep || dir !== root || name.startsWith(".")) pending.push(path);
       } else if (stat.isSymbolicLink()) {
         into.set(path, { kind: "link", stamp: readlinkSync(path) });
       } else if (stat.isFile()) {
@@ -114,7 +117,7 @@ function walk(
 export interface GuestBaselineOptions {
   /** Directories returned to their boot content, at any depth. */
   roots: readonly string[];
-  /** Directories whose own entries are returned to what the boot had, without looking inside those. */
+  /** Directories returned to their boot content at the top level and in their dot directories. */
   topLevelOf?: readonly string[];
   /** Removed whole: it does not exist at boot. */
   artifactsDir: string;
@@ -130,15 +133,20 @@ export interface GuestBaselineOptions {
  * Where a session's code may leave files behind in its home. `HOME` and the
  * account's home are both covered because they differ in the Attest base image
  * (`/` and `/root`), and programs use either. A home of `/` is covered at its
- * top level only: below it lies the whole image.
+ * top level and in its dot directories only: below it lies the whole image.
+ * `sessionEnv` is what the session's own programs are given.
  */
 export function guestResetRoots(dirs: {
   tmp: string;
   home: string | undefined;
   accountHome: string;
+  sessionEnv?: Readonly<Record<string, string>>;
 }): { roots: string[]; topLevelOf: string[] } {
-  const homes = [dirs.home, dirs.accountHome].filter((dir) => dir !== undefined && dir !== "");
-  const all = [...new Set([dirs.tmp, ...(homes as string[])])];
+  const named = HOME_VARIABLES.map((name) => dirs.sessionEnv?.[name]);
+  const homes = [dirs.home, dirs.accountHome, ...named].filter(
+    (dir): dir is string => dir?.startsWith("/") === true,
+  );
+  const all = [...new Set([dirs.tmp, ...homes])];
   return {
     roots: all.filter((dir) => dir !== "/"),
     topLevelOf: all.filter((dir) => dir === "/"),
@@ -158,7 +166,10 @@ export function captureGuestBaseline(options: GuestBaselineOptions): GuestBaseli
   const listProcesses = options.listProcesses ?? (() => listGuestProcesses());
   const kill = options.kill ?? ((pid: number) => process.kill(pid, "SIGKILL"));
   const skip = new Set(options.skip ?? []);
-  const bootProcesses = new Map(listProcesses().map((p) => [p.pid, p.startTime]));
+  const atBoot = listProcesses();
+  const bootProcesses = new Map(atBoot.map((p) => [p.pid, p.startTime]));
+  // Kernel threads come and go, and a zombie was already on its way out.
+  const bootServices = atBoot.filter((p) => !p.kernelThread && !p.zombie);
 
   function currentFiles(): Map<string, FileFact> {
     const now = new Map<string, FileFact>();
@@ -203,6 +214,23 @@ export function captureGuestBaseline(options: GuestBaselineOptions): GuestBaseli
     }
   }
 
+  /** A service a session stopped cannot be started again from here. */
+  function requireBootServices(): void {
+    const alive = new Map(listProcesses().map((p) => [p.pid, p]));
+    const gone = bootServices.filter((p) => {
+      const now = alive.get(p.pid);
+      return now === undefined || now.zombie || now.startTime !== p.startTime;
+    });
+    if (gone.length > 0) {
+      throw new Error(
+        `guest reset: boot process(es) are gone (pids ${gone
+          .map((p) => p.pid)
+          .slice(0, 8)
+          .join(", ")})`,
+      );
+    }
+  }
+
   function resetFiles(): void {
     rmSync(options.artifactsDir, { recursive: true, force: true });
     // Longest path first would remove children one by one; removing an added
@@ -232,6 +260,7 @@ export function captureGuestBaseline(options: GuestBaselineOptions): GuestBaseli
       resetFiles();
       // And once more: a process that was mid-exit can still have forked.
       await resetProcesses();
+      requireBootServices();
     },
   };
 }

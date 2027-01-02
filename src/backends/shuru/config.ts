@@ -83,7 +83,8 @@ export interface ShuruProviderConfig {
   // (`resolveRuntimeDir`, staging.ts), which no configuration can redirect.
   /**
    * How long a session may take to boot and answer its first handshake. A boot
-   * that times out is retried once, so a session can wait up to twice this.
+   * that times out is retried once, so a session can wait up to twice this, or
+   * three times when it first tried to reuse VMs that did not answer.
    */
   bootTimeoutMs?: number;
   /** Forwarded to the in-session daemon. */
@@ -97,8 +98,8 @@ export interface ShuruProviderConfig {
    */
   requireCurrentBaseImage?: boolean;
   /**
-   * Default `"vm"`: keep a session's microVM alive after a clean teardown and
-   * open a later session with the same boot inputs inside it, instead of
+   * Default `"vm"`: keep the microVM of a scenario that passed and open a
+   * later session with the same boot inputs inside it, instead of
    * booting one VM per session. Each session still gets its own guest daemon
    * process and its own Chromium. `"off"` boots a fresh VM for every session:
    * choose it when the code under test is not trusted, or when scenarios
@@ -106,20 +107,23 @@ export interface ShuruProviderConfig {
    *
    * Between sessions the guest kills every process the boot did not start,
    * and removes what was added to `/tmp`, the home directory and the
-   * artifacts directory. The base image sets `HOME=/`, where that means new
-   * top-level entries and everything under `/root`.
+   * artifacts directory. The home directory is the guest's `HOME`, the
+   * account's own, and what the session's `env` names as `HOME`, `TMPDIR` or an
+   * XDG directory. The base image sets `HOME=/`, where that means new top-level
+   * entries, everything in dot directories such as `/.config`, and `/root`.
    * If that reset cannot be proven, the VM is discarded and a fresh one boots.
    * A VM is never reused after a session that had `secretNames`, handled a
-   * private value, had a step fail, throw or time out, or reported a cleanup
-   * failure, nor across different files, network posture, base URL, persona or
-   * device.
+   * private value, belonged to a scenario that did not pass, reported a cleanup
+   * failure, or stopped a process the image starts at boot, nor across
+   * different files, network posture, base URL, persona or device.
    *
    * NOT isolated between the sessions of one reused VM:
    *  - files written anywhere else, such as `/var/tmp` or `/etc`;
    *  - a file under those directories that is rewritten with its old size
    *    and modification time;
-   *  - kernel and system state: sysctl, mounts, network configuration, the
-   *    page cache, and the memory of daemons the image itself starts;
+   *  - kernel and system state: the clock, sysctl, mounts, network
+   *    configuration, the page cache, and the memory of daemons the image
+   *    itself starts;
    *  - anything done by code that sets out to defeat the reset. It runs as
    *    root in the guest, so only a fresh VM is a boundary against it.
    */

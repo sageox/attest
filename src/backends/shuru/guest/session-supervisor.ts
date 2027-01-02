@@ -111,6 +111,8 @@ export async function superviseSessions(
           tmp: tmpdir(),
           home: process.env.HOME,
           accountHome: userInfo().homedir,
+          // A later session with other values never reaches this VM (the reuse key).
+          sessionEnv: boot.env,
         }),
         artifactsDir: input.artifactsDir,
         skip: [input.ownDir],

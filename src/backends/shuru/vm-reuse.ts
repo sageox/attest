@@ -9,10 +9,11 @@
 
 import type { ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
 
 import type { SessionSpec } from "../../runtime/orchestrator/provider.js";
 import type { ResolvedShuruConfig } from "./config.js";
-import { ROUTE, type RearmRequest } from "./protocol.js";
+import { HOME_VARIABLES, ROUTE, type RearmRequest } from "./protocol.js";
 import { DaemonTransport } from "./transport.js";
 
 /** How long a graceful shutdown request gets before an idle VM is killed outright. */
@@ -121,8 +122,20 @@ export function reuseKeyFor(spec: SessionSpec, config: ResolvedShuruConfig): str
       spec.baseUrl,
       spec.device ?? null,
       spec.persona,
+      // The guest resets the directories its first session named as these.
+      HOME_VARIABLES.map((name) => spec.env?.[name] ?? null),
     ]),
   );
+  if (config.fakeAudioCaptureFile !== undefined) {
+    // The boot path refuses anything unusable with its full explanation. Only
+    // a regular file is opened here: reading a named pipe would block forever.
+    try {
+      if (!statSync(config.fakeAudioCaptureFile).isFile()) return undefined;
+      add(readFileSync(config.fakeAudioCaptureFile));
+    } catch {
+      return undefined;
+    }
+  }
   for (const file of spec.files) {
     add(`${file.location}|${file.role ?? ""}|${file.writable === true}`);
     add(file.content.kind === "text" ? file.content.text : file.content.bytes);
@@ -362,7 +375,8 @@ export class WarmVmPool<V extends WarmVm = WarmVm> {
    * Opens `spec`'s session inside an idle VM with the same key and returns the
    * VM, the new session's secrets and the guest's hello, still unjudged. A VM
    * that refuses or fails the rearm is killed and the next one tried;
-   * `undefined` means the caller boots a fresh VM.
+   * `undefined` means the caller boots a fresh VM. `timeoutMs` covers every
+   * idle VM tried, so several stuck ones cannot add up.
    */
   async rearm(
     key: string | undefined,
@@ -372,7 +386,10 @@ export class WarmVmPool<V extends WarmVm = WarmVm> {
     { vm: V; requestToken: string; helloProof: string; hello: unknown; rearmMs: number } | undefined
   > {
     if (key === undefined) return undefined;
-    for (let vm = this.take(key); vm !== undefined; vm = this.take(key)) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const vm = this.take(key);
+      if (vm === undefined) return undefined;
       const startedAt = Date.now();
       const request: RearmRequest = {
         sessionId: spec.sessionId,
@@ -385,7 +402,7 @@ export class WarmVmPool<V extends WarmVm = WarmVm> {
         if (exited(vm.child)) throw new Error("the idle VM exited");
         const res = await new DaemonTransport(vm.baseUrl, vm.requestToken).request(ROUTE.rearm, {
           payload: request,
-          timeoutMs,
+          timeoutMs: Math.max(1, deadline - startedAt),
         });
         if (res.status < 200 || res.status >= 300) throw new Error(`HTTP ${res.status}`);
         const hello: unknown = JSON.parse(res.body.toString("utf8"));
