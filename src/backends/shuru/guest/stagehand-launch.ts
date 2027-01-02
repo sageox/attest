@@ -849,6 +849,8 @@ function attachNetworkCapture(
         recorder.loadingFailed(p, targetId);
         responses?.loadingFailed(p, targetId);
       });
+      child.on("Network.loadingFinished", (p) => recorder.loadingFinished(p, targetId));
+      child.on("Network.dataReceived", (p) => recorder.dataReceived(p, targetId));
       // A cross-origin iframe INSIDE a cross-origin iframe attaches to its
       // parent's session, not the page's, so the watch follows the tree down.
       watchChildTargets(child);
@@ -952,6 +954,9 @@ function attachNetworkCapture(
       recorder.loadingFailed(p);
       responses?.loadingFailed(p);
     });
+    session.on("Network.loadingFinished", (p) => recorder.loadingFinished(p));
+    session.on("Network.dataReceived", (p) => recorder.dataReceived(p));
+    session.on("Page.frameNavigated", (p) => recorder.frameNavigated(p));
   } catch (e) {
     const reason = e instanceof Error ? e.message : String(e);
     recorder.markUnavailable(
@@ -1263,6 +1268,7 @@ export function driverHandleFor(
     pageExceptionCount: () => ring.exceptions(),
     networkLog: () => network.toJsonl(),
     networkQuietMs: (since?: number) => network.quietMs(since),
+    networkActionBegan: () => network.actionBegan(),
     // The screen executor's renderer (executors/screen.ts ScreenRenderer).
     ...(stagehand.context !== undefined
       ? {

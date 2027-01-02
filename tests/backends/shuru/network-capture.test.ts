@@ -739,6 +739,7 @@ describe("ambient network capture — the quiet clock", () => {
       requestId: "1",
       response: { url: "https://app.example/api/team", status: 200 },
     });
+    r.loadingFinished({ requestId: "1" });
     c.advance(120);
     expect(r.quietMs()).toBe(120);
   });
@@ -765,8 +766,13 @@ describe("ambient network capture — the quiet clock", () => {
 });
 
 describe("ambient network capture — what never holds the quiet clock", () => {
-  const answer = (r: ReturnType<typeof createNetworkRecorder>, id: string, url: string) =>
+  const headers = (r: ReturnType<typeof createNetworkRecorder>, id: string, url: string) =>
     r.responseReceived({ requestId: id, response: { url, status: 200 } });
+  /** Headers and the whole body. */
+  const answer = (r: ReturnType<typeof createNetworkRecorder>, id: string, url: string) => {
+    headers(r, id, url);
+    r.loadingFinished({ requestId: id });
+  };
 
   it.each(["EventSource", "WebSocket"])("aStreamNeitherHoldsNorResetsTheClock (%s)", (type) => {
     const c = clock();
@@ -901,6 +907,174 @@ describe("ambient network capture — what never holds the quiet clock", () => {
     expect(r.quietMs()).toBe(300);
     // The new document's first call to the old poll endpoint counts again.
     r.requestWillBeSent(request("fresh", poll));
+    expect(r.quietMs()).toBe(0);
+  });
+
+  it("aRequestHoldsUntilItsBodyHasArrivedNotJustItsHeaders", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    const url = "https://app.example/api/report";
+    r.requestWillBeSent(request("1", url));
+    headers(r, "1", url);
+    c.advance(900);
+    // The page draws after response.json(): until then it is still loading.
+    expect(r.quietMs()).toBe(0);
+    r.loadingFinished({ requestId: "1" });
+    c.advance(120);
+    expect(r.quietMs()).toBe(120);
+  });
+
+  it("aBodyThePageNeverReadsStopsHoldingOnceItsDeclaredLengthHasArrived", () => {
+    // Chromium sends no loadingFinished for a fetch that only checks response.ok.
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    const url = "https://app.example/api/save";
+    r.requestWillBeSent(request("1", url, { type: "Fetch" }));
+    r.responseReceived({
+      requestId: "1",
+      response: { url, status: 200, headers: { "Content-Length": "10" } },
+    });
+    r.dataReceived({ requestId: "1", dataLength: 4, encodedDataLength: 0 });
+    c.advance(50);
+    expect(r.quietMs()).toBe(0);
+    r.dataReceived({ requestId: "1", dataLength: 6, encodedDataLength: 0 });
+    c.advance(70);
+    expect(r.quietMs()).toBe(70);
+  });
+
+  it("aCompressedBodyIsMeasuredInTheBytesItsLengthCounts", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    const url = "https://app.example/api/report";
+    r.requestWillBeSent(request("1", url, { type: "Fetch" }));
+    r.responseReceived({
+      requestId: "1",
+      response: {
+        url,
+        status: 200,
+        headers: { "content-length": "100", "content-encoding": "gzip" },
+      },
+    });
+    // 900 unpacked bytes are only 40 of the 100 on the wire.
+    r.dataReceived({ requestId: "1", dataLength: 900, encodedDataLength: 40 });
+    expect(r.quietMs()).toBe(0);
+    r.dataReceived({ requestId: "1", dataLength: 1_400, encodedDataLength: 60 });
+    c.advance(30);
+    expect(r.quietMs()).toBe(30);
+  });
+
+  it.each([
+    { name: "a 204", extra: {}, response: { status: 204 } },
+    {
+      name: "an empty body",
+      extra: {},
+      response: { status: 200, headers: { "content-length": "0" } },
+    },
+    {
+      name: "a HEAD",
+      extra: { request: { method: "HEAD", url: "https://app.example/api/ping" } },
+      response: { status: 200, headers: { "content-length": "512" } },
+    },
+  ])("$nameHasNoBodyToWaitFor", ({ extra, response }) => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    const url = "https://app.example/api/ping";
+    r.requestWillBeSent(request("1", url, extra));
+    r.responseReceived({ requestId: "1", response: { url, ...response } });
+    c.advance(25);
+    expect(r.quietMs()).toBe(25);
+  });
+
+  it("aFetchThatDeclaresItselfAnEventStreamStopsHoldingAtItsHeaders", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    const url = "https://app.example/events";
+    r.requestWillBeSent(request("1", url, { type: "Fetch" }));
+    expect(r.quietMs()).toBe(0);
+    r.responseReceived({
+      requestId: "1",
+      response: { url, status: 200, mimeType: "text/event-stream" },
+    });
+    c.advance(10);
+    expect(r.quietMs()).toBeGreaterThan(0);
+  });
+
+  it.each([
+    { name: "GET refetch", extra: {} },
+    {
+      name: "POST",
+      extra: {
+        request: {
+          method: "POST",
+          url: "https://app.example/api/todos",
+          postData: '{"op":"increment"}',
+          hasPostData: true,
+        },
+      },
+    },
+  ])("theSame$nameSentOncePerActionAlwaysHolds", ({ extra }) => {
+    // Four clicks, each refetching the same list or sending the same POST.
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    const url = "https://app.example/api/todos";
+    for (let click = 1; click <= 6; click++) {
+      r.actionBegan();
+      r.requestWillBeSent(request(`c${click}`, url, extra));
+      c.advance(300);
+      expect(r.quietMs(), `click ${click}`).toBe(0);
+      answer(r, `c${click}`, url);
+      c.advance(400);
+    }
+  });
+
+  it("aRequestThatRepeatsItselfWithinOneActionIsAPollInLaterActionsToo", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    const poll = "https://app.example/api/status";
+    r.actionBegan();
+    for (let i = 0; i < REPEAT_REQUEST_ANSWERS; i++) {
+      r.requestWillBeSent(request(`p${i}`, poll));
+      answer(r, `p${i}`, poll);
+      c.advance(200);
+    }
+    r.actionBegan();
+    r.requestWillBeSent(request("later", poll));
+    c.advance(50);
+    expect(r.quietMs()).toBe(250);
+  });
+
+  it("copiesOfOneRequestSentSideBySideAreNotAPoll", () => {
+    // Three components mount and each fetches the same list.
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    const url = "https://app.example/api/me";
+    for (let round = 0; round < 2; round++) {
+      r.actionBegan();
+      for (const id of ["a", "b", "c", "d"]) r.requestWillBeSent(request(`${round}${id}`, url));
+      expect(r.quietMs()).toBe(0);
+      for (const id of ["a", "b", "c", "d"]) answer(r, `${round}${id}`, url);
+      c.advance(300);
+    }
+    r.requestWillBeSent(request("again", url));
+    expect(r.quietMs()).toBe(0);
+  });
+
+  it("aPageRestoredFromTheBackForwardCacheHasItsRequestsWaitedFor", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now, mainFrameId: () => "main" });
+    const doc = (id: string, url: string) =>
+      request(id, url, { type: "Document", frameId: "main", loaderId: id });
+    r.requestWillBeSent(doc("list", "https://app.example/list"));
+    answer(r, "list", "https://app.example/list");
+    r.requestWillBeSent(doc("detail", "https://app.example/detail"));
+    answer(r, "detail", "https://app.example/detail");
+    // Back: the list page returns with no document request of its own.
+    r.frameNavigated({ frame: { id: "main", loaderId: "list" } });
+    r.frameNavigated({ frame: { id: "child", parentId: "main", loaderId: "ad" } });
+    c.advance(100);
+    r.requestWillBeSent(
+      request("refresh", "https://app.example/api/list", { frameId: "main", loaderId: "list" }),
+    );
     expect(r.quietMs()).toBe(0);
   });
 

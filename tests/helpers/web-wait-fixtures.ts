@@ -46,6 +46,11 @@ function gql(n,ms){return fetch("/graphql",{method:"POST",headers:{"content-type
 function arrive(kind,name,el){
   if(kind==="static"||kind==="instant")stamp(name,el,"on");
   else if(kind==="fetch300")get(300).then(function(){stamp(name,el,"on")});
+  else if(kind==="slowbody")fetch("/body?first=0&n=1&gap=1000").then(function(r){return r.json()}).then(function(){stamp(name,el,"on")});
+  else if(kind==="chunked")fetch("/body?first=1&n=6&gap=200").then(function(r){return r.json()}).then(function(){stamp(name,el,"on")});
+  else if(kind==="repost"){el.className="";fetch("/count",{method:"POST",headers:{"content-type":"application/json"},body:'{"op":"increment"}'}).then(function(){stamp(name,el,"on")})}
+  else if(kind==="refetch"){el.className="";fetch("/todos").then(function(){stamp(name,el,"on")})}
+  else if(kind==="save3000"){el.className="";get(3000).then(function(){stamp(name,el,"on")})}
   else if(kind==="fetch3000")get(3000).then(function(){stamp(name,el,"on")});
   else if(kind==="graphql5")gql(1,50).then(function(){return gql(2,50)}).then(function(){return gql(3,50)}).then(function(){return gql(4,50)}).then(function(){return gql(5,900)}).then(function(){stamp(name,el,"on")});
   else if(kind==="chain")get(200).then(function(){return get(200)}).then(function(){return get(200)}).then(function(){stamp(name,el,"on")});
@@ -61,6 +66,9 @@ else if(B==="late600")setTimeout(function(){mk().onclick=handler},600);
 else if(B==="disabled600"){var d=mk(true);d.onclick=handler;setTimeout(function(){d.disabled=false},600)}
 else if(B==="handler300"){var h=mk();setTimeout(function(){h.onclick=handler},300)}
 else if(B==="handlerscript300"){mk();window.__hydrate=function(){document.getElementById("b").onclick=handler};var s=document.createElement("script");s.src="/hydrate.js?ms=300";document.head.appendChild(s)}
+var R=q.get("redirect");
+if(R)addEventListener("load",function(){setTimeout(function(){location.replace("/landed?load=fetch300")},Number(R))});
+if(G.indexOf("fetchstream")>=0)fetch("/body?first=1&n=0&gap=200").then(function(r){var rd=r.body.getReader();(function pump(){rd.read().then(function(x){if(!x.done)pump()})})()});
 // background activity
 if(G.indexOf("poll200")>=0)setInterval(function(){fetch("/poll?ms=20")},200);
 if(G.indexOf("pollslow")>=0)setInterval(function(){fetch("/poll?ms=150")},200);
@@ -87,6 +95,19 @@ export const SCENARIOS: Record<string, { q: string; click?: true }> = {
   "click-graphql": { q: "click=graphql5", click: true as const },
   // a genuinely slow first fetch: a goto has always allowed up to 5 s for it
   "spa-slow-fetch": { q: "load=fetch3000" },
+  // headers at once, the body a second later: the page draws only after response.json()
+  "spa-slow-body": { q: "load=slowbody" },
+  "spa-chunked-body": { q: "load=chunked" },
+  // the same POST from every click (an increment button)
+  "click-repost": { q: "click=repost", click: true as const },
+  // a fetch whose body never ends, read chunk by chunk; nothing declares it a stream
+  "bg-fetch-stream": { q: "bg=fetchstream", click: true as const },
+  // the app sends the visitor elsewhere a beat after load (an auth guard): the step is the page it lands on
+  "spa-client-redirect": { q: "redirect=300" },
+  // every click refetches the same list with the same request; each one must be waited for
+  "click-refetch": { q: "click=refetch", click: true as const },
+  // a save slower than one step waits for; the step after it must not photograph the loading state in silence
+  "click-slow-save": { q: "click=save3000", click: true as const },
   "mount-gap-150": { q: "load=gap150" },
   "mount-gap-400": { q: "load=gap400" },
   "click-fetch": { q: "click=fetch300", click: true as const },
@@ -140,6 +161,39 @@ export function startWaitFixtures(): Promise<WaitFixtures> {
     const u = new URL(req.url ?? "/", "http://x");
     const ms = Number(u.searchParams.get("ms") ?? 0);
     res.setHeader("cache-control", "no-store");
+    if (u.pathname === "/body") {
+      // Headers leave at once; the JSON body follows in `n` pieces, `gap` ms apart. n=0 never ends.
+      const pieces = Number(u.searchParams.get("n") ?? 1);
+      const gap = Number(u.searchParams.get("gap") ?? 200);
+      res.setHeader("content-type", pieces === 0 ? "application/octet-stream" : "application/json");
+      res.flushHeaders();
+      if (u.searchParams.get("first") === "1") res.write(pieces === 0 ? "." : "[0");
+      else if (pieces !== 0) res.write("[");
+      let sent = 0;
+      const timer = setInterval(() => {
+        sent += 1;
+        if (pieces !== 0 && sent >= pieces) {
+          clearInterval(timer);
+          res.end(`${u.searchParams.get("first") === "1" ? "," : ""}${sent}]`);
+        } else res.write(pieces === 0 ? "." : `,${sent}`);
+      }, gap);
+      res.on("close", () => clearInterval(timer));
+      return;
+    }
+    if (u.pathname === "/count") {
+      setTimeout(() => {
+        res.setHeader("content-type", "application/json");
+        res.end("{}");
+      }, 350);
+      return;
+    }
+    if (u.pathname === "/todos") {
+      setTimeout(() => {
+        res.setHeader("content-type", "application/json");
+        res.end("[]");
+      }, 350);
+      return;
+    }
     if (u.pathname === "/slow" || u.pathname === "/poll") {
       setTimeout(() => {
         res.setHeader("content-type", "application/json");

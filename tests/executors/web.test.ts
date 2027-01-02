@@ -433,6 +433,7 @@ type FakeDriver = {
   pageExceptionCount?(): number;
   networkLog?(): string;
   networkQuietMs?(since?: number): number;
+  networkActionBegan?(): void;
   metrics?(): StagehandTotalsSnapshot | undefined;
 };
 
@@ -478,6 +479,7 @@ function fakeDriver(
     pageFacts: NonNullable<FakeDriver["page"]["evaluate"]>;
     capture: NonNullable<FakeDriver["page"]["evaluate"]>;
     networkQuietMs: (since?: number) => number;
+    networkActionBegan: () => void;
     emulateView: NonNullable<FakeDriver["page"]["emulateView"]>;
   }> = {},
 ): FakeDriver {
@@ -525,6 +527,9 @@ function fakeDriver(
       : {}),
     ...(overrides.networkLog !== undefined ? { networkLog: overrides.networkLog } : {}),
     ...(overrides.networkQuietMs !== undefined ? { networkQuietMs: overrides.networkQuietMs } : {}),
+    ...(overrides.networkActionBegan !== undefined
+      ? { networkActionBegan: overrides.networkActionBegan }
+      : {}),
     ...(overrides.metrics !== undefined ? { metrics: overrides.metrics } : {}),
   };
 }
@@ -7635,6 +7640,99 @@ describe("web executor — settled, overlay-free evidence screenshots", () => {
     }
   });
 
+  it("aGotoReportsTheUrlThePageSettledOnNotTheOneItLoaded", async () => {
+    vi.useFakeTimers();
+    try {
+      const log: string[] = [];
+      let url = "https://app.example/dashboard";
+      let reads = 0;
+      const page = scriptedPage([{}], log);
+      const { exec } = await buildReal(
+        fakeDriver({
+          urlOf: () => url,
+          capture: (expression) => {
+            // The app's auth guard sends the visitor on while the goto is still settling.
+            if (expression.includes("getAnimations") && ++reads === 2)
+              url = "https://app.example/login";
+            return page(expression);
+          },
+          networkQuietMs: () => (reads < 3 ? 0 : 1_000),
+          screenshot: shot(log),
+        }),
+      );
+      const pending = exec.execute(webExecutor.actions.goto("/dashboard"), ctx());
+      await vi.runAllTimersAsync();
+      const outcome = await pending;
+      expect(z.object({ url: z.string() }).parse(outcome.raw).url).toBe(
+        "https://app.example/login",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("aGotoThatRanOutItsWaitDoesNotPayTheSameCapsAgainForItsScreenshot", async () => {
+    vi.useFakeTimers();
+    try {
+      const log: string[] = [];
+      const { exec } = await buildReal(
+        fakeDriver({
+          capture: scriptedPage([{}], log),
+          networkQuietMs: () => 0,
+          screenshot: shot(log),
+        }),
+      );
+      const pending = exec.execute(webExecutor.actions.goto("/team"), ctx());
+      await vi.advanceTimersByTimeAsync(5_200);
+      const outcome = await pending;
+      expect(log.slice(-3)).toEqual(["hide", "screenshot", "restore"]);
+      expect(
+        unsettled(outcome).map(
+          (d) => unsettledDetail.parse((d as { detail?: unknown }).detail).capped,
+        ),
+      ).toEqual([["network"]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("aRequestThePreviousActionStartedHoldsThisOneAndAnOlderOneDoesNot", async () => {
+    vi.useFakeTimers();
+    try {
+      const sinces: (number | undefined)[] = [];
+      const begans: number[] = [];
+      const { exec } = await buildReal(
+        fakeDriver({
+          capture: scriptedPage([{}], []),
+          networkQuietMs: (since?: number) => {
+            sinces.push(since);
+            return 1_000;
+          },
+          networkActionBegan: () => {
+            begans.push(Date.now());
+          },
+          screenshot: shot([]),
+        }),
+      );
+      const step = async () => {
+        const pending = exec.execute(webExecutor.actions.waitFor({ textContains: "x" }), ctx());
+        await vi.advanceTimersByTimeAsync(1_000);
+        await pending;
+      };
+      await step();
+      sinces.length = 0;
+      await step();
+      // The second step still answers for what the first one started.
+      expect(begans).toHaveLength(2);
+      expect(new Set(sinces)).toEqual(new Set([begans[0]]));
+      sinces.length = 0;
+      await step();
+      expect(new Set(sinces)).toEqual(new Set([begans[1]]));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("waitsForTheNetworkToGoQuietBeforeTheScreenshot", async () => {
     vi.useFakeTimers();
     try {
@@ -7651,7 +7749,17 @@ describe("web executor — settled, overlay-free evidence screenshots", () => {
       const pending = exec.execute(webExecutor.actions.goto("/team"), ctx());
       await vi.runAllTimersAsync();
       const outcome = await pending;
-      expect(log).toEqual(["hide", "settle", "settle", "settle", "screenshot", "restore"]);
+      // The goto waits before it reads where it landed; the screenshot then
+      // looks once more under the overlay sheet.
+      expect(log).toEqual([
+        "settle",
+        "settle",
+        "settle",
+        "hide",
+        "settle",
+        "screenshot",
+        "restore",
+      ]);
       expect(unsettled(outcome)).toEqual([]);
     } finally {
       vi.useRealTimers();

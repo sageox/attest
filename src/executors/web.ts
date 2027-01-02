@@ -855,6 +855,8 @@ function llmFirstFailureHint(kind: string, message: string): Diagnostic {
 
 interface WebSessionState {
   nextSeq(): number;
+  /** When the action before this one began, on the network recorder's clock. */
+  readonly actionClock: { previous: number | undefined };
   /** Cache slugs seen this session. */
   readonly seen: Set<string>;
   /** Compact-resolver plans by key: the configured ones, then this session's own. */
@@ -1353,6 +1355,8 @@ interface StagehandDriver {
    * not count as awaited.
    */
   networkQuietMs?(since?: number): number;
+  /** Tells the session's network clock an action is starting; it counts repeats per action. */
+  networkActionBegan?(): void;
   /**
    * The session's Stagehand token counters, cumulative and not per-call: one
    * call's spend is the difference between two reads ({@link llmUsageDelta}).
@@ -1560,7 +1564,12 @@ export async function stableGoto(
       : page.waitForLoadState !== undefined
         ? (left: number) => page.waitForLoadState?.("networkidle", left)
         : undefined;
-  const left = Math.min(NETWORK_IDLE_QUIESCE_MS, deadline - Date.now());
+  // The caller's settle carries its own caps and reports which one ran out;
+  // cutting it off here as well would leave it running behind the screenshot.
+  const left =
+    settle !== undefined
+      ? deadline - Date.now()
+      : Math.min(NETWORK_IDLE_QUIESCE_MS, deadline - Date.now());
   if (wait === undefined || left <= 0) return { capped: false, waitedMs: 0, capMs: left };
   const started = Date.now();
   // The timeout is swallowed (the navigation itself succeeded) but reported.
@@ -2337,6 +2346,16 @@ function realExecute<A extends WebAction>(
   const seq = state.nextSeq();
   // On the clock the session's network recorder stamps requests with.
   const began = Date.now();
+  // A request the previous action started still holds this action's
+  // screenshot: a save slower than its own step would otherwise be
+  // photographed half done here, with nothing said. One older than that has
+  // already outlived a whole step's wait, and that step reported it, so it
+  // is not waited for a third time. A navigation owes the old page nothing.
+  const heldSince = action.kind === "goto" ? began : (state.actionClock.previous ?? began);
+  state.actionClock.previous = began;
+  driver.networkActionBegan?.();
+  // What a goto's own wait left pending; its screenshot reports it too.
+  let navigated: SettleOutcome | undefined;
   const p = action.payload;
   const timeout = (p.timeoutMs as number | null) ?? resolved.defaultTimeoutMs;
   const key = actionKeyOf(action);
@@ -2678,16 +2697,15 @@ function realExecute<A extends WebAction>(
     }
   };
 
-  const prepareScreenshot = (): Promise<SettleOutcome | undefined> =>
-    preparesScreenshot()
-      ? settleBeforeCapture(
-          driver,
-          resolved.capture.busySelectors,
-          ctx.signal,
-          began,
-          action.kind === "goto" ? NAVIGATION_SETTLE : SCREENSHOT_SETTLE,
-        )
-      : Promise.resolve(undefined);
+  const prepareScreenshot = (): Promise<SettleOutcome | undefined> => {
+    if (!preparesScreenshot()) return Promise.resolve(undefined);
+    // The goto already waited out its caps on this page; waiting again here
+    // would pay them twice for the same pending work.
+    if (navigated !== undefined && navigated.capped.length > 0) return Promise.resolve(navigated);
+    // After a goto that settled this is one read: the overlays are hidden
+    // now, and the pixels must be taken from a page still at rest.
+    return settleBeforeCapture(driver, resolved.capture.busySelectors, ctx.signal, heldSince);
+  };
 
   const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -3389,8 +3407,6 @@ function realExecute<A extends WebAction>(
         const documents = asked !== undefined ? driver.page.watchDocument?.(asked) : undefined;
         let settledDocument: WebSettledDocument | null = null;
         let quiesce: GotoQuiesce | undefined;
-        // What the wait left pending when no screenshot follows to report it.
-        let navigated: SettleOutcome | undefined;
         try {
           quiesce = await stableGoto(
             driver.page,
@@ -3400,19 +3416,18 @@ function realExecute<A extends WebAction>(
             // the settle could not tell a loading page from a loaded one.
             driver.page.evaluate === undefined || driver.networkQuietMs === undefined
               ? undefined
-              : evidence !== undefined
-                ? // The screenshot's settle runs next, under the overlay sheet, and
-                  // reports its own caps: waiting here too would pay them twice.
-                  () => Promise.resolve()
-                : async () => {
-                    navigated = await settleBeforeCapture(
-                      driver,
-                      resolved.capture.busySelectors,
-                      ctx.signal,
-                      began,
-                      NAVIGATION_SETTLE,
-                    );
-                  },
+              : // Always before the URL below is read: an app that redirects a
+                // beat after load (an auth guard) must be reported where it
+                // landed, whether or not a screenshot follows.
+                async () => {
+                  navigated = await settleBeforeCapture(
+                    driver,
+                    resolved.capture.busySelectors,
+                    ctx.signal,
+                    began,
+                    NAVIGATION_SETTLE,
+                  );
+                },
           );
           // Read when the goto settles: a later client-side navigation or reload
           // is not this navigation's document.
@@ -3873,6 +3888,7 @@ export const createWebExecutor: InteractionExecutorFactory<WebConfig, WebAction>
   let seq = 0;
   const state: WebSessionState = {
     nextSeq: () => ++seq,
+    actionClock: { previous: undefined },
     seen: new Set<string>(),
     actPlans: new Map<string, ActPlan>(),
     viewsDone: new Set<string>(),

@@ -235,17 +235,88 @@ describe.skipIf(!enabled)("what a web step waits for — real Chromium", () => {
     }
   }, 120_000);
 
-  it("aRequestHeldOpenSinceLoadCapsTheGotoOnceSaysSoAndNeverHoldsALaterStep", async () => {
-    // A long poll is an ordinary fetch that is never answered: the goto cannot tell it from
-    // slow content, so it waits out the navigation cap and reports it. The click that follows
-    // began after the request did, so it does not wait for it again.
+  it("aGotoReportsThePageTheAppLandedOnNotTheOneItLeftABeatAfterLoad", async () => {
+    // An auth guard: /dashboard loads, then the app replaces it with /login.
+    const outcome = await open("spa-client-redirect");
+    expect(outcome.status).toBe("completed");
+    expect(z.object({ url: z.string() }).parse(outcome.raw).url).toContain("/landed");
+    expect(page.url()).toContain("/landed");
+    expect(await loadContent(outcome)).toBeLessThan(16);
+  }, 30_000);
+
+  it("theFourthIdenticalRefetchIsWaitedForLikeTheFirst", async () => {
+    expect((await open("click-refetch")).status).toBe("completed");
+    for (let add = 1; add <= 5; add++) {
+      const outcome = await press();
+      expect(outcome.status).toBe("completed");
+      // White until the list came back: a screenshot taken mid-refetch shows the old list.
+      expect(await clickContent(outcome), `refetch ${add}`).toBeLessThan(16);
+      expect(pending(outcome)).toEqual([]);
+    }
+  }, 60_000);
+
+  it("theFourthIdenticalPostFromAClickIsWaitedForLikeTheFirst", async () => {
+    expect((await open("click-repost")).status).toBe("completed");
+    for (let press_ = 1; press_ <= 5; press_++) {
+      const outcome = await press();
+      expect(await clickContent(outcome), `post ${press_}`).toBeLessThan(16);
+      expect(pending(outcome)).toEqual([]);
+    }
+  }, 60_000);
+
+  it.each(["spa-slow-body", "spa-chunked-body"])(
+    "aResponseIsWaitedForUntilItsBodyHasArrivedNotJustItsHeaders (%s)",
+    async (name) => {
+      const outcome = await open(name);
+      expect(outcome.status).toBe("completed");
+      expect(await loadContent(outcome)).toBeLessThan(16);
+      expect(pending(outcome)).toEqual([]);
+    },
+    30_000,
+  );
+
+  it("aBodyThatNeverEndsIsWaitedForOnceReportedAndThenLeftAlone", async () => {
+    // Nothing declares this fetch a stream, and an endless download looks like a slow one:
+    // the goto and the step after it wait and say so; later steps do not.
+    const opened = await open("bg-fetch-stream");
+    expect(pending(opened)).toEqual(["network"]);
+    expect(pending(await press())).toEqual(["network"]);
+    const later = await executor.execute(
+      webExecutor.actions.waitFor({ textContains: "Go" }),
+      ctx(),
+    );
+    expect(later.status).toBe("completed");
+    expect(pending(later)).toEqual([]);
+  }, 60_000);
+
+  it("aSaveSlowerThanItsStepStillHoldsTheNextStepsScreenshot", async () => {
+    expect((await open("click-slow-save")).status).toBe("completed");
+    const saved = await press();
+    // 3 s is past what one step waits for, and the step says so.
+    expect(pending(saved)).toEqual(["network"]);
+    expect(await clickContent(saved)).toBeGreaterThan(240);
+    const next = await executor.execute(webExecutor.actions.waitFor({ textContains: "Go" }), ctx());
+    expect(next.status).toBe("completed");
+    expect(await clickContent(next)).toBeLessThan(16);
+    expect(pending(next)).toEqual([]);
+  }, 60_000);
+
+  it("aRequestHeldOpenSinceLoadIsWaitedForByTheGotoAndTheNextStepThenLeftAlone", async () => {
+    // A long poll is an ordinary fetch that is never answered: nothing tells it from slow
+    // content, so the goto waits out its cap and says so, and the step after it does the
+    // same. By the third it has outlived two waits and is no longer one anyone is waiting on.
     const opened = await open("bg-hmr");
     expect(opened.status).toBe("completed");
     expect(pending(opened)).toEqual(["network"]);
     const clicked = await press();
     expect(clicked.status).toBe("completed");
     expect(await clickContent(clicked)).toBeLessThan(16);
-    expect(pending(clicked)).toEqual([]);
+    expect(pending(clicked)).toEqual(["network"]);
+    const later = await executor.execute(
+      webExecutor.actions.waitFor({ textContains: "Go" }),
+      ctx(),
+    );
+    expect(pending(later)).toEqual([]);
   }, 30_000);
 
   it.each(["btn-late", "btn-disabled", "btn-handler-script", "btn-handler-timer"])(
