@@ -13,7 +13,7 @@ importers:
         version: 3.7.5(@cfworker/json-schema@4.1.1)(patchright-core@1.61.1)(playwright-core@1.65.2)(zod@4.6.7)
       '@cucumber/gherkin':
         specifier: ^43.0.0
-        version: 43.1.0
+        version: 43.1.2
       '@cucumber/messages':
         specifier: ^35.0.0
         version: 35.0.0
@@ -239,8 +239,8 @@ packages:
   '@cfworker/json-schema@4.1.1':
     resolution: {integrity: sha512-gAmrUZSGtKc3AiBL71iNWxDsyUC5uMaKKGdvzYsBoTW/xi42JQHl7eKV2OYzCUqvc+D2RCcf7EXY2iCyFIk6og==}
 
-  '@cucumber/gherkin@43.1.0':
-    resolution: {integrity: sha512-mBbVafYVhr9+i8SGQZ8J4gNPRIbhOZKA23OcADPWsRZZ97/pu8/uhzcgTiTIduU9iWksEm2ro/QXZ9TcNffGQg==}
+  '@cucumber/gherkin@43.1.2':
+    resolution: {integrity: sha512-f7sx8NUuRZJDwvTEbwyDp8DWpZxFl1STiA/skPIrf3SfkFRhNUDat5CjtiUoyzFaFsfywZxJE2N94mG5g7LmZQ==}
 
   '@cucumber/messages@35.0.0':
     resolution: {integrity: sha512-lubB5srgXxXwz9uVIJXdk4dm+CdKj7qfrGNHqFvlBtt4wrUb9413KBOJUpdUWTasJmQe9pYAa2rYNIl3yfW4Ag==}
@@ -1886,7 +1886,7 @@ snapshots:
   '@cfworker/json-schema@4.1.1':
     optional: true
 
-  '@cucumber/gherkin@43.1.0':
+  '@cucumber/gherkin@43.1.2':
     dependencies:
       '@cucumber/messages': 35.0.0
 
