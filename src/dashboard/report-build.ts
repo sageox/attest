@@ -154,6 +154,11 @@ export interface BuildStaticReportOptions {
   runDir: string;
   /** Where `index.html` goes. Default `<runDir>/report`. */
   outDir?: string;
+  /**
+   * The file a page links to in place of `path` (absolute), when an export keeps
+   * one copy of equal screenshots. The page is still built from `path`.
+   */
+  linkTarget?: (path: string) => string;
 }
 
 /**
@@ -357,7 +362,10 @@ export function renderStaticReport(opts: BuildStaticReportOptions): StaticReport
     render: (counters = { inlined: 0, linked: 0 }) => {
       // A fresh reader per render: its memo and inline budget belong to this
       // one page.
-      const resolver = evidenceResolver(evidenceReader(runDir, id, counters), pagesDir);
+      const resolver = evidenceResolver(
+        evidenceReader(runDir, id, counters, opts.linkTarget),
+        pagesDir,
+      );
       return renderScenarioPageHtml(scenarioPageModel(model, slot(resolver), runPageHref));
     },
   }));
@@ -739,6 +747,7 @@ function evidenceReader(
   runDir: string,
   scenarioInstanceId: string,
   counters: EvidenceCounters,
+  linkTarget: (path: string) => string = (path) => path,
 ): EvidenceReader {
   const scenarioRoot = join(runDir, "scenarios", scenarioInstanceId);
   // Resolve both roots so a scenario symlink cannot redefine the run's evidence
@@ -769,11 +778,12 @@ function evidenceReader(
   });
   const read = (persona: string, path: string, kind: string): ReadEvidence | undefined => {
     if (scenarioRootReal === undefined) return undefined;
+    const source = resolve(scenarioRoot, persona, path);
     // The path as the run directory names it: what the page links to.
-    const named = resolve(scenarioRoot, persona, path);
+    const named = linkTarget(source);
     let file: string;
     try {
-      file = realpathSync(named);
+      file = realpathSync(source);
     } catch {
       // The ref landed but nothing readable is there now (the run directory
       // moved, or the file was removed).
@@ -810,7 +820,10 @@ function evidenceReader(
       counters.linked += 1;
       return isPng(file)
         ? { named, content: {}, image: true }
-        : { named, content: { note: `${formatBytes(size)} · not a readable PNG` } };
+        : {
+            named,
+            content: { note: `${formatBytes(size)} · not a readable PNG` },
+          };
     }
 
     // Skipped unread when even its raw bytes cannot fit; otherwise charged at

@@ -16,7 +16,7 @@ import { dirname, join } from "node:path";
 import { constants, crc32, deflateSync, inflateSync, zstdCompressSync } from "node:zlib";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
-import { joinPng, splitPng } from "../../src/archive/png-pixels.js";
+import { joinPng, recompressPng, splitPng } from "../../src/archive/png-pixels.js";
 import { packRun, unpackRun } from "../../src/archive/run-pack.js";
 
 /** Runs in place of `link`, the first step after a pack has been read back. */
@@ -152,11 +152,19 @@ const listing = (dir: string): string[] =>
     .sort();
 
 describe("a PNG split into pixels and joined again", () => {
-  it("keepsEveryScanlineFilterAndMetadataChunk", () => {
+  it("keepsEveryScanlineFilterAndMetadataChunk", async () => {
     const original = png(3);
     const split = splitPng(original);
     if (split === undefined) throw new Error("a plain screenshot must split");
-    expect(contentOf(joinPng(split.body, split.layout))).toEqual(contentOf(original));
+    expect(contentOf(await joinPng(split.body, split.layout))).toEqual(contentOf(original));
+  });
+
+  it("givesBackTheVeryBytesOfAScreenshotTheRunRecompressed", async () => {
+    const recompressed = await recompressPng(png(3, { level: 0 }));
+    if (recompressed === undefined) throw new Error("an uncompressed PNG must recompress");
+    const split = splitPng(recompressed);
+    if (split === undefined) throw new Error("a recompressed screenshot must split");
+    expect((await joinPng(split.body, split.layout)).equals(recompressed)).toBe(true);
   });
 
   it("declinesWhatItCouldNotWriteBack: interlaced, damaged, truncated or not a PNG", () => {

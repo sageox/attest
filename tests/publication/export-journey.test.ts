@@ -2,11 +2,12 @@
 // device used, each with the scenario's one verdict.
 
 import {
+  copyFileSync,
   existsSync,
-  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   renameSync,
   rmSync,
   statSync,
@@ -156,19 +157,48 @@ describe("exporting a journey (one persona on two devices)", () => {
   });
 });
 
-describe("exporting evidence the run stored once", () => {
-  it("storesSharedEvidenceOnceInTheExportAndNeverLinksItToTheRun", async () => {
-    const runDir = journeyRun(false);
-    const desktop = join("scenarios", PLAIN, "violet@desktop", "web/001-goto.png");
-    const phone = join("scenarios", PLAIN, "violet@phone", "web/002-act.png");
-    rmSync(join(runDir, phone));
-    linkSync(join(runDir, desktop), join(runDir, phone));
-    const { outDir } = await exportOf(runDir);
+describe("exporting equal screenshots", () => {
+  const desktop = `scenarios/${PLAIN}/violet@desktop/web/001-goto.png`;
+  const phone = `scenarios/${PLAIN}/violet@phone/web/002-act.png`;
 
-    const inode = (root: string, path: string) => statSync(join(root, path)).ino;
-    expect(inode(outDir, phone)).toBe(inode(outDir, desktop));
-    // an edit to the export must not reach the run it came from
-    expect(inode(outDir, desktop)).not.toBe(inode(runDir, desktop));
-    expect(readFileSync(join(outDir, phone))).toEqual(readFileSync(join(runDir, desktop)));
+  // A copy, not a link: a run that was unpacked or downloaded has no links left.
+  it("keepsOneFileThatThePagesAndTheScreensIndexBothName", async () => {
+    const runDir = journeyRun(false);
+    copyFileSync(join(runDir, desktop), join(runDir, phone));
+    const { outDir, exported } = await exportOf(runDir);
+
+    expect(existsSync(join(outDir, desktop))).toBe(true);
+    expect(existsSync(join(outDir, phone))).toBe(false);
+    // the run itself keeps both
+    expect(existsSync(join(runDir, phone))).toBe(true);
+
+    const pagesDir = join(outDir, "report", "scenarios");
+    const images = readdirSync(pagesDir).flatMap((page) =>
+      [...readFileSync(join(pagesDir, page), "utf8").matchAll(/(?:src|href)="([^"]+\.png)"/g)].map(
+        ([, href]) => join(pagesDir, decodeURIComponent(href as string)),
+      ),
+    );
+    expect(images).toContain(join(outDir, desktop));
+    expect(images.filter((image) => !existsSync(image))).toEqual([]);
+
+    const screens = z
+      .object({ captures: z.array(z.object({ evidence_path: z.string() })) })
+      .parse(JSON.parse(readFileSync(exported.screens.path as string, "utf8")));
+    const named = screens.captures.map((capture) => capture.evidence_path);
+    expect(named.filter((path) => path === desktop)).toHaveLength(2);
+    expect(named.filter((path) => !existsSync(join(outDir, path)))).toEqual([]);
+  });
+
+  it("leavesDifferentScreenshotsAlone", async () => {
+    const { outDir } = await exportOf(journeyRun(false));
+    expect(existsSync(join(outDir, desktop))).toBe(true);
+    expect(existsSync(join(outDir, phone))).toBe(true);
+  });
+
+  it("neverLinksAnExportToTheRun, so editing one cannot change the other", async () => {
+    const runDir = journeyRun(false);
+    const { outDir } = await exportOf(runDir);
+    const inode = (root: string) => statSync(join(root, desktop)).ino;
+    expect(inode(outDir)).not.toBe(inode(runDir));
   });
 });

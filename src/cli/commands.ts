@@ -2,10 +2,17 @@
 
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { constants, setPriority } from "node:os";
 import { dirname, join, resolve, win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { SuiteConfig } from "../app/index.js";
-import { packRun, unpackRun } from "../archive/index.js";
+import {
+  hasRunsToPack,
+  openRunDirectory,
+  packOldRuns,
+  packRun,
+  unpackRun,
+} from "../archive/index.js";
 import {
   DEVICE_PROFILE_NAMES,
   type DevicePlan,
@@ -129,6 +136,13 @@ import { terminalSafeJson } from "./terminal-text.js";
 export const SYSTEM_UNDER_TEST_LOG_FILENAME = "system-under-test.log";
 
 /**
+ * Runs that stay plain files when `evidence.plainRuns` is not set. Recent runs are
+ * the ones people browse and compare by hand, so this favors them over disk: on
+ * four real projects, 5 held about twice the disk of 2.
+ */
+const DEFAULT_PLAIN_RUNS = 5;
+
+/**
  * Stable, documented process exit codes, so a script can tell a scenario
  * failure from a stale-artifact refusal from an infrastructure fault.
  */
@@ -155,6 +169,9 @@ export interface CommandOptions {
   /** `attest report <run>`: a run directory, or a run id under the runs root.
    *  Absent means the newest run on disk. */
   run?: string;
+  /** `attest pack --old`: every finished run but the newest `keep`. */
+  old?: boolean;
+  keep?: number;
   /** `attest exec --report`: build the static HTML report when the run ends and open it. */
   report?: boolean;
   /**
@@ -402,7 +419,7 @@ export async function execCommand(cliOpts: CommandOptions): Promise<number> {
   let rerun: RerunSource | undefined;
   const rerunOutcomes = opts.rerunOutcomes ?? [...DEFAULT_RERUN_OUTCOMES];
   if (opts.rerun !== undefined) {
-    const runDir = runOperandDirectory(opts.rerun, opts.cwd, runsRoot);
+    const runDir = await runOperandDirectory(opts.rerun, opts.cwd, runsRoot);
     if (runDir === undefined) {
       opts.stderr(
         `attest exec: --rerun: no run "${opts.rerun}" — neither ${resolve(opts.cwd, opts.rerun)} nor ${join(runsRoot, opts.rerun)} is a run directory\n`,
@@ -1069,6 +1086,7 @@ export async function execCommand(cliOpts: CommandOptions): Promise<number> {
     for (const line of [...summaryLines(summary), ...deviceLines(result.report)]) {
       opts.stdout(`${line}\n`);
     }
+    packOldRunsInBackground(runsRoot, config.evidence.plainRuns, opts);
     jsonOut?.(`${terminalSafeJson(JSON.stringify(summary))}\n`);
     return exitCode;
   } finally {
@@ -1229,20 +1247,18 @@ function describeSuite(suite: SuiteConfig): string {
 
 /**
  * `<run>` as a run directory (relative to cwd) first, then as a run id under
- * the runs root. `undefined` when neither is a directory.
+ * the runs root. A packed run is unpacked on the way. `undefined` when there is
+ * no such run.
  */
-function runOperandDirectory(
+async function runOperandDirectory(
   operand: string,
   cwd: string,
   runsRoot: string | undefined,
-): string | undefined {
-  for (const candidate of [
-    resolve(cwd, operand),
-    ...(runsRoot !== undefined ? [join(runsRoot, operand)] : []),
-  ]) {
-    if (existsSync(candidate) && statSync(candidate).isDirectory()) return candidate;
-  }
-  return undefined;
+): Promise<string | undefined> {
+  return (
+    (await openRunDirectory(resolve(cwd, operand))) ??
+    (runsRoot !== undefined ? await openRunDirectory(join(runsRoot, operand)) : undefined)
+  );
 }
 
 /** The run a command names: a run directory needs no project, a run id loads
@@ -1252,7 +1268,7 @@ async function resolveNamedRun(
   run: string,
   command: "export" | "pack",
 ): Promise<string | undefined> {
-  let runDir = runOperandDirectory(run, opts.cwd, explicitRunsRoot(opts));
+  let runDir = await runOperandDirectory(run, opts.cwd, explicitRunsRoot(opts));
   if (runDir === undefined && explicitRunsRoot(opts) === undefined) {
     let loaded: LoadedApp;
     try {
@@ -1264,7 +1280,7 @@ async function resolveNamedRun(
       );
       return undefined;
     }
-    runDir = runOperandDirectory(
+    runDir = await runOperandDirectory(
       run,
       opts.cwd,
       resolveRunsRoot(opts, loaded.registry.config, loaded.appDir),
@@ -1330,7 +1346,8 @@ export async function baselineCommand(opts: CommandOptions): Promise<number> {
   }
   const { registry, appDir } = loaded;
   const runsRoot = resolveRunsRoot(opts, registry.config, appDir);
-  const runDir = runDirectoryOperand(opts) ?? resolveRunDirectoryUnderRoot(opts, runsRoot);
+  const runDir =
+    (await runDirectoryOperand(opts)) ?? (await resolveRunDirectoryUnderRoot(opts, runsRoot));
   if (runDir === undefined) {
     opts.stderr(
       opts.run === undefined
@@ -1387,8 +1404,11 @@ export async function baselineCommand(opts: CommandOptions): Promise<number> {
 
 /** `attest pack <run> [--out <file>] [--remove]`: one small file per finished run. */
 export async function packCommand(opts: CommandOptions): Promise<number> {
+  if (opts.old === true) return packOldCommand(opts);
   if (opts.run === undefined) {
-    opts.stderr("attest pack: usage: attest pack <run> [--out <file>] [--remove]\n");
+    opts.stderr(
+      "attest pack: usage: attest pack <run> [--out <file>] [--remove], or attest pack --old\n",
+    );
     return EXIT.USAGE;
   }
   const runDir = await resolveNamedRun(opts, opts.run, "pack");
@@ -1406,6 +1426,69 @@ export async function packCommand(opts: CommandOptions): Promise<number> {
   } catch (err) {
     opts.stderr(`attest pack: ${(err as Error).message}\n`);
     return EXIT.INFRA;
+  }
+}
+
+/** `attest pack --old [--keep <n>]`: what `exec` starts in the background, on demand. */
+async function packOldCommand(opts: CommandOptions): Promise<number> {
+  let runsRoot = explicitRunsRoot(opts);
+  let keep = opts.keep;
+  if (runsRoot === undefined) {
+    let loaded: LoadedApp;
+    try {
+      loaded = await loadApp(resolveAppPath(opts.cwd, opts.app));
+    } catch (err) {
+      opts.stderr(`attest pack: ${(err as Error).message}\n`);
+      return EXIT.INFRA;
+    }
+    const { config } = loaded.registry;
+    runsRoot = resolveRunsRoot(opts, config, loaded.appDir);
+    // "all" turns off the background sweep; asking by name is still an answer.
+    if (config.evidence.plainRuns !== "all") keep ??= config.evidence.plainRuns;
+  }
+  try {
+    const result = await packOldRuns({ runsRoot, keep: keep ?? DEFAULT_PLAIN_RUNS });
+    for (const { runDir, reason } of result.kept)
+      opts.stderr(`attest pack: kept ${runDir}: ${reason}\n`);
+    opts.stdout(
+      result.busy === true
+        ? `pack: another attest is already packing ${runsRoot}\n`
+        : `pack ${runsRoot}: ${result.packed} runs, ${megabytes(result.sourceBytes)} -> ${megabytes(result.packedBytes)}\n`,
+    );
+    return result.kept.length > 0 ? EXIT.INFRA : EXIT.OK;
+  } catch (err) {
+    opts.stderr(`attest pack: ${(err as Error).message}\n`);
+    return EXIT.INFRA;
+  }
+}
+
+/**
+ * Packs older runs in a process of its own, so neither this command nor the
+ * shell waits for it. Never throws: the run that just ended is already whole.
+ */
+function packOldRunsInBackground(
+  runsRoot: string,
+  plainRuns: number | "all" | undefined,
+  opts: CommandOptions,
+): void {
+  if (plainRuns === "all") return;
+  const keep = plainRuns ?? DEFAULT_PLAIN_RUNS;
+  try {
+    if (!hasRunsToPack({ runsRoot, keep })) return;
+    const cli = fileURLToPath(new URL("../cli.js", import.meta.url));
+    const child = spawn(
+      process.execPath,
+      [cli, "pack", "--old", "--runs-root", runsRoot, "--keep", String(keep)],
+      { cwd: runsRoot, detached: true, stdio: "ignore" },
+    );
+    child.on("error", () => undefined);
+    child.unref();
+    if (child.pid !== undefined) setPriority(child.pid, constants.priority.PRIORITY_LOW);
+    opts.stderr(
+      `packing runs older than the newest ${keep}; attest commands reopen them by run id\n`,
+    );
+  } catch (err) {
+    opts.stderr(`attest exec: older runs were not packed: ${(err as Error).message}\n`);
   }
 }
 
@@ -1449,7 +1532,8 @@ export async function plansCommand(opts: CommandOptions): Promise<number> {
   }
   const { registry, appDir } = loaded;
   const runsRoot = resolveRunsRoot(opts, registry.config, appDir);
-  const runDir = runDirectoryOperand(opts) ?? resolveRunDirectoryUnderRoot(opts, runsRoot);
+  const runDir =
+    (await runDirectoryOperand(opts)) ?? (await resolveRunDirectoryUnderRoot(opts, runsRoot));
   if (runDir === undefined) {
     opts.stderr(
       opts.run === undefined
@@ -1535,7 +1619,7 @@ export async function pruneCommand(opts: CommandOptions): Promise<number> {
 export async function reportCommand(opts: CommandOptions): Promise<number> {
   // An explicit path wins over a run id under the runs root, so tab-completing
   // `.attest/runs/run_x` works.
-  let runDir = runDirectoryOperand(opts);
+  let runDir = await runDirectoryOperand(opts);
   if (runDir === undefined) {
     let runsRoot = explicitRunsRoot(opts);
     if (runsRoot === undefined) {
@@ -1556,7 +1640,7 @@ export async function reportCommand(opts: CommandOptions): Promise<number> {
     // Deliberately outside any try/catch: an unreadable runs directory is an I/O
     // fault that cli.ts's top-level guard maps to INFRA. Swallowing it here
     // would report "no runs found" for a directory that is full of them.
-    runDir = resolveRunDirectoryUnderRoot(opts, runsRoot);
+    runDir = await resolveRunDirectoryUnderRoot(opts, runsRoot);
     if (runDir === undefined) {
       opts.stderr(
         opts.run === undefined
@@ -1707,10 +1791,8 @@ function openInBrowser(
  * The operand read as a path: the half of run resolution that needs no runs
  * root, and therefore no project.
  */
-function runDirectoryOperand(opts: CommandOptions): string | undefined {
-  if (opts.run === undefined) return undefined;
-  const candidate = resolve(opts.cwd, opts.run);
-  return existsSync(candidate) && statSync(candidate).isDirectory() ? candidate : undefined;
+async function runDirectoryOperand(opts: CommandOptions): Promise<string | undefined> {
+  return opts.run === undefined ? undefined : openRunDirectory(resolve(opts.cwd, opts.run));
 }
 
 /**
@@ -1720,11 +1802,11 @@ function runDirectoryOperand(opts: CommandOptions): string | undefined {
  * crash-and-rerun names the completed run. A journal-only directory wins only
  * when no run finished.
  */
-function resolveRunDirectoryUnderRoot(opts: CommandOptions, runsRoot: string): string | undefined {
-  if (opts.run !== undefined) {
-    const candidate = join(runsRoot, opts.run);
-    return existsSync(candidate) && statSync(candidate).isDirectory() ? candidate : undefined;
-  }
+async function resolveRunDirectoryUnderRoot(
+  opts: CommandOptions,
+  runsRoot: string,
+): Promise<string | undefined> {
+  if (opts.run !== undefined) return openRunDirectory(join(runsRoot, opts.run));
   if (!existsSync(runsRoot)) return undefined;
   let finished: { dir: string; mtimeMs: number } | undefined;
   let unfinished: { dir: string; mtimeMs: number } | undefined;

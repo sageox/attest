@@ -24,6 +24,8 @@ const EXPECTED_PATHS = [
   "dist/backends/shuru/guest/fixture-access.d.ts",
   "dist/archive/index.js",
   "dist/archive/index.d.ts",
+  "dist/archive/old-runs.js",
+  "dist/archive/old-runs.d.ts",
   "dist/archive/png-pixels.js",
   "dist/archive/png-pixels.d.ts",
   "dist/archive/run-pack.js",

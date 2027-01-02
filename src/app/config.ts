@@ -56,6 +56,12 @@ const compilerSchema = z.strictObject({
 const evidenceSchema = z.strictObject({
   runsRoot: z.string().min(1),
   cacheRoot: z.string().min(1),
+  /**
+   * How many of the newest finished runs stay plain files. `exec` packs older
+   * ones into `<runId>.attestpack`; `"all"` never packs. At least one, because
+   * the run that just ended is what people and agents open next.
+   */
+  plainRuns: z.union([z.number().int().positive(), z.literal("all")]).optional(),
 });
 
 // A name with `=`, whitespace or a leading digit cannot be set in any
