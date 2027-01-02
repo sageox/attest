@@ -12,7 +12,7 @@ Attest is **experimental and pre-1.0**: the CLI, config and report formats may c
 | Run scenarios (`attest exec`) with the bundled [Shuru](https://github.com/superhq-ai/shuru) microVM backend | Yes | Yes | No: [bring your own backend](#sessions-and-backends) |
 | Web scenarios (real Chromium; AI steps optional) | Experimental | Experimental | No |
 
-Every scenario runs inside its own microVM, and Shuru boots one only on those hosts. Its Linux support, on either CPU, is experimental upstream. On Linux, your user must also be able to open `/dev/kvm`, usually by joining the `kvm` group; `attest init` and `attest exec` name the fix when it cannot. Everything up to running works wherever Node.js runs.
+Every scenario runs inside a microVM, and Shuru boots one only on those hosts. Scenarios that hold no secret and share the same setup take turns in one microVM, each with its own browser; set the Shuru adapter's `sessionReuse: "off"` to give every scenario a microVM of its own. The option's doc comment lists what a shared one does not isolate. Shuru's Linux support, on either CPU, is experimental upstream. On Linux, your user must also be able to open `/dev/kvm`, usually by joining the `kvm` group; `attest init` and `attest exec` name the fix when it cannot. Everything up to running works wherever Node.js runs.
 
 ## Known limits
 
@@ -33,9 +33,11 @@ Web scenarios are experimental and run real Chromium inside each session microVM
 
 Each scenario runs in a session on the backend your project registers with `app.useSessionProvider(...)`, or the command fails. Attest has **no default backend**: a project that registers none gets a message naming the fix. It never falls back to running your tests in the host process, where there is no isolation and no network allowlist to enforce ([ADR-004, decision 11](../adr/004-backend-adapters-are-swappable-behind-one-contract.md#11-there-is-no-default-backend-a-session-runs-on-a-configured-one-or-the-command-fails)).
 
-The backend this package bundles is Shuru (`@sageox/attest/backends/shuru`), a microVM sandbox for Apple Silicon macOS and for ARM64 or x86-64 Linux with `/dev/kvm`.
+The isolated backend this package bundles is Shuru (`@sageox/attest/backends/shuru`), a microVM sandbox for Apple Silicon macOS and for ARM64 or x86-64 Linux with `/dev/kvm`.
 
-**On any other host you supply your own backend.** That means implementing the `SessionProvider` type exported from `@sageox/attest`. Be aware of what that costs today: the contract is unstable before 1.0, there is no guide for it yet, and [ADR-004](../adr/004-backend-adapters-are-swappable-behind-one-contract.md) is its only specification. The bundled Shuru backend under `src/backends/shuru/` is the working example.
+**To drive something on a real machine**, such as a Windows desktop or a phone, use `hostSessionProvider` from `@sageox/attest/backends/host`. It runs sessions in this process, with no isolation and no network allowlist, so use a machine you can throw away. See [driving something a microVM cannot hold](writing-runners.md#driving-something-a-microvm-cannot-hold).
+
+**For any other substrate you write the backend.** That means implementing the `SessionProvider` type exported from `@sageox/attest`. The contract is unstable before 1.0, and [ADR-004](../adr/004-backend-adapters-are-swappable-behind-one-contract.md) is its specification. The bundled backends under `src/backends/` are the working examples.
 
 ## What installing brings
 

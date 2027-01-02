@@ -1,5 +1,5 @@
-import { readdirSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { stagingBaseFor } from "../../../src/backends/shuru/staging.js";
 
 export const SESSION_DESCRIPTOR = "/attest/session/session.json";
@@ -25,7 +25,10 @@ export function hostPathOf(args: readonly string[], cwd: string, guestPath: stri
 
 export function stagedRun(stagingRoot: string): { run: string; sessions: string[] } {
   const base = stagingBaseFor(stagingRoot);
-  const runs = readdirSync(base, { withFileTypes: true }).filter((e) => e.isDirectory());
+  // Published runtimes sit beside the run roots, in their own directory.
+  const runs = readdirSync(base, { withFileTypes: true }).filter(
+    (e) => e.isDirectory() && e.name.startsWith("run-"),
+  );
   if (runs.length !== 1)
     throw new Error(`expected one run root under ${base}, found ${runs.length}`);
   const run = join(base, runs[0]?.name ?? "");
@@ -33,7 +36,12 @@ export function stagedRun(stagingRoot: string): { run: string; sessions: string[
 }
 
 export function runtimeDirsOf(run: string, variant: "lean" | "browser"): string[] {
-  return readdirSync(run)
+  // `run` is a run root or the staging base itself (a session's `root`).
+  const cache = [join(run, "runtime-cache"), join(dirname(run), "runtime-cache")].find((dir) =>
+    existsSync(dir),
+  );
+  if (cache === undefined) return [];
+  return readdirSync(cache)
     .filter((name) => name.startsWith(`runtime-${variant}-`))
-    .map((name) => join(run, name));
+    .map((name) => join(cache, name));
 }

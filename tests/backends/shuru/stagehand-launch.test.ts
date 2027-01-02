@@ -951,6 +951,9 @@ describe("the handle's console capture attachment", () => {
       "Network.requestWillBeSent",
       "Network.responseReceived",
       "Network.loadingFailed",
+      "Network.loadingFinished",
+      "Network.dataReceived",
+      "Page.frameNavigated",
       "Target.attachedToTarget",
       "Inspector.targetCrashed",
     ]);

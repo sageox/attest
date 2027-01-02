@@ -6,6 +6,7 @@
       "coverage",
       "examples/*/.attest",
       "examples/*/acceptance/compiled",
+      "scripts/evals/*/results*",
       "node_modules",
       ".beads",
       ".context",

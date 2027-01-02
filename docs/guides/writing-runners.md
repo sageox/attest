@@ -628,6 +628,41 @@ Two steps, so adopters can find it:
   [community executors](runner-catalog.md#community-executor-packages) table:
   the package name, what it drives, and the platforms its dependencies load on.
 
+## Driving something a microVM cannot hold
+
+A Windows desktop, an iOS simulator or a phone on a cable lives on a real
+machine, not in the Linux microVM. Run the session on that machine with
+`hostSessionProvider`:
+
+```ts
+import { hostSessionProvider } from "@sageox/attest/backends/host";
+
+app.useSessionProvider(
+  hostSessionProvider({
+    name: "pixel-9 (this machine)",
+    async prepare({ sessionId }) {
+      const device = await bootDevice("pixel-9"); // give every external call a timeout
+      return {
+        env: { DEVICE_ID: device.id },
+        diagnostics: [{ severity: "info", code: "phone.device", message: `ran on ${device.name}` }],
+        release: () => device.reset(),
+      };
+    },
+  }),
+);
+```
+
+It loads the bundle and installed executor packages, queues sessions for the
+one device, masks secrets in errors, and cleans up. You write `prepare`.
+
+| Know this | Why |
+|---|---|
+| **It is no sandbox** | Scenario code runs as you, with your network. Use a machine or runner you can throw away. |
+| **No allowlist, no browser** | It says so in `capabilities`, so Attest refuses a project that needs either. One project has one backend, so it cannot mix in Shuru web sessions. |
+| **One session at a time** by default | One screen, one pointer. A scenario with two personas is refused, not left waiting. Raise `maxSessions` only if the device has room. |
+
+An executor package can wrap it, and export a provider with the device's own options.
+
 ## Reaching a device or service outside the session
 
 Executors run inside the session's Linux microVM. A phone on a USB cable, a
@@ -673,13 +708,25 @@ if (token === undefined) {
 }
 ```
 
-<details><summary>Images from a device, today</summary>
+<details><summary>Images from a device</summary>
 
-- The public evidence path is `createScreenCapturer`, which draws email HTML
-  and terminal text. There is no public way yet to attach a device's own
-  image (ADR-008 D2, D5).
-- Return the image's metadata (type, size, SHA-256) in `raw` with a warning
-  diagnostic. Don't wrap a photo in an email: the report would file it as one.
+Attach the device's own picture with the evidence writer. It lands on the step
+in the report, filed as a native screen:
+
+```ts
+const image = await device.screenshot(); // PNG bytes
+const ref = await resources.evidence.write(`after-tap-${++shots}`, image, "png", {
+  label: "After the tap",
+  screen: { kind: "native", name: "home" },
+});
+```
+
+- Return it in the outcome: `evidence: ref ? [ref] : []`. It is `undefined` when
+  the run keeps no diagnostics.
+- A name works once per session, hence the counter (`let shots = 0` in the
+  factory).
+- **Pixels are never masked.** Use a test account and a device with nothing
+  personal on it.
 
 </details>
 

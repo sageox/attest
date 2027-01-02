@@ -30,6 +30,7 @@ import {
   RESTORE_OVERLAYS_EXPRESSION,
   WEB_CAPTURE_RESTORE_FAILED,
   WEB_CAPTURE_UNSETTLED,
+  WEB_GOTO_UNSETTLED,
 } from "../../src/executors/web-capture.js";
 import { PAGE_FACTS_EXPRESSION } from "../../src/executors/web-page-facts.js";
 import {
@@ -431,7 +432,8 @@ type FakeDriver = {
   consoleLines?(): readonly string[];
   pageExceptionCount?(): number;
   networkLog?(): string;
-  networkQuietMs?(): number;
+  networkQuietMs?(since?: number): number;
+  networkActionBegan?(): void;
   metrics?(): StagehandTotalsSnapshot | undefined;
 };
 
@@ -476,7 +478,8 @@ function fakeDriver(
     evaluate: NonNullable<FakeDriver["page"]["evaluate"]>;
     pageFacts: NonNullable<FakeDriver["page"]["evaluate"]>;
     capture: NonNullable<FakeDriver["page"]["evaluate"]>;
-    networkQuietMs: () => number;
+    networkQuietMs: (since?: number) => number;
+    networkActionBegan: () => void;
     emulateView: NonNullable<FakeDriver["page"]["emulateView"]>;
   }> = {},
 ): FakeDriver {
@@ -524,6 +527,9 @@ function fakeDriver(
       : {}),
     ...(overrides.networkLog !== undefined ? { networkLog: overrides.networkLog } : {}),
     ...(overrides.networkQuietMs !== undefined ? { networkQuietMs: overrides.networkQuietMs } : {}),
+    ...(overrides.networkActionBegan !== undefined
+      ? { networkActionBegan: overrides.networkActionBegan }
+      : {}),
     ...(overrides.metrics !== undefined ? { metrics: overrides.metrics } : {}),
   };
 }
@@ -2549,6 +2555,57 @@ describe("web executor — stable navigation", () => {
     const outcome = await exec.execute(webExecutor.actions.goto("https://app.example/"), ctx());
     expect(outcome.status).toBe("completed");
     expect(states).toEqual(["networkidle"]);
+    // The swallowed timeout is reported, so a spent cap never just looks slow.
+    const reported = (outcome.diagnostics ?? []).filter((d) => d.code === WEB_GOTO_UNSETTLED);
+    expect(reported).toHaveLength(1);
+    expect(reported[0]).toMatchObject({ severity: "info" });
+    expect(
+      z
+        .strictObject({
+          waitedMs: z.number().int().nonnegative(),
+          capMs: z.number().int().positive(),
+          capped: z.array(z.string()),
+        })
+        .parse((reported[0] as { detail?: unknown }).detail).capped,
+    ).toEqual([]);
+  });
+
+  it("reportsNothingWhenTheNetworkidleWaitEndsInTime", async () => {
+    const { exec } = await buildReal(fakeDriver({ waitForLoadState: async () => undefined }));
+    const outcome = await exec.execute(webExecutor.actions.goto("https://app.example/"), ctx());
+    expect((outcome.diagnostics ?? []).filter((d) => d.code === WEB_GOTO_UNSETTLED)).toEqual([]);
+  });
+
+  it("neverWaitsOnTheBrowsersNetworkidleWhenTheSessionHasItsOwnNetworkClock", async () => {
+    // Chromium signals `networkIdle` at most once per document and never for a
+    // page that fetches after load, so that wait would spend its whole cap.
+    const states: string[] = [];
+    const asked: (number | undefined)[] = [];
+    const before = Date.now();
+    const { exec } = await buildReal(
+      fakeDriver({
+        waitForLoadState: async (state) => {
+          states.push(state);
+          throw new Error("Timeout 5000ms exceeded waiting for networkidle");
+        },
+        networkQuietMs: (since?: number) => {
+          asked.push(since);
+          return 1_000;
+        },
+        // Every capture expression gets a settled page for an answer.
+        capture: async () => JSON.stringify({ ready: true, busy: 0, animating: 0 }),
+      }),
+    );
+    const outcome = await exec.execute(webExecutor.actions.goto("https://app.example/"), ctx());
+    expect(outcome.status).toBe("completed");
+    expect(states).toEqual([]);
+    expect((outcome.diagnostics ?? []).filter((d) => d.code === WEB_GOTO_UNSETTLED)).toEqual([]);
+    // The settle asks about requests since this action began, not since ever.
+    expect(asked.length).toBeGreaterThan(0);
+    for (const since of asked) {
+      expect(since).toBeGreaterThanOrEqual(before);
+      expect(since).toBeLessThanOrEqual(Date.now());
+    }
   });
 });
 
@@ -2928,7 +2985,7 @@ describe("web executor — waitFor action", () => {
             expressions.push(expression);
             // The new document has the handlers, but still shows the outgoing
             // card: every named half ran after recovery and shares its budget.
-            return expression.includes("__reactProps$");
+            return expression.includes("__reactProps$") || expression.includes("outerHTML");
           },
         }),
       );
@@ -2949,7 +3006,11 @@ describe("web executor — waitFor action", () => {
       expect(outcome.status).toBe("timeout");
       expect(webWaitForRawSchema.parse(outcome.raw).waitedMs).toBe(1_000);
       expect(selectorTimeouts).toEqual([1_000, 750]);
-      expect(contentReads).toBe(1);
+      // The text is searched where it lives, never shipped across to be read here.
+      expect(contentReads).toBe(0);
+      expect(expressions.some((expression) => expression.includes('includes("receipt")'))).toBe(
+        true,
+      );
       expect(expressions.some((expression) => expression.includes("__reactProps$"))).toBe(true);
       expect(expressions.some((expression) => expression.includes("querySelectorAll"))).toBe(true);
     } finally {
@@ -3485,10 +3546,19 @@ describe("web executor — waitFor gone condition", () => {
     const { evaluate, expressions } = scriptedEvaluate([true]);
     const { exec } = await buildReal(fakeDriver({ evaluate }));
     await exec.execute(webExecutor.actions.waitFor({ gone: "#card" }), ctx());
-    const predicate = new Function("document", "window", `return ${expressions[0]}`) as (
-      document: unknown,
-      window: unknown,
-    ) => boolean;
+    // Unmet, the expression goes on to wait in the page; the stubs keep that
+    // wait from arming real timers here.
+    const inPage = new Function(
+      "document",
+      "window",
+      "setInterval",
+      "setTimeout",
+      "MutationObserver",
+      `return ${expressions[0]}`,
+    ) as (document: unknown, window: unknown, ...timers: unknown[]) => unknown;
+    const inert = () => 0;
+    const predicate = (document: unknown, window: unknown): boolean =>
+      inPage(document, window, inert, inert, undefined) === true;
     const box = { width: 120, height: 40 };
     const flat = { width: 0, height: 0 };
     const shown = { visibility: "visible", display: "block" };
@@ -3508,6 +3578,489 @@ describe("web executor — waitFor gone condition", () => {
     expect(gone(el(box, { ...shown, display: "none" }))).toBe(true);
     // Every match must be off screen: one visible copy keeps it "there".
     expect(gone(el(flat, shown), el(box, shown))).toBe(false);
+  });
+
+  it("aTextWaitIsOneInPageWaitPerSliceNotAPollOfTheWholeDocument", async () => {
+    vi.useFakeTimers();
+    try {
+      // Each answer is one in-page wait that ran out its slice unmet; the third meets it.
+      const { evaluate, expressions } = scriptedEvaluate([false, false, true]);
+      let contentReads = 0;
+      const { exec } = await buildReal(
+        fakeDriver({
+          evaluate,
+          content: async () => {
+            contentReads += 1;
+            return "";
+          },
+        }),
+      );
+      const pending = exec.execute(
+        webExecutor.actions.waitFor({ textContains: "Saved", timeoutMs: 5_000 }),
+        ctx(),
+      );
+      await vi.advanceTimersByTimeAsync(500);
+      const outcome = await pending;
+      expect(outcome.status).toBe("completed");
+      expect(contentReads).toBe(0);
+      expect(expressions).toHaveLength(3);
+      expect(expressions.every((e) => e.includes("MutationObserver"))).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  describe("the compact act and extract path keeps the step's own timeout", () => {
+    const control = {
+      role: "button",
+      type: "",
+      name: "Save",
+      context: "",
+      region: "",
+      state: "",
+      selector: "#save",
+    };
+    // A page with one Save button: the snapshot lists it, the claim accepts it.
+    const evaluate = (async (expression: string) => {
+      if (expression.includes("setAttribute(")) return true;
+      if (expression.includes("listed.map")) return { controls: [control], unseen: false };
+      if (expression.includes("opaque")) return { text: "Total 5", opaque: false };
+      return undefined;
+    }) as NonNullable<FakeDriver["page"]["evaluate"]>;
+
+    async function compact(choose: () => Promise<unknown>) {
+      const clicks: string[] = [];
+      const handedOff: (number | undefined)[] = [];
+      const extractsHandedOff: string[] = [];
+      const driver = {
+        ...fakeDriver({
+          evaluate,
+          interact: async (kind) => {
+            clicks.push(kind);
+          },
+          act: async (_instruction, opts) => {
+            handedOff.push(opts?.timeout);
+            return { success: true, message: "", actionDescription: "", actions: [] };
+          },
+          extract: async (query) => {
+            extractsHandedOff.push(query);
+            return { total: "5" };
+          },
+        }),
+        choose,
+      };
+      const { exec } = await buildReal(driver as FakeDriver, { act: { resolver: "compact" } });
+      return { exec, clicks, handedOff, extractsHandedOff };
+    }
+
+    it("clicksTheChosenControlOnce: the harness reaches the compact path", async () => {
+      const { exec, clicks, handedOff } = await compact(async () => ({
+        action: "click",
+        index: 0,
+        value: "",
+      }));
+      const outcome = await exec.execute(webExecutor.actions.act("Save it"), ctx());
+      expect(outcome.status).toBe("completed");
+      expect(clicks).toEqual(["click"]);
+      expect(handedOff).toEqual([]);
+    });
+
+    it("anActWhoseModelStallsTimesOutAndItsLateAnswerClicksNothing", async () => {
+      let answer: (value: unknown) => void = () => undefined;
+      const { exec, clicks } = await compact(
+        () =>
+          new Promise((resolve) => {
+            answer = resolve;
+          }),
+      );
+      const outcome = await exec.execute(
+        webExecutor.actions.act({ instruction: "Save it", timeoutMs: 200 }),
+        ctx(),
+      );
+      expect(outcome.status).toBe("timeout");
+      answer({ action: "click", index: 0, value: "" });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(clicks).toEqual([]);
+    }, 5_000);
+
+    it("anExtractWhoseModelStallsTimesOut: it is not handed to Stagehand", async () => {
+      const { exec, extractsHandedOff } = await compact(() => new Promise(() => undefined));
+      const outcome = await exec.execute(
+        webExecutor.actions.extract("the total", {
+          schema: { type: "object", properties: { total: { type: "string" } } },
+          timeoutMs: 200,
+        }),
+        ctx(),
+      );
+      expect(outcome.status).toBe("timeout");
+      expect(extractsHandedOff).toEqual([]);
+    }, 5_000);
+
+    it("anExtractWhoseModelRequestFailsInTimeIsHandedToStagehand", async () => {
+      const { exec, extractsHandedOff } = await compact(async () => {
+        throw new Error("No object generated: could not parse the response.");
+      });
+      const outcome = await exec.execute(
+        webExecutor.actions.extract("the total", {
+          schema: { type: "object", properties: { total: { type: "string" } } },
+          timeoutMs: 2_000,
+        }),
+        ctx(),
+      );
+      expect(outcome.status).toBe("completed");
+      expect(extractsHandedOff).toEqual(["the total"]);
+    }, 5_000);
+
+    it("aRendererThatStallsAfterTheClickDoesNotHoldTheStep", async () => {
+      const clicks: string[] = [];
+      const driver = {
+        ...fakeDriver({
+          evaluate: (async (expression: string) => {
+            // The cleanup after the click never answers.
+            if (expression.includes("removeAttribute(")) return new Promise(() => undefined);
+            return evaluate(expression);
+          }) as NonNullable<FakeDriver["page"]["evaluate"]>,
+          interact: async (kind) => {
+            clicks.push(kind);
+          },
+        }),
+        choose: async () => ({ action: "click", index: 0, value: "" }),
+      };
+      const { exec } = await buildReal(driver as FakeDriver, { act: { resolver: "compact" } });
+      const outcome = await exec.execute(
+        webExecutor.actions.act({ instruction: "Save it", timeoutMs: 20_000 }),
+        ctx(),
+      );
+      expect(outcome.status).toBe("completed");
+      expect(clicks).toEqual(["click"]);
+    }, 6_000);
+
+    it("aLateReplyIsNotBilledToTheNextStep", async () => {
+      const counters = sessionCounters();
+      const late: (() => void)[] = [];
+      let calls = 0;
+      const driver = {
+        ...fakeDriver({
+          evaluate,
+          interact: async () => undefined,
+          metrics: counters.read,
+        }),
+        // The first request outlives its step; the later ones answer at once.
+        choose: () => {
+          calls += 1;
+          if (calls > 1) {
+            // The stalled request answers while the next step is at the model.
+            if (calls === 2) late[0]?.();
+            counters.spend({ totalPromptTokens: 100 });
+            return Promise.resolve({ action: "click", index: 0, value: "" });
+          }
+          return new Promise((resolve) => {
+            late.push(() => {
+              counters.spend({ totalPromptTokens: 7_000 });
+              resolve({ action: "click", index: 0, value: "" });
+            });
+          });
+        },
+      };
+      const { exec } = await buildReal(driver as FakeDriver, {
+        act: { resolver: "compact" },
+        model: USAGE_MODEL,
+      });
+      const act = (timeoutMs: number) =>
+        exec.execute(webExecutor.actions.act({ instruction: "Save it", timeoutMs }), ctx());
+      const prompt = (outcome: Awaited<ReturnType<typeof act>>) =>
+        (outcome.llm ?? []).map((record) => record.promptTokens);
+
+      expect((await act(200)).status).toBe("timeout");
+      // The late 7,000 tokens are not this step's: the step reports no
+      // measurement rather than a wrong one.
+      expect(prompt(await act(5_000))).toEqual([]);
+      // With nothing outstanding, a step is billed its own request again.
+      expect(prompt(await act(5_000))).toEqual([100]);
+    }, 10_000);
+
+    it("aHandoffToStagehandGetsOnlyTheTimeThatIsLeft", async () => {
+      const { exec, handedOff } = await compact(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        return { action: "other", index: 0, value: "" };
+      });
+      await exec.execute(
+        webExecutor.actions.act({ instruction: "Save it", timeoutMs: 2_000 }),
+        ctx(),
+      );
+      expect(handedOff).toHaveLength(1);
+      expect(handedOff[0]).toBeGreaterThan(0);
+      expect(handedOff[0]).toBeLessThanOrEqual(1_710);
+    }, 5_000);
+
+    // The guards direct click and fill have, asked of the compact path.
+    describe("it guards the browser the way a direct click does", () => {
+      const click = async () => ({ action: "click", index: 0, value: "" });
+      const EXTRACT = webExecutor.actions.extract("the total", {
+        schema: { type: "object", properties: { total: { type: "string" } } },
+        timeoutMs: 200,
+      });
+      const never = () => new Promise<never>(() => undefined);
+
+      async function guarded(overrides: {
+        evaluate?: (expression: string) => Promise<unknown>;
+        interact?: NonNullable<FakeDriver["page"]["interact"]>;
+        choose?: () => Promise<unknown>;
+      }) {
+        const asked: string[] = [];
+        const clicks: string[] = [];
+        const driver = {
+          ...fakeDriver({
+            evaluate: (async (expression: string) => {
+              asked.push(expression);
+              return (overrides.evaluate ?? evaluate)(expression);
+            }) as NonNullable<FakeDriver["page"]["evaluate"]>,
+            interact:
+              overrides.interact ??
+              (async (kind) => {
+                clicks.push(kind);
+              }),
+          }),
+          choose: overrides.choose ?? click,
+        };
+        const built = await buildReal(driver as FakeDriver, { act: { resolver: "compact" } });
+        return { ...built, asked, clicks };
+      }
+      const act = (timeoutMs: number) =>
+        webExecutor.actions.act({ instruction: "Save it", timeoutMs });
+
+      it("aClickStillInFlightAtTheDeadlineRetiresTheBrowser", async () => {
+        const { exec, resource } = await guarded({ interact: never });
+        const outcome = await exec.execute(act(200), ctx());
+        expect(outcome.status).toBe("timeout");
+        expect(outcome.subAction?.failureMessage).toMatch(/timed out after 200ms/);
+        expect(resource.operations?.invalid).toBe(true);
+        // The next step must not run beside the click that is still pending.
+        const next = await exec.execute(act(200), ctx());
+        expect(next.status).not.toBe("completed");
+      }, 5_000);
+
+      it.each([
+        ["the page list", "listed.map", act(200)],
+        ["the claim on the control", "setAttribute(", act(200)],
+        ["the page text for an extract", "opaque", EXTRACT],
+      ])(
+        "%s stillInFlightAtTheDeadlineRetiresTheBrowser",
+        async (_what, part, action) => {
+          const { exec, resource, clicks } = await guarded({
+            evaluate: (expression) => (expression.includes(part) ? never() : evaluate(expression)),
+          });
+          const outcome = await exec.execute(action, ctx());
+          expect(outcome.status).toBe("timeout");
+          expect(resource.operations?.invalid).toBe(true);
+          expect(clicks).toEqual([]);
+        },
+        5_000,
+      );
+
+      it("aModelAnswerIsBilledEvenWhenTheClickAfterItTimesOut", async () => {
+        const counters = sessionCounters();
+        const driver = {
+          ...fakeDriver({ evaluate, interact: never, metrics: counters.read }),
+          choose: async () => {
+            counters.spend(ONE_ACT_COST);
+            return click();
+          },
+        };
+        const { exec } = await buildReal(driver as FakeDriver, {
+          act: { resolver: "compact" },
+          model: USAGE_MODEL,
+        });
+        const outcome = await exec.execute(act(200), ctx());
+        expect(outcome.status).toBe("timeout");
+        expect(outcome.llm).toMatchObject([{ promptTokens: 650, completionTokens: 55 }]);
+      }, 5_000);
+
+      it("aModelThatOutlivesTheStepLeavesTheBrowserUsable: nothing is pending in it", async () => {
+        const { exec, resource } = await guarded({ choose: never });
+        expect((await exec.execute(act(200), ctx())).status).toBe("timeout");
+        expect(resource.operations?.invalid).toBe(false);
+      }, 5_000);
+
+      it("aSlowCleanupAfterTheClickDoesNotRetireTheBrowser", async () => {
+        const { exec, resource } = await guarded({
+          evaluate: (expression) =>
+            expression.includes("removeAttribute(") ? never() : evaluate(expression),
+        });
+        expect((await exec.execute(act(20_000), ctx())).status).toBe("completed");
+        expect(resource.operations?.invalid).toBe(false);
+      }, 6_000);
+
+      it("anAnswerThatArrivesAfterTheInvocationAbortedTouchesNothing", async () => {
+        const controller = new AbortController();
+        let answer: (value: unknown) => void = () => undefined;
+        let asking!: () => void;
+        const atTheModel = new Promise<void>((resolve) => {
+          asking = resolve;
+        });
+        const { exec, asked, clicks } = await guarded({
+          choose: () =>
+            new Promise((resolve) => {
+              answer = resolve;
+              asking();
+            }),
+        });
+        const pending = exec.execute(act(20_000), ctx(controller.signal));
+        await atTheModel;
+        const before = asked.length;
+        controller.abort();
+        expect((await pending).status).toBe("timeout");
+        answer({ action: "click", index: 0, value: "" });
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(clicks).toEqual([]);
+        // Not even the claim, which would mark an element on a page in teardown.
+        expect(asked.slice(before)).toEqual([]);
+      }, 5_000);
+
+      it("aHandoffDecidedAfterTheInvocationAbortedStartsNoStagehandCall", async () => {
+        const controller = new AbortController();
+        let answer: (value: unknown) => void = () => undefined;
+        let asking!: () => void;
+        const atTheModel = new Promise<void>((resolve) => {
+          asking = resolve;
+        });
+        const handedOff: string[] = [];
+        const driver = {
+          ...fakeDriver({
+            evaluate,
+            interact: async () => undefined,
+            act: async (instruction) => {
+              handedOff.push(instruction);
+              return { success: true, message: "", actionDescription: "", actions: [] };
+            },
+          }),
+          choose: () =>
+            new Promise((resolve) => {
+              answer = resolve;
+              asking();
+            }),
+        };
+        const { exec } = await buildReal(driver as FakeDriver, { act: { resolver: "compact" } });
+        const pending = exec.execute(act(20_000), ctx(controller.signal));
+        await atTheModel;
+        controller.abort();
+        expect((await pending).status).toBe("timeout");
+        answer({ action: "other", index: 0, value: "" });
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        expect(handedOff).toEqual([]);
+      }, 5_000);
+
+      it("anAbortMidClickRetiresTheBrowser", async () => {
+        const controller = new AbortController();
+        let entered!: () => void;
+        const clicking = new Promise<void>((resolve) => {
+          entered = resolve;
+        });
+        const { exec, resource } = await guarded({
+          interact: () => {
+            entered();
+            return never();
+          },
+        });
+        const pending = exec.execute(act(20_000), ctx(controller.signal));
+        await clicking;
+        controller.abort();
+        expect((await pending).status).toBe("timeout");
+        expect(resource.operations?.invalid).toBe(true);
+      }, 5_000);
+
+      it("aBrowserErrorIsReducedToACategory: typed or page text never reaches the record", async () => {
+        const { exec } = await guarded({
+          interact: async () => {
+            throw new Error("could not type hunter2 into person@test.example");
+          },
+        });
+        const outcome = await exec.execute(act(2_000), ctx());
+        expect(outcome.status).toBe("failed");
+        expect(outcome.subAction?.failureMessage).toBe("web browser interaction failed");
+        expect(JSON.stringify(outcome)).not.toContain("hunter2");
+      }, 5_000);
+
+      it("theRecordNamesWhatWasDone: the method and the control, never a value", async () => {
+        const { exec } = await guarded({
+          choose: async () => ({ action: "fill", index: 0, value: "hunter2" }),
+          evaluate: async (expression) =>
+            expression.includes("listed.map")
+              ? { controls: [{ ...control, role: "textbox", type: "text" }], unseen: false }
+              : evaluate(expression),
+        });
+        const outcome = await exec.execute(
+          webExecutor.actions.act({ instruction: "Type hunter2 into Save", timeoutMs: 2_000 }),
+          ctx(),
+        );
+        expect(outcome.status).toBe("completed");
+        expect(outcome.subAction?.llm?.actions).toEqual([
+          {
+            method: "fill",
+            arguments: [],
+            selector: "#save",
+            description: "chosen by the compact resolver (model)",
+          },
+        ]);
+      }, 5_000);
+
+      it("aBrowserWithNoOperationGuardIsHandedToStagehand", async () => {
+        const handedOff: string[] = [];
+        const clicks: string[] = [];
+        const driver = {
+          ...fakeDriver({
+            evaluate,
+            interact: async (kind) => {
+              clicks.push(kind);
+            },
+            act: async (instruction) => {
+              handedOff.push(instruction);
+              return { success: true, message: "", actionDescription: "", actions: [] };
+            },
+          }),
+          choose: click,
+        };
+        const { resource } = await createBrowserResource(
+          async () => ({ page: driver as FakeDriver, close: async () => undefined }),
+          { artifactsDir: evidenceDir() },
+        );
+        const { operations: _dropped, ...unguarded } = resource;
+        const exec = await createWebExecutor(
+          { model: "anthropic/claude-test", act: { resolver: "compact" } } as never,
+          createFixedSessionResources({ browser: unguarded as typeof resource }),
+        );
+        const outcome = await exec.execute(act(2_000), ctx());
+        expect(outcome.status).toBe("completed");
+        expect(handedOff).toEqual(["Save it"]);
+        expect(clicks).toEqual([]);
+      }, 5_000);
+    });
+  });
+
+  it("aTextWaitSurvivesTheDocumentBeingReplacedMidWait", async () => {
+    vi.useFakeTimers();
+    try {
+      let asks = 0;
+      const { exec } = await buildReal(
+        fakeDriver({
+          evaluate: async () => {
+            asks += 1;
+            // The wait died with its document; the re-ask lands in the new one.
+            if (asks === 1) throw new Error("-32000 Inspected target navigated or closed");
+            return true;
+          },
+        }),
+      );
+      const pending = exec.execute(
+        webExecutor.actions.waitFor({ textContains: "Saved", timeoutMs: 5_000 }),
+        ctx(),
+      );
+      await vi.advanceTimersByTimeAsync(500);
+      expect((await pending).status).toBe("completed");
+      expect(asks).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("anUnmetGoneWaitIsAPerActionTimeoutNamingTheStillVisibleMatch", async () => {
@@ -7330,6 +7883,99 @@ describe("web executor — settled, overlay-free evidence screenshots", () => {
     }
   });
 
+  it("aGotoReportsTheUrlThePageSettledOnNotTheOneItLoaded", async () => {
+    vi.useFakeTimers();
+    try {
+      const log: string[] = [];
+      let url = "https://app.example/dashboard";
+      let reads = 0;
+      const page = scriptedPage([{}], log);
+      const { exec } = await buildReal(
+        fakeDriver({
+          urlOf: () => url,
+          capture: (expression) => {
+            // The app's auth guard sends the visitor on while the goto is still settling.
+            if (expression.includes("getAnimations") && ++reads === 2)
+              url = "https://app.example/login";
+            return page(expression);
+          },
+          networkQuietMs: () => (reads < 3 ? 0 : 1_000),
+          screenshot: shot(log),
+        }),
+      );
+      const pending = exec.execute(webExecutor.actions.goto("/dashboard"), ctx());
+      await vi.runAllTimersAsync();
+      const outcome = await pending;
+      expect(z.object({ url: z.string() }).parse(outcome.raw).url).toBe(
+        "https://app.example/login",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("aGotoThatRanOutItsWaitDoesNotPayTheSameCapsAgainForItsScreenshot", async () => {
+    vi.useFakeTimers();
+    try {
+      const log: string[] = [];
+      const { exec } = await buildReal(
+        fakeDriver({
+          capture: scriptedPage([{}], log),
+          networkQuietMs: () => 0,
+          screenshot: shot(log),
+        }),
+      );
+      const pending = exec.execute(webExecutor.actions.goto("/team"), ctx());
+      await vi.advanceTimersByTimeAsync(5_200);
+      const outcome = await pending;
+      expect(log.slice(-3)).toEqual(["hide", "screenshot", "restore"]);
+      expect(
+        unsettled(outcome).map(
+          (d) => unsettledDetail.parse((d as { detail?: unknown }).detail).capped,
+        ),
+      ).toEqual([["network"]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("aRequestThePreviousActionStartedHoldsThisOneAndAnOlderOneDoesNot", async () => {
+    vi.useFakeTimers();
+    try {
+      const sinces: (number | undefined)[] = [];
+      const begans: number[] = [];
+      const { exec } = await buildReal(
+        fakeDriver({
+          capture: scriptedPage([{}], []),
+          networkQuietMs: (since?: number) => {
+            sinces.push(since);
+            return 1_000;
+          },
+          networkActionBegan: () => {
+            begans.push(Date.now());
+          },
+          screenshot: shot([]),
+        }),
+      );
+      const step = async () => {
+        const pending = exec.execute(webExecutor.actions.waitFor({ textContains: "x" }), ctx());
+        await vi.advanceTimersByTimeAsync(1_000);
+        await pending;
+      };
+      await step();
+      sinces.length = 0;
+      await step();
+      // The second step still answers for what the first one started.
+      expect(begans).toHaveLength(2);
+      expect(new Set(sinces)).toEqual(new Set([begans[0]]));
+      sinces.length = 0;
+      await step();
+      expect(new Set(sinces)).toEqual(new Set([begans[1]]));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("waitsForTheNetworkToGoQuietBeforeTheScreenshot", async () => {
     vi.useFakeTimers();
     try {
@@ -7346,7 +7992,17 @@ describe("web executor — settled, overlay-free evidence screenshots", () => {
       const pending = exec.execute(webExecutor.actions.goto("/team"), ctx());
       await vi.runAllTimersAsync();
       const outcome = await pending;
-      expect(log).toEqual(["hide", "settle", "settle", "settle", "screenshot", "restore"]);
+      // The goto waits before it reads where it landed; the screenshot then
+      // looks once more under the overlay sheet.
+      expect(log).toEqual([
+        "settle",
+        "settle",
+        "settle",
+        "hide",
+        "settle",
+        "screenshot",
+        "restore",
+      ]);
       expect(unsettled(outcome)).toEqual([]);
     } finally {
       vi.useRealTimers();
@@ -7359,10 +8015,11 @@ describe("web executor — settled, overlay-free evidence screenshots", () => {
       name: "a load",
       states: [{ ready: false }],
       quiet: 1_000,
-      capMs: 1_500,
+      // The action is a goto, which keeps the 5 s a navigation has always had.
+      capMs: 5_000,
       capped: ["ready-state"],
     },
-    { name: "the network", states: [{}], quiet: 0, capMs: 1_500, capped: ["network"] },
+    { name: "the network", states: [{}], quiet: 0, capMs: 5_000, capped: ["network"] },
   ] as const)(
     "capsAWaitForNameThatNeverEndsAndRecordsItAsCapturedAnyway ($name)",
     async ({ states, quiet, capMs, capped }) => {

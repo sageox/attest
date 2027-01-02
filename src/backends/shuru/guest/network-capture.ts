@@ -15,6 +15,8 @@
  * connection.
  */
 
+import { createHash } from "node:crypto";
+
 /**
  * Distinct requests retained for the session. A single real step has fired 168
  * requests, so 2000 fits a real storm whole.
@@ -30,8 +32,43 @@ export const NETWORK_SPAN_CAP = 2000;
  * never arrives (a long poll, a detached child target) would pin every later
  * screenshot to its full settle cap. Ten seconds is past any fetch a screen is
  * still waiting to paint from.
+ *
+ * It applies only when the caller names no span. A caller that asks about the
+ * requests since a given moment has already bounded how old one can be, and
+ * answers for all of them: a step that follows a 12 s wait must not skip,
+ * unreported, a save that began during it.
  */
 export const IN_FLIGHT_HORIZON_MS = 10_000;
+
+/** Past this many pending requests, those older than the horizon are dropped. */
+const HOLDING_PRUNE_ABOVE = 512;
+
+/** Replaced documents remembered, so a late request of theirs is known for what it is. */
+const REPLACED_LOADERS_KEPT = 32;
+
+/**
+ * A request that repeats itself this many times within one action, each sent
+ * after the one before it was answered, is a poll. From then until the page
+ * navigates it no longer holds or resets {@link NetworkRecorder.quietMs}: an
+ * app polling every 200 ms is never quiet, so every screenshot would
+ * otherwise wait out its full settle cap.
+ *
+ * Counted within one action because that is what tells a poll from a refetch.
+ * A poll repeats by itself; a list refetched after each of four clicks is
+ * sent once per action, and every one of those must be waited for.
+ *
+ * Identical means method, full URL and body. Anything looser would ignore real
+ * work: an app that sends every call to one URL (GraphQL, tRPC, JSON-RPC)
+ * differs only in the body. A poll whose query or body changes each time (a
+ * cursor, a timestamp) therefore still counts, and still costs the wait.
+ */
+export const REPEAT_REQUEST_ANSWERS = 3;
+
+/** Streams stay open for the life of the page; nothing on screen waits on them. */
+const STREAM_RESOURCE_TYPES = new Set(["EventSource", "WebSocket"]);
+
+/** Bound on the requests counted per document; past it, new ones just never read as polls. */
+const REPEAT_COUNT_CAP = 512;
 
 /**
  * One completed leg of a followed redirect chain. Chromium reports a followed
@@ -159,6 +196,15 @@ export interface NetworkRecorder {
   /** CDP `Network.loadingFailed` sink. Never throws. */
   loadingFailed(params: unknown, source?: string): void;
   /**
+   * CDP `Network.loadingFinished` sink. Never throws. A request holds
+   * {@link quietMs} until its body has arrived, not just its headers: a page
+   * that gets its headers at once and draws after `response.json()` is still
+   * loading in between.
+   */
+  loadingFinished(params: unknown, source?: string): void;
+  /** CDP `Network.dataReceived` sink. Never throws. Only byte counts are read, never the data. */
+  dataReceived(params: unknown, source?: string): void;
+  /**
    * Records why capture of the page's own session could not be wired. The first
    * reason wins. A child target's failure is not reported here; it shows as the
    * `childTargetsSeen`/`childTargetsSubscribed` gap.
@@ -173,11 +219,27 @@ export interface NetworkRecorder {
    *  not its session could be subscribed. */
   markChildTargetSeen(targetId: string): void;
   /**
+   * CDP `Page.frameNavigated` sink. Never throws. A page restored from the
+   * back/forward cache sends no document request, so this is the only notice
+   * that the main frame now shows another document.
+   */
+  frameNavigated(params: unknown): void;
+  /**
+   * Marks the start of an action: repeats are counted per action, see
+   * {@link REPEAT_REQUEST_ANSWERS}.
+   */
+  actionBegan(): void;
+  /**
    * How long, in ms, no request has been awaiting its response: 0 while one
    * is, `Infinity` before the first request. The web executor waits on it
    * before an evidence screenshot so a capture does not land mid-fetch.
+   *
+   * Streams and polls ({@link REPEAT_REQUEST_ANSWERS}) never count. With
+   * `since` (a timestamp on the recorder's clock), a request that started
+   * before it does not hold the clock at zero: it was in flight before the
+   * action began, so the action's screenshot does not depend on it.
    */
-  quietMs(): number;
+  quietMs(since?: number): number;
   /**
    * The count of document, XHR and fetch requests seen so far. Never reset, so
    * two reads bracket the requests one action caused ({@link requestsSince}).
@@ -375,6 +437,11 @@ export interface NetworkRecorderOptions {
    * control inventory reads it, so a suite without `browser.runOn` leaves it off.
    */
   trackSent?: boolean;
+  /**
+   * The page's current main frame, so the recorder can tell a navigation of
+   * the page from an iframe's. Without it no request reads as one.
+   */
+  mainFrameId?: () => string | undefined;
 }
 
 /** Builds the session's network recorder. Pure: no I/O, no CDP, no listeners. */
@@ -388,6 +455,108 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
   const startedMs = new Map<string, number>();
   /** When a request last started or settled; the quiet clock counts from it. */
   let lastActivityMs = Number.NEGATIVE_INFINITY;
+  /** In-flight requests that count for the quiet clock: key → start and identity. */
+  const holding = new Map<
+    string,
+    {
+      started: number;
+      identity: string | undefined;
+      /** Set at the headers: the declared body size, what has arrived, and which count to trust. */
+      body?: { declared: number; arrived: number; encoded: boolean };
+      method: string | undefined;
+      /** The document that sent it; what a commit keeps is decided by it. */
+      loader: string | undefined;
+      /** Sent by the main frame itself, not by a frame or worker inside it. */
+      main: boolean;
+    }
+  >();
+  /** Identities in flight, to tell a repeat sent after its predecessor answered from a duplicate sent beside it. */
+  const inFlight = new Set<string>();
+  /** Identities that proved to be polls in the current main document. */
+  const polls = new Set<string>();
+  /**
+   * The loader (document) the main frame shows, and the one it has asked for
+   * but not yet committed, with that navigation's document request.
+   *
+   * Nothing of the shown page is forgotten until the new one commits. A
+   * navigation can end without the page leaving (a download, a 204, a
+   * cancel), and the page then still waits on everything it waited on before.
+   */
+  let shownLoader: string | undefined;
+  /**
+   * Documents the main frame showed and then left. Only a request from one of
+   * these is known to be stale. A loader nothing announced is not presumed
+   * so: a commit can go unheard, and that request may be the page on screen.
+   */
+  const replaced = new Set<string>();
+  let navigation: { loader: string; key: string } | undefined;
+  /** Answers per request identity in the current main document; see REPEAT_REQUEST_ANSWERS. */
+  const answers = new Map<string, number>();
+  /**
+   * A digest, so neither a token-bearing URL nor a body outlives its event in
+   * memory, and neither is ever logged. `undefined` when the event did not
+   * carry the body it says the request has (Chromium omits a large one): such
+   * a request cannot be told from a different one, so it is never a poll.
+   */
+  const identityOf = (
+    method: string | undefined,
+    request: { url?: unknown; postData?: unknown; hasPostData?: unknown },
+  ): string | undefined => {
+    if (typeof request.url !== "string") return undefined;
+    const body = typeof request.postData === "string" ? request.postData : undefined;
+    if (body === undefined && request.hasPostData === true) return undefined;
+    return createHash("sha256")
+      .update(`${method ?? "GET"}\n${request.url}\n`)
+      .update(body ?? "")
+      .digest("base64");
+  };
+  /**
+   * The main frame now shows `loader`. What the page before it awaited will
+   * never be drawn, and Chromium reports neither an answer nor a failure for
+   * most of it, so it would hold the new page for the whole in-flight horizon.
+   */
+  const commit = (loader: string): void => {
+    const left = new Set<string>();
+    if (shownLoader !== undefined && shownLoader !== loader) left.add(shownLoader);
+    // Also what the main frame was still waiting on: proof of a document
+    // shown before this one even when its own commit was never heard.
+    for (const held of holding.values())
+      if (held.main && held.loader !== undefined && held.loader !== loader) left.add(held.loader);
+    for (const gone of left) {
+      replaced.add(gone);
+      if (replaced.size > REPLACED_LOADERS_KEPT)
+        replaced.delete(replaced.values().next().value as string);
+    }
+    // A page restored from the back/forward cache is shown again.
+    replaced.delete(loader);
+    shownLoader = loader;
+    if (navigation?.loader === loader) navigation = undefined;
+    for (const [key, held] of holding) if (held.loader !== loader) holding.delete(key);
+    inFlight.clear();
+    answers.clear();
+    polls.clear();
+    droppedStartMs = Number.NEGATIVE_INFINITY;
+  };
+  /**
+   * When the newest pending request dropped to bound memory began. Whether it
+   * ever finished is unknown, so a caller asking about that time is never told
+   * the page is quiet.
+   */
+  let droppedStartMs = Number.NEGATIVE_INFINITY;
+  /** Ends a counted request and moves the quiet clock. No-op for one that never counted. */
+  const settleHeld = (key: string, at: number): void => {
+    const held = holding.get(key);
+    if (held === undefined) return;
+    holding.delete(key);
+    lastActivityMs = at;
+    if (held.identity === undefined) return;
+    inFlight.delete(held.identity);
+    const seen = answers.get(held.identity);
+    if (seen === undefined && answers.size >= REPEAT_COUNT_CAP) return;
+    const count = (seen ?? 0) + 1;
+    answers.set(held.identity, count);
+    if (count >= REPEAT_REQUEST_ANSWERS && polls.size < REPEAT_COUNT_CAP) polls.add(held.identity);
+  };
   /**
    * Tombstones for requests the cap already evicted. Re-admitting one from its
    * own later response would evict a live span to make room and count that too,
@@ -461,6 +630,8 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
       if (oldest !== undefined) {
         spans.delete(oldest);
         startedMs.delete(oldest);
+        // Not dropped from `holding`: the page may still be waiting on it,
+        // however many requests have pushed it out of the log since.
         rememberEvicted(oldest);
         dropped += 1;
       }
@@ -614,8 +785,16 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
       try {
         const p = params as {
           requestId?: unknown;
-          request?: { method?: unknown; url?: unknown; postData?: unknown; headers?: unknown };
+          request?: {
+            method?: unknown;
+            url?: unknown;
+            postData?: unknown;
+            hasPostData?: unknown;
+            headers?: unknown;
+          };
           type?: unknown;
+          frameId?: unknown;
+          loaderId?: unknown;
           redirectResponse?: unknown;
         };
         const requestId = p?.requestId;
@@ -626,8 +805,52 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
         const method = typeof request.method === "string" ? request.method : undefined;
         if (typeof request.url === "string") noteSent(method, request.url, p.type, request);
         const url = typeof request.url === "string" ? redactCapturedUrl(request.url) : "";
-        lastActivityMs = now();
-        startedMs.set(key, lastActivityMs);
+        const startedAt = now();
+        startedMs.set(key, startedAt);
+        const inMainFrame =
+          source === undefined &&
+          typeof p.frameId === "string" &&
+          p.frameId === opts.mainFrameId?.();
+        const loaderId = typeof p.loaderId === "string" ? p.loaderId : undefined;
+        if (inMainFrame && loaderId !== undefined) {
+          // A redirect hop is the same loader again, not another navigation.
+          if (p.type === "Document") {
+            if (loaderId !== shownLoader) navigation = { loader: loaderId, key };
+          } else if (loaderId === navigation?.loader) {
+            // The new document is asking for its own resources, so it has
+            // committed, whether or not `frameNavigated` was heard.
+            commit(loaderId);
+          }
+        }
+        const identity = identityOf(method, request);
+        const stream = typeof p.type === "string" && STREAM_RESOURCE_TYPES.has(p.type);
+        const poll = identity !== undefined && polls.has(identity);
+        // A late request from a document already replaced, whose event was
+        // still on its way here when the page changed.
+        const outgoing = inMainFrame && loaderId !== undefined && replaced.has(loaderId);
+        if (stream || poll || outgoing) holding.delete(key);
+        else {
+          // A duplicate sent while its twin is still in flight (three
+          // components fetching one list) is not a repeat: it answers without
+          // adding to the count.
+          const twin = identity !== undefined && inFlight.has(identity);
+          if (holding.size >= HOLDING_PRUNE_ABOVE) {
+            for (const [heldKey, held] of holding)
+              if (startedAt - held.started >= IN_FLIGHT_HORIZON_MS) {
+                holding.delete(heldKey);
+                droppedStartMs = Math.max(droppedStartMs, held.started);
+              }
+          }
+          holding.set(key, {
+            started: startedAt,
+            identity: twin ? undefined : identity,
+            method,
+            loader: loaderId,
+            main: inMainFrame,
+          });
+          if (identity !== undefined && !twin) inFlight.add(identity);
+          lastActivityMs = startedAt;
+        }
         const existing = spans.get(key);
         if (existing !== undefined) {
           // The same requestId fires again on a redirect hop. Record the leg that
@@ -684,6 +907,7 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
             fromDiskCache?: unknown;
             fromServiceWorker?: unknown;
             headers?: unknown;
+            mimeType?: unknown;
           };
         };
         const requestId = p?.requestId;
@@ -703,9 +927,35 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
           span.fromCache = true;
         }
         const started = startedMs.get(key);
-        lastActivityMs = now();
+        const answeredAt = now();
+        // The body is still to come, and the request holds until it has
+        // arrived. `loadingFinished` alone cannot say so: Chromium never
+        // sends it for a `fetch` whose body the page does not read (one that
+        // only checks `response.ok`). So a body also counts as arrived once
+        // its declared length is in, and one that cannot have a body ends
+        // here. An event stream read with `fetch` declares that it has no
+        // end. Any other body left open is waited for up to the caps and
+        // reported: an endless download and a slow one look the same.
+        const held = holding.get(key);
+        if (held !== undefined) {
+          const declared = Number(headerOf(response.headers, "content-length") ?? Number.NaN);
+          const bodiless =
+            held.method === "HEAD" || span.status === 204 || span.status === 304 || declared === 0;
+          if (response.mimeType === "text/event-stream") {
+            holding.delete(key);
+            if (held.identity !== undefined) inFlight.delete(held.identity);
+          } else if (bodiless) settleHeld(key, answeredAt);
+          else if (Number.isFinite(declared))
+            held.body = {
+              declared,
+              arrived: 0,
+              // The declared length counts compressed bytes; unpacked ones
+              // would reach it long before the body is in.
+              encoded: headerOf(response.headers, "content-encoding") !== undefined,
+            };
+        }
         if (started !== undefined) {
-          span.durationMs = lastActivityMs - started;
+          span.durationMs = answeredAt - started;
           startedMs.delete(key);
         }
         const status = span.status;
@@ -729,13 +979,15 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
         const requestId = p?.requestId;
         if (typeof requestId !== "string" || requestId === "") return;
         const key = keyOf(source, requestId);
+        // Before the log is consulted: a request pushed out of it still holds.
+        settleHeld(key, now());
+        if (navigation?.key === key) navigation = undefined;
         // `loadingFailed` carries no URL; the span has one unless the request
         // itself was never seen.
         const span = ensureSpan(key, requestId, "", source);
         if (span === undefined) return;
         noteSpanSource(source);
         startedMs.delete(key);
-        lastActivityMs = now();
         span.failed = true;
         span.errorText = typeof p.errorText === "string" ? p.errorText : "unknown";
         span.outcome = "failed";
@@ -762,10 +1014,66 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
       childrenSeen.add(targetId);
     },
 
-    quietMs() {
+    dataReceived(params, source) {
+      try {
+        const p = params as {
+          requestId?: unknown;
+          dataLength?: unknown;
+          encodedDataLength?: unknown;
+        };
+        if (typeof p?.requestId !== "string") return;
+        const key = keyOf(source, p.requestId);
+        const body = holding.get(key)?.body;
+        if (body === undefined) return;
+        const bytes = body.encoded ? p.encodedDataLength : p.dataLength;
+        if (typeof bytes === "number" && bytes > 0) body.arrived += bytes;
+        if (body.arrived >= body.declared) settleHeld(key, now());
+      } catch {
+        // Best-effort, as above.
+      }
+    },
+
+    loadingFinished(params, source) {
+      try {
+        const requestId = (params as { requestId?: unknown })?.requestId;
+        if (typeof requestId !== "string" || requestId === "") return;
+        const key = keyOf(source, requestId);
+        settleHeld(key, now());
+        // A document commits before its body is in, so one that finished
+        // without committing (a 204) was never going to replace the page.
+        if (navigation?.key === key) navigation = undefined;
+      } catch {
+        // Best-effort, as above.
+      }
+    },
+
+    frameNavigated(params) {
+      try {
+        const frame = (
+          params as { frame?: { id?: unknown; parentId?: unknown; loaderId?: unknown } }
+        )?.frame;
+        if (frame === undefined || frame.parentId !== undefined) return;
+        if (typeof frame.id !== "string" || frame.id !== opts.mainFrameId?.()) return;
+        if (typeof frame.loaderId !== "string" || frame.loaderId === shownLoader) return;
+        // Also how a page restored from the back/forward cache is noticed: it
+        // commits with no document request of its own.
+        commit(frame.loaderId);
+      } catch {
+        // Best-effort, as above.
+      }
+    },
+
+    actionBegan() {
+      answers.clear();
+    },
+
+    quietMs(since) {
       const at = now();
-      for (const started of startedMs.values()) {
-        if (at - started < IN_FLIGHT_HORIZON_MS) return 0;
+      if (since !== undefined && droppedStartMs >= since) return 0;
+      for (const { started } of holding.values()) {
+        if (since !== undefined) {
+          if (started >= since) return 0;
+        } else if (at - started < IN_FLIGHT_HORIZON_MS) return 0;
       }
       return Math.max(0, at - lastActivityMs);
     },

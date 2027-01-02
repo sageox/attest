@@ -49,6 +49,10 @@
       "types": "./dist/backends/shuru/index.d.ts",
       "import": "./dist/backends/shuru/index.js"
     },
+    "./backends/host": {
+      "types": "./dist/backends/host/index.d.ts",
+      "import": "./dist/backends/host/index.js"
+    },
     "./executors/hyprland": {
       "types": "./dist/executors/hyprland/index.d.ts",
       "import": "./dist/executors/hyprland/index.js"
@@ -79,17 +83,17 @@
   "devDependencies": {
     "@biomejs/biome": "^1.9.4",
     "@types/node": "^22.20.7",
-    "esbuild": "^0.28.2",
     "node-pty": "^1.1.0",
     "playwright": "^1.61.1",
     "vite": "^8.3.4",
     "vitest": "^5.0.3"
   },
   "dependencies": {
-    "@browserbasehq/stagehand": "3.7.4",
+    "@browserbasehq/stagehand": "3.7.5",
     "@cucumber/gherkin": "^43.0.0",
     "@cucumber/messages": "^35.0.0",
     "@xterm/headless": "^6.0.0",
+    "esbuild": "^0.28.2",
     "tough-cookie": "^6.1.0",
     "typescript": "^6.0.3",
     "yaml": "^2.9.0",
