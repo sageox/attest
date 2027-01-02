@@ -33,6 +33,10 @@ import type { SessionFile } from "../../../src/index.js";
 import { importSpecifiers } from "../../helpers/source-scan.js";
 import { makeManifest } from "../../runtime/harness.js";
 
+// The pack tests rebuild `dist/` in another worker. A bundle that reads a
+// half-written module fails, and staging then copies, as it should.
+const DIST_MAY_BE_REBUILDING = { retry: 2 };
+
 const cleanup: Array<() => void> = [];
 let sharedStagingRoot: string | undefined;
 
@@ -780,7 +784,7 @@ describe("staging Attest's own runtime as a few bundled files", () => {
     return bare;
   }
 
-  it("stagesAHandfulOfFilesAtTheEntryPathsTheAdapterAndTheAliasUse", () => {
+  it("stagesAHandfulOfFilesAtTheEntryPathsTheAdapterAndTheAliasUse", DIST_MAY_BE_REBUILDING, () => {
     const { runtimeDir } = stage();
     const files = runtimeFiles(runtimeDir);
     expect(files).toContain("backends/shuru/guest/daemon-entry.js");
@@ -790,7 +794,7 @@ describe("staging Attest's own runtime as a few bundled files", () => {
     expect(files.length).toBeLessThan(40);
   });
 
-  it("keepsOneCopyOfEveryModuleForTheDaemonAndThePublicEntry", () => {
+  it("keepsOneCopyOfEveryModuleForTheDaemonAndThePublicEntry", DIST_MAY_BE_REBUILDING, () => {
     const { runtimeDir } = stage();
     const defining = runtimeFiles(runtimeDir).filter((file) =>
       /\b(class MissingSessionResourceError|MissingSessionResourceError = class)\b/.test(
