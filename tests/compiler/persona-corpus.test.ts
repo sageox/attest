@@ -1,6 +1,6 @@
 // ADR-003: personas come from the project's configured `personas` corpus; the
 // framework embeds no persona table.
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -46,6 +46,25 @@ describe("personas load from the project corpus (ADR-003)", () => {
     const step = must(corpus.features[0]?.artifact.scenarios[0]?.steps[0]);
     expect(step.persona).toBe("soren");
     expect(step.stepText).toBe("Soren registers for an account");
+  });
+
+  it("compiles a corpus with the line endings Git gives a Windows checkout", () => {
+    const dir = mkdtempSync(join(tmpdir(), "attest-crlf-"));
+    try {
+      cpSync(resolve(FIXTURES, "compiler-corpus-personas-alt"), dir, { recursive: true });
+      for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+        if (!entry.isFile()) continue;
+        const file = join(entry.parentPath, entry.name);
+        writeFileSync(file, readFileSync(file, "utf8").replace(/\r?\n/g, "\r\n"));
+      }
+      const steps = (corpusDir: string) =>
+        compileCorpus(configFor(corpusDir)).features.map((feature) =>
+          feature.artifact.scenarios.map((scenario) => scenario.steps),
+        );
+      expect(steps(dir)).toEqual(steps("compiler-corpus-personas-alt"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("rejects a step naming a persona absent from the corpus, naming the step and valid keys", () => {

@@ -34,6 +34,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runs): `envelope.diagnosticsShared: n` stands for the first `n` entries of the
   operation's `diagnostics`. Older journals still read.
 
+### Fixed
+
+- **A project checked out on Windows compiles.** `personas.md` with Windows line endings was refused with
+  `must open with a "---" frontmatter fence`.
+
 ## [0.5.4] - 2027-01-01
 
 ### Changed
