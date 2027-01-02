@@ -70,6 +70,7 @@ import type {
   WarmupPlan,
 } from "../index.js";
 import {
+  type RunLabels,
   capturePublicationCorpusKey,
   captureRunAdmission,
   exportFrozenRun,
@@ -204,6 +205,8 @@ export interface CommandOptions {
   out?: string;
   /** pack `--remove`: delete the run directory once the pack matches it. */
   remove?: boolean;
+  /** exec, export `--run-title`, `--run-tag`, `--run-device`, `--run-device-name`. */
+  runLabels?: RunLabels;
   /** export `--allow-incomplete`: export a run that never wrote its report. */
   allowIncomplete?: boolean;
   /**
@@ -776,6 +779,14 @@ export async function execCommand(cliOpts: CommandOptions): Promise<number> {
   // baseline is read here, once, so a malformed file stops the run before any
   // session starts rather than after it (ADR-009 D7).
   const judgeDeviceRun = (devicePlanFromWebConfig(webConfigOf(registry))?.runOn.length ?? 0) > 0;
+  // Such a run names a device per outcome, so export refuses a run-wide one. Said
+  // here, or every scenario runs first and the admitted label blocks each export.
+  if (judgeDeviceRun && opts.runLabels?.device !== undefined) {
+    opts.stderr(
+      "attest exec: --run-device names one device for the whole run, but this suite sets browser.runOn and records a device per outcome; drop --run-device\n",
+    );
+    return EXIT.INFRA;
+  }
   let deviceBaseline: BaselineFile | undefined;
   let deviceBaselinePath: string | null = null;
   if (judgeDeviceRun) {
@@ -982,6 +993,7 @@ export async function execCommand(cliOpts: CommandOptions): Promise<number> {
               featuresDir: tree.compiler.featuresDir,
             }),
             firstParentReferences: config.publication?.firstParentReferences,
+            ...(opts.runLabels === undefined ? {} : { labels: opts.runLabels }),
           });
           writeCorpusSnapshotFile(
             runsRoot,
@@ -1277,6 +1289,7 @@ export async function exportCommand(opts: CommandOptions): Promise<number> {
       runDir,
       outDir: resolve(opts.cwd, opts.out),
       ...(opts.allowIncomplete === true ? { allowIncomplete: true } : {}),
+      ...(opts.runLabels === undefined ? {} : { labels: opts.runLabels }),
     });
   } catch (err) {
     opts.stderr(`attest export: ${(err as Error).message}\n`);

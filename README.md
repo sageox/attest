@@ -72,6 +72,13 @@ An executor is what a step drives. These are the most used; each links to its gu
 | [`screen`](docs/guides/rendered-screens.md) | Emails and terminal output drawn as screenshots | Built in |
 | [`judge`](docs/guides/semantic-judgment.md) | Text scored by a language model against a threshold you set | Built in |
 
+**Executor packages** drive one platform or device, each from its own repository:
+
+| Package | What it drives | Status |
+|---|---|---|
+| [`attest-exec-ios-simulator`](https://github.com/sageox/attest-exec-ios-simulator) | An app on an iOS Simulator, on a Mac | Build from source |
+| [`attest-exec-physical-iphone`](https://github.com/sageox/attest-exec-physical-iphone) | A real iPhone or iPad, through a Mac | Early: build from source, no screenshots in reports yet |
+
 **[See more…](docs/guides/runner-catalog.md)**: the full catalog, community packages, and [every package on npm](https://www.npmjs.com/search?q=keywords%3Aattest-executor). Building one? Read [Writing a custom executor](docs/guides/writing-runners.md).
 
 ## Getting started

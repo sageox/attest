@@ -22,6 +22,15 @@ Ship with `@sageox/attest`; register them like any other executor.
 
 **Built in or a package?** Generic surfaces (web, CLI, terminal, REST, screen) live in core. Specific platforms, devices and vendors ship as executor packages. The exception: a first-party platform executor may ship inside the package behind its own entry point until a per-package release path exists.
 
+## SageOx executor packages
+
+Each lives in its own repository and is built from source for now: none is on npm yet.
+
+| Package | What it drives | Needs |
+|---|---|---|
+| [`attest-exec-ios-simulator`](https://github.com/sageox/attest-exec-ios-simulator) | An app on an iOS Simulator: launch, tap, type, swipe, wait, with a screenshot per action | A Mac with Xcode and [AXe](https://github.com/cameroncooke/AXe) |
+| [`attest-exec-physical-iphone`](https://github.com/sageox/attest-exec-physical-iphone) | A real iPhone or iPad. Early: not proven end to end from a session VM, and reports carry no screenshots yet | A Mac with [iphone-control](https://github.com/Derrors/iphone-control) |
+
 ## Community executors
 
 An executor can ship as an npm package. A project installs it and registers

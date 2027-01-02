@@ -9,6 +9,7 @@ import { pathSegmentSchema } from "../contracts/json.js";
 import { assertRunIdSegment } from "../events/run-dir.js";
 import { writeRunFileAtomic } from "../events/run-file.js";
 import { ATTEST_VERSION, ENGINE_NAME } from "../version.js";
+import { type RunLabels, runLabelsSchema } from "./labels.js";
 
 export const RUN_ADMISSION_FILENAME = "run-admission.json";
 export const RUN_ADMISSION_VERSION = 1;
@@ -53,6 +54,8 @@ const admissionShape = {
   runId: pathSegmentSchema,
   startedAt: z.iso.datetime(),
   corpusKey: z.string().min(1),
+  /** What the person who started the run called it. Absent when they said nothing. */
+  labels: runLabelsSchema.optional(),
 };
 
 // Consumers attribute a move by walking this list from the run's own commit,
@@ -357,6 +360,7 @@ export function captureRunAdmission(opts: {
    * reference. Absent, the history is shas only.
    */
   firstParentReferences?: RegExp;
+  labels?: RunLabels;
 }): RunAdmission {
   // Checked before Git is probed, so a bad pattern fails every run alike.
   const references =
@@ -381,6 +385,7 @@ export function captureRunAdmission(opts: {
     git: { branch, commitSha, dirty, ...(firstParent === null ? {} : { firstParent }) },
     startedAt: opts.startedAt,
     corpusKey: opts.corpusKey,
+    ...(opts.labels === undefined ? {} : { labels: opts.labels }),
   };
 }
 

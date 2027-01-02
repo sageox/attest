@@ -20,6 +20,7 @@ import { initCommand } from "./cli/init.js";
 import { parseRerunOutcomes } from "./cli/rerun.js";
 import { parseSessionCap } from "./cli/sessions.js";
 import { terminalSafe } from "./cli/terminal-text.js";
+import { type RunLabels, parseRunLabels } from "./publication/index.js";
 
 // Read at runtime so `--version` has one source. dist/cli.js sits one
 // directory below package.json.
@@ -42,8 +43,9 @@ Usage:
   attest init [dir]
   attest exec [<feature>|<glob>|<dir>]... [--tag <tag>]... [--scenario <name>]...
               [--suite <name>] [--rerun <run>] [--export <dir>] [--json]
+              [--run-title <text>] [--run-tag <tag>]... [--run-device <slug>]
   attest report [run]
-  attest export <run> --out <dir>
+  attest export <run> --out <dir> [--run-title <text>] [--run-tag <tag>]...
   attest pack <run> [--out <file>] [--remove]
   attest unpack <file> [--out <dir>]
   attest baseline [run]
@@ -128,6 +130,17 @@ Options:
                       restore the run under.
   --remove            pack: delete the run directory once the pack has been
                       read back and matches it.
+  --run-title <text>  exec, export: name the run, for whoever reads the export.
+  --run-tag <tag>     exec, export: tag the whole run, such as nightly or
+                      official (repeatable; stored lowercase). Unrelated to
+                      --tag, which selects scenarios. Tags given to export
+                      add to the ones the run was started with.
+  --run-device <slug> exec, export: what the whole run ran on, such as linux,
+                      windows or macos. Runs of one suite on different devices
+                      share their scenarios' history and compare side by side.
+  --run-device-name <text>
+                      exec, export: the device as a person reads it, such as
+                      "Omarchy 4.6.0". Needs --run-device on exec.
   --allow-incomplete  export: export a run that never wrote run-report.json.
   --dry-run           exec: simulate web scenarios instead of driving the real
                       browser (deterministic outcomes, no model, no network).
@@ -188,6 +201,8 @@ const POSITIONAL_OPERANDS: Record<string, number> = {
   exec: Number.POSITIVE_INFINITY,
 };
 
+const RUN_LABEL_OPTIONS = ["run-title", "run-tag", "run-device", "run-device-name"] as const;
+
 /**
  * The options each command reads. One parseArgs table serves every command, so
  * without this a flag on the wrong command (`attest compile --tag smoke`)
@@ -217,9 +232,10 @@ const COMMAND_OPTIONS: Record<string, ReadonlySet<string>> = {
     "export",
     "json",
     "quiet",
+    ...RUN_LABEL_OPTIONS,
   ]),
   report: new Set(["app", "runs-root", "open", "no-html"]),
-  export: new Set(["app", "runs-root", "out", "allow-incomplete"]),
+  export: new Set(["app", "runs-root", "out", "allow-incomplete", ...RUN_LABEL_OPTIONS]),
   pack: new Set(["app", "runs-root", "out", "remove"]),
   unpack: new Set(["out"]),
   prune: new Set(["app"]),
@@ -299,6 +315,10 @@ export async function main(argv: string[]): Promise<number> {
     out?: string;
     remove?: boolean;
     "allow-incomplete"?: boolean;
+    "run-title"?: string;
+    "run-tag"?: string[];
+    "run-device"?: string;
+    "run-device-name"?: string;
     version?: boolean;
     help?: boolean;
   };
@@ -334,6 +354,10 @@ export async function main(argv: string[]): Promise<number> {
         out: { type: "string" },
         remove: { type: "boolean" },
         "allow-incomplete": { type: "boolean" },
+        "run-title": { type: "string" },
+        "run-tag": { type: "string", multiple: true },
+        "run-device": { type: "string" },
+        "run-device-name": { type: "string" },
         version: { type: "boolean", short: "v" },
         help: { type: "boolean", short: "h" },
       },
@@ -452,6 +476,33 @@ export async function main(argv: string[]): Promise<number> {
     );
     return EXIT.USAGE;
   }
+  let runLabels: RunLabels | undefined;
+  if (RUN_LABEL_OPTIONS.some((option) => values[option] !== undefined)) {
+    // On export the run may already carry its device; on exec nothing else could.
+    if (
+      command === "exec" &&
+      values["run-device-name"] !== undefined &&
+      values["run-device"] === undefined
+    ) {
+      writeErr("attest: --run-device-name describes --run-device, which is not set\n");
+      return EXIT.USAGE;
+    }
+    try {
+      // Checked before anything runs: a bad tag must not surface at export,
+      // after an hour of scenarios.
+      runLabels = parseRunLabels({
+        ...(values["run-title"] !== undefined ? { title: values["run-title"] } : {}),
+        ...(values["run-tag"] !== undefined ? { tags: values["run-tag"] } : {}),
+        ...(values["run-device"] !== undefined ? { device: values["run-device"] } : {}),
+        ...(values["run-device-name"] !== undefined
+          ? { deviceName: values["run-device-name"] }
+          : {}),
+      });
+    } catch (err) {
+      writeErr(`attest: ${(err as Error).message}\n`);
+      return EXIT.USAGE;
+    }
+  }
   // Digits only: coercing `--serve-port 80x0` to 80 would bind a port nobody
   // asked for.
   let servePort: number | undefined;
@@ -499,6 +550,7 @@ export async function main(argv: string[]): Promise<number> {
     ...(values.quiet === true ? { quiet: true } : {}),
     ...(values.out !== undefined ? { out: values.out } : {}),
     ...(values.remove === true ? { remove: true } : {}),
+    ...(runLabels !== undefined ? { runLabels } : {}),
     ...(values["allow-incomplete"] === true ? { allowIncomplete: true } : {}),
     // Passed through verbatim; exec resolves the scopes against cwd.
     ...(command === "exec" && positionals.length > 1 ? { scopes: positionals.slice(1) } : {}),

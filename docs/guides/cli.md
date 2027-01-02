@@ -366,6 +366,7 @@ Writes a run as a publication package: `run.json`, the static report and the run
 - **`<run>` is a run id or a run directory.** As with `report`, a directory needs no project.
 - **`--out <dir>` must be empty or absent.** Export never deletes or merges into files already there.
 - **`--allow-incomplete`** exports a run that never wrote `run-report.json`, from its journal. Only use it once nothing is still writing to that run.
+- **`--run-tag`, `--run-title`, `--run-device`, `--run-device-name`** [label the run](publishing.md#name-and-tag-a-run). Tags add to the ones given to `exec`; the others replace them.
 - **Exit 0** when the package is written; **exit 2** with the reason otherwise.
 
 ## `attest pack` and `attest unpack`
@@ -472,6 +473,10 @@ A custom backend may also write its own captured output wherever its configurati
 | `--runs-root <dir>` | `baseline` | Where to find `[run]`, as for `exec` |
 | `--out <dir>` | `export` | Where the package goes; must be empty or absent |
 | `--allow-incomplete` | `export` | Export a run that never wrote its report |
+| `--run-title <text>` | `exec`, `export` | Name the run, in one line of at most 120 characters |
+| `--run-tag <tag>` | `exec`, `export` | Tag the whole run, such as `nightly`. Repeatable, at most 20. Not `--tag`, which selects scenarios |
+| `--run-device <slug>` | `exec`, `export` | What the whole run ran on: `macos`, `windows`, `linux`, `android`, `iphone` |
+| `--run-device-name <text>` | `exec`, `export` | The same for a person to read, such as `Omarchy 4.6.0`. On `exec` it needs `--run-device` |
 | `-v`, `--version` | | Print the installed version |
 | `-h`, `--help` | | Print usage |
 
