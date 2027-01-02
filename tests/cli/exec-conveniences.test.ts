@@ -1172,6 +1172,28 @@ describe.concurrent("older runs are packed on their own", () => {
     120_000,
   );
 
+  it(
+    "packOldWithoutAnyCountLeavesTheNewestFive",
+    () =>
+      withProject("green", async ({ dir, runId }) => {
+        const first = ageRun(dir, runId);
+        const day = 24 * 60 * 60 * 1000;
+        for (let age = 2; age <= 6; age++) {
+          const copy = `${first}-${age}`;
+          cpSync(first, copy, { recursive: true });
+          const then = new Date(Date.now() - age * day);
+          for (const path of [join(copy, "run-report.json"), copy]) utimesSync(path, then, then);
+        }
+        const packed = await runCli(dir, ["pack", "--old"]);
+        expect(packed.status, packed.stderr).toBe(0);
+        expect(runDirs(dir).sort()).toEqual(
+          [runId, ...[2, 3, 4, 5].map((age) => `${runId}-${age}`)].sort(),
+        );
+        expect(existsSync(`${first}-6.attestpack`)).toBe(true);
+      }),
+    120_000,
+  );
+
   it("packOldRefusesOptionsThatMeanOneRun", async () => {
     for (const [args, reason] of [
       [["pack", "--old", "run_x"], "pack --old takes only"],

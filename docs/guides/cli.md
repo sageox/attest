@@ -371,7 +371,7 @@ Writes a run as a publication package: `run.json`, the static report and the run
 
 ## `attest pack` and `attest unpack`
 
-Old runs take little space without you doing anything. When `exec` ends, runs older than the newest two are packed in the background, each into one `<runId>.attestpack`. Name a packed run to any command and it is unpacked first.
+Old runs take little space without you doing anything. When `exec` ends, runs older than the newest five are packed in the background, each into one `<runId>.attestpack`. Name a packed run to any command and it is unpacked first.
 
 ```bash
 npx --no-install attest report run_…          # opens a packed run like any other
@@ -382,10 +382,11 @@ npx --no-install attest unpack .attest/runs/run_….attestpack
 
 | 47 real runs from four projects | Before | After |
 |---|---|---|
-| The 39 older runs, packed | 296 MB | 30 MB |
-| Everything, newest two of each project left as files | 353 MB | 87 MB |
+| The 27 older runs, packed | 178 MB | 17 MB |
+| Everything, newest five of each project left as files | 372 MB | 212 MB |
+| Everything, with `plainRuns: 2` | 372 MB | 91 MB |
 
-- **Keep more runs as plain files:** set `evidence.plainRuns` in the app config to a number, or to `"all"` to turn packing off.
+- **Change how many stay plain files:** set `evidence.plainRuns` in the app config. A lower number saves more disk; `"all"` turns packing off.
 - **Reading files directly:** a script or agent that opens `.attest/runs/<runId>/…` itself must run `attest unpack` first if the run is packed.
 - **Each run stands alone.** A pack never refers to another run, so you can copy or delete any of them.
 - **Left alone:** a run a command opened in the last hour, and an unfinished run until it has been silent for a day.

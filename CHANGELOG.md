@@ -18,10 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Older runs are packed automatically.** After an `exec`, runs past the newest
-  two are packed in the background, each on its own, and every command that
-  takes a run opens a packed one by id. 47 real runs went from 353 to 87 MB.
+  five are packed in the background, each on its own, and every command that
+  takes a run opens a packed one by id. 47 real runs went from 372 to 212 MB,
+  and the 27 packed ones from 178 to 17 MB.
   Scripts that read an older run's files directly must run `attest unpack`
-  first. Set `evidence.plainRuns` to keep more, or to `"all"` to turn this off.
+  first. Set `evidence.plainRuns` to change how many stay files, or to
+  `"all"` to turn this off.
 - **Exports and uploads are smaller.** Equal screenshots in a run share one file,
   which report links and `screens.json` both name. Screenshots in 45 real
   exports went from 226 to 159 MB. A script that builds an evidence path itself

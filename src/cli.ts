@@ -141,7 +141,7 @@ Options:
                       each once its pack matches. exec does this by itself in
                       the background (evidence.plainRuns).
   --keep <n>          pack --old: how many of the newest runs to leave as they
-                      are (default evidence.plainRuns, else 2).
+                      are (default evidence.plainRuns, else 5).
   --run-title <text>  exec, export: name the run, for whoever reads the export.
   --run-tag <tag>     exec, export: tag the whole run, such as nightly or
                       official (repeatable; stored lowercase). Unrelated to

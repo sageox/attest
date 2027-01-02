@@ -136,10 +136,11 @@ import { terminalSafeJson } from "./terminal-text.js";
 export const SYSTEM_UNDER_TEST_LOG_FILENAME = "system-under-test.log";
 
 /**
- * Runs that stay plain files when `evidence.plainRuns` is not set: the newest and
- * the one to compare it with. On four real projects, 5 held twice the disk of 2.
+ * Runs that stay plain files when `evidence.plainRuns` is not set. Recent runs are
+ * the ones people browse and compare by hand, so this favors them over disk: on
+ * four real projects, 5 held about twice the disk of 2.
  */
-const DEFAULT_PLAIN_RUNS = 2;
+const DEFAULT_PLAIN_RUNS = 5;
 
 /**
  * Stable, documented process exit codes, so a script can tell a scenario
