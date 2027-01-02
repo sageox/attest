@@ -15,10 +15,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   discardSharedStaging,
   discardStagedSessions,
-  macAclListingGrantsWrite,
   stageSession,
   stagingBaseFor,
 } from "../../../src/backends/shuru/staging.js";
+import { macAclListingGrantsWrite } from "../../../src/runtime/mac-acl.js";
 
 /**
  * Whoever can rename entries in the staging base can swap in their own runtime

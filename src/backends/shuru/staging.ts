@@ -38,6 +38,7 @@ import {
   executorPackagesDigest,
 } from "../../runtime/executor-packages.js";
 import { FRAMEWORK_PACKAGE } from "../../runtime/framework-package.js";
+import { macAclGrantsWrite } from "../../runtime/mac-acl.js";
 import {
   type ClosureEdge,
   type PackageInstance,
@@ -1271,28 +1272,6 @@ function assertTrustedStagingBase(base: string): void {
       }
     }
   }
-}
-
-/** Write-class rights in a macOS ACL entry (`ls -le` vocabulary). */
-const MAC_ACL_WRITE =
-  /\b(write|append|add_file|add_subdirectory|delete|delete_child|writeattr|writeextattr|writesecurity|chown)\b/;
-
-/**
- * Read through `/bin/ls -lde`: Node has no ACL API. A deny entry (macOS homes
- * carry "everyone deny delete") is not a grant. A principal may hold spaces
- * (`group:CORP\\Domain Users`), so it is not matched as one word.
- */
-function macAclGrantsWrite(path: string): boolean {
-  return macAclListingGrantsWrite(execFileSync("/bin/ls", ["-lde", path], { encoding: "utf8" }));
-}
-
-export function macAclListingGrantsWrite(listing: string): boolean {
-  // The rights are the last word of an entry and hold no space, so a name
-  // such as `group:Read and write` is never read as a right.
-  return listing.split("\n").some((line) => {
-    const rights = /^\s*\d+: .+ (?:inherited )?allow (\S+)\s*$/.exec(line)?.[1];
-    return rights !== undefined && MAC_ACL_WRITE.test(rights);
-  });
 }
 
 function runRootOwnerAlive(name: string): boolean {

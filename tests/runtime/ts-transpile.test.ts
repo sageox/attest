@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -96,4 +97,28 @@ describe("transpileTypeScript", () => {
     expect(transpileTypeScript(SOURCE, "/x/mod.ts")).toContain("export const n = 1;");
     expect(readdirSync(dir)).toEqual([]);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "refuses a cache whose parent others can write to",
+    () => {
+      // Whoever can rename entries there can swap the whole cache directory.
+      mkdirSync(join(home, "attest"));
+      chmodSync(join(home, "attest"), 0o777);
+      expect(transpileTypeScript(SOURCE, "/x/mod.ts")).toContain("export const n = 1;");
+      expect(entries()).toEqual([]);
+    },
+  );
+
+  it.skipIf(process.platform !== "darwin")(
+    "refuses a directory whose mode is 0700 but whose inherited ACL lets others write",
+    () => {
+      execFileSync("/bin/chmod", [
+        "+a",
+        "everyone allow add_file,delete_child,file_inherit,directory_inherit",
+        home,
+      ]);
+      expect(transpileTypeScript(SOURCE, "/x/mod.ts")).toContain("export const n = 1;");
+      expect(entries()).toEqual([]);
+    },
+  );
 });

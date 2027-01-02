@@ -3,10 +3,19 @@
 // output is cached on disk and a warm run never loads the compiler at all.
 
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { extname, isAbsolute, join } from "node:path";
+import { dirname, extname, isAbsolute, join } from "node:path";
+import { macAclGrantsWrite } from "./mac-acl.js";
 
 const require = createRequire(import.meta.url);
 
@@ -53,26 +62,31 @@ function trustedCacheDir(): string | null {
   // The XDG spec: an empty or relative value is ignored. Honoring one would
   // put files this process executes into whatever project it runs in.
   const xdg = process.env.XDG_CACHE_HOME ?? "";
-  const dir = join(
-    isAbsolute(xdg) ? xdg : join(homedir(), ".cache"),
-    "attest",
-    `ts-transpile-v${CACHE_FORMAT}`,
-  );
+  const root = isAbsolute(xdg) ? xdg : join(homedir(), ".cache");
+  const dir = join(root, "attest", `ts-transpile-v${CACHE_FORMAT}`);
   let ok = trusted.get(dir);
   if (ok === undefined) {
     ok = false;
     try {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const info = lstatSync(dir);
-      const uid = process.getuid?.();
+      // The parents too: whoever can rename entries there can swap this one.
+      // Resolved, because `ls` reports a symlink's own ACL, not its target's.
+      const chain = [dir, dirname(dir), root].map((path) => realpathSync(path));
       ok =
-        info.isDirectory() && (uid === undefined || info.uid === uid) && (info.mode & 0o022) === 0;
+        chain.every(ownedAndClosed) &&
+        (process.platform !== "darwin" || !macAclGrantsWrite(...chain));
     } catch {
       // No cache is a slower run, never a failed one.
     }
     trusted.set(dir, ok);
   }
   return ok ? dir : null;
+}
+
+/** False without uids (Windows): ownership cannot be shown, so nothing is cached. */
+function ownedAndClosed(path: string): boolean {
+  const info = statSync(path);
+  return info.isDirectory() && info.uid === process.getuid?.() && (info.mode & 0o022) === 0;
 }
 
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
