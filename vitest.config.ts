@@ -4,6 +4,7 @@ import { configDefaults, defineConfig } from "vitest/config";
 // modules require per-file module isolation; running them in a shared worker
 // either sees already-loaded real modules or poisons subsequent files.
 const ISOLATED_TEST_FILES = [
+  "tests/archive/run-pack.test.ts",
   "tests/backends/shuru/cleanup.test.ts",
   "tests/backends/shuru/exit-release.test.ts",
   "tests/backends/shuru/fake-audio-capture.test.ts",

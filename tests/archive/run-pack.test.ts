@@ -124,9 +124,13 @@ function handmadePack(records: (object | string)[]): string {
     return [length, json];
   });
   const path = join(scratch(), "handmade.attestpack");
+  const params = { [constants.ZSTD_c_checksumFlag]: 1 };
   writeFileSync(
     path,
-    zstdCompressSync(Buffer.concat(frames), { params: { [constants.ZSTD_c_checksumFlag]: 1 } }),
+    Buffer.concat([
+      zstdCompressSync(Buffer.concat(frames), { params }),
+      Buffer.from("attestpack-end\n"),
+    ]),
   );
   return path;
 }
@@ -263,10 +267,10 @@ describe("packing a finished run", () => {
 
   it("refusesAPackClippedAnywhereInItsLastBytesOrCarryingMoreThanItLists", async () => {
     const bytes = readFileSync((await packRun({ runDir: makeRun() })).path);
-    for (const missing of [1, 2, 3, 4]) {
+    for (const missing of [1, 2, 15, 16, 17, 19, 20]) {
       const pack = join(scratch(), "clipped.attestpack");
       writeFileSync(pack, bytes.subarray(0, bytes.length - missing));
-      await expect(unpackRun({ pack })).rejects.toThrow("cannot be read");
+      await expect(unpackRun({ pack })).rejects.toThrow("is incomplete");
     }
     const pack = handmadePack([
       opening(1),

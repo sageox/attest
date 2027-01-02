@@ -8,12 +8,13 @@
  *
  * Stream: `<u32 header length><header JSON><body>` per record. The first record
  * describes the pack, the last one closes it, so a truncated pack is refused
- * instead of restoring fewer files.
+ * instead of restoring fewer files. The file ends with `TRAILER`, uncompressed.
  */
 
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, createWriteStream, constants as fsConstants } from "node:fs";
 import {
+  appendFile,
   copyFile,
   link,
   lstat,
@@ -53,6 +54,12 @@ const MAX_HEADER_BYTES = 64 * 1024;
  * evidence file seen; packing refuses the same size, so every pack unpacks.
  */
 const MAX_FILE_BYTES = 512 * 1024 * 1024;
+
+/**
+ * The last bytes of every complete pack. Node 22 reports no error for a zstd
+ * stream that lost its final bytes, and its checksum with them.
+ */
+const TRAILER = Buffer.from("attestpack-end\n", "latin1");
 
 const count = z.number().int().nonnegative();
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
@@ -126,6 +133,7 @@ export async function packRun(opts: PackRunOptions): Promise<PackRunResult> {
       }),
       createWriteStream(tmp, { flags: "wx" }),
     );
+    await appendFile(tmp, TRAILER);
     // Read back before anything is published or deleted.
     await verifyAgainst(tmp, runDir, files);
     await publish(tmp, out);
@@ -309,7 +317,7 @@ type ReadItem =
 
 /** Every record's contents are checked against its digest before it is yielded. */
 async function* readRecords(pack: string): AsyncGenerator<ReadItem> {
-  const source = createReadStream(pack);
+  const source = createReadStream(pack, { end: (await streamLength(pack)) - 1 });
   const stream = createZstdDecompress({
     params: { [constants.ZSTD_d_windowLogMax]: WINDOW_LOG },
   });
@@ -330,7 +338,7 @@ async function* readRecords(pack: string): AsyncGenerator<ReadItem> {
       if (record.kind === "end") {
         if (record.files !== opening.files || paths.size !== opening.files)
           throw new RunPackError(`${pack} holds ${paths.size} of ${opening.files} files`);
-        // Reading on to the end is what makes zstd check its closing checksum.
+        // Reading on to the end is what makes zstd check its checksum.
         if (!(await take.atEnd()))
           throw new RunPackError(`${pack} has more data after its last file`);
         return;
@@ -361,6 +369,21 @@ async function* readRecords(pack: string): AsyncGenerator<ReadItem> {
     stream.destroy();
     source.destroy();
     await pumped;
+  }
+}
+
+/** Bytes before the trailer; a pack without one is incomplete or something else. */
+async function streamLength(pack: string): Promise<number> {
+  const handle = await open(pack, "r");
+  try {
+    const length = (await handle.stat()).size - TRAILER.length;
+    const tail = Buffer.alloc(TRAILER.length);
+    if (length > 0) await handle.read(tail, 0, tail.length, length);
+    if (!tail.equals(TRAILER))
+      throw new RunPackError(`${pack} is incomplete, or is not a run pack`);
+    return length;
+  } finally {
+    await handle.close();
   }
 }
 
