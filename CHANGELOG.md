@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Run sessions on a real machine.** `hostSessionProvider`, from `@sageox/attest/backends/host`, is the base for
+  an executor that drives something a microVM cannot hold: a Windows desktop, an iOS simulator, a phone. It loads
+  the bundle and installed executor packages, queues sessions for the one device and cleans up; you write
+  `prepare`. It is no sandbox, says so in its capabilities, and is never chosen for you. See
+  [Driving something a microVM cannot hold](docs/guides/writing-runners.md#driving-something-a-microvm-cannot-hold).
 - `web` executor: opt-in `act: { resolver: "compact", plans }`. `act` resolves through one compact closed-choice model request, replays recorded plans with no model call while the recorded control is unchanged, and hands frames, shadow roots and non-click/fill steps to Stagehand. Default behavior is unchanged.
 - `web` executor, same opt-in: a schema'd `extract` on a plain page makes one model request instead of two and reports a missing value as missing instead of the word "null". Pages with frames or shadow roots, and page text over 24,000 characters, still go to Stagehand's `extract`.
 - `attest plans [run]`: records the steps the compact resolver resolved in a finished run into `<acceptanceRoot>/web-act-plans.json`; `readActPlans` loads it for the executor config.
@@ -27,12 +32,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and filter runs. `exportFrozenRun` takes the same as `labels`. No label enters a scenario's identity: runs of
   one suite on macOS, Windows and Linux still line up. See
   [Name and tag a run](docs/guides/publishing.md#name-and-tag-a-run).
-
-- **Run sessions on a real machine.** `hostSessionProvider`, from `@sageox/attest/backends/host`, is the base for
-  an executor that drives something a microVM cannot hold: a Windows desktop, an iOS simulator, a phone. It loads
-  the bundle and installed executor packages, queues sessions for the one device and cleans up; you write
-  `prepare`. It is no sandbox, says so in its capabilities, and is never chosen for you. See
-  [Driving something a microVM cannot hold](docs/guides/writing-runners.md#driving-something-a-microvm-cannot-hold).
 
 ### Changed
 

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -14,6 +14,11 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 // TypeScript sources.
 const attest = join(root, "attest.mjs");
 writeFileSync(attest, "export class MissingSessionResourceError extends Error {}\n");
+mkdirSync(join(root, "backends/host"), { recursive: true });
+writeFileSync(
+  join(root, "backends/host/index.js"),
+  'export const hostSessionProvider = () => "host";\n',
+);
 
 const text = (path: string, content: string) =>
   ({ path, content: { kind: "text", text: content } }) as const;
@@ -33,6 +38,8 @@ const phone: ExecutorPackage = {
     text(
       "index.js",
       `import { MissingSessionResourceError } from "@sageox/attest";
+import { hostSessionProvider } from "@sageox/attest/backends/host";
+export const phoneProvider = () => hostSessionProvider({ name: "phone" });
 export const createPhone = () => ({ id: "phone", error: MissingSessionResourceError });`,
     ),
   ],
@@ -46,7 +53,7 @@ const entry = {
 };
 
 describe("an executor installed from npm", () => {
-  it("loads by name, and every session shares one Attest", async () => {
+  it("loads by name beside its own host provider, and every session shares one Attest", async () => {
     const errorFrom = async (session: string): Promise<unknown> => {
       const source = await stageExecutorPackages(
         [phone],
