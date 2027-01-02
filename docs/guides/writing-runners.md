@@ -664,13 +664,16 @@ in the report, filed as a native screen:
 
 ```ts
 const image = await device.screenshot(); // PNG bytes
-const ref = await resources.evidence.write("after-tap", image, "png", {
+const ref = await resources.evidence.write(`after-tap-${++shots}`, image, "png", {
   label: "After the tap",
   screen: { kind: "native", name: "home" },
 });
 ```
 
-- Return `ref` in the outcome's `evidence`.
+- Return it in the outcome: `evidence: ref ? [ref] : []`. It is `undefined` when
+  the run keeps no diagnostics.
+- A name works once per session, hence the counter (`let shots = 0` in the
+  factory).
 - **Pixels are never masked.** Use a test account and a device with nothing
   personal on it.
 
