@@ -289,6 +289,21 @@ describe.skipIf(!enabled)("what a web step waits for — real Chromium", () => {
     expect(pending(later)).toEqual([]);
   }, 60_000);
 
+  it.each(["click-save-download", "click-save-204"])(
+    "aSaveStillHoldsWhenTheSameClickStartsANavigationThePageNeverMakes (%s)",
+    async (name) => {
+      // The click saves and follows a link that turns out to be a download or a 204: the
+      // page stays, and so does what it was waiting for.
+      expect((await open(name)).status).toBe("completed");
+      const outcome = await press();
+      expect(outcome.status).toBe("completed");
+      expect(page.url()).toContain("/app");
+      expect(await clickContent(outcome)).toBeLessThan(16);
+      expect(pending(outcome)).toEqual([]);
+    },
+    30_000,
+  );
+
   it("aSaveSlowerThanItsStepStillHoldsTheNextStepsScreenshot", async () => {
     expect((await open("click-slow-save")).status).toBe("completed");
     const saved = await press();

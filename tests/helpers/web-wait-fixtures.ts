@@ -49,6 +49,7 @@ function arrive(kind,name,el){
   else if(kind==="slowbody")fetch("/body?first=0&n=1&gap=1000").then(function(r){return r.json()}).then(function(){stamp(name,el,"on")});
   else if(kind==="chunked")fetch("/body?first=1&n=6&gap=200").then(function(r){return r.json()}).then(function(){stamp(name,el,"on")});
   else if(kind==="repost"){el.className="";fetch("/count",{method:"POST",headers:{"content-type":"application/json"},body:'{"op":"increment"}'}).then(function(){stamp(name,el,"on")})}
+  else if(kind==="savedownload"||kind==="save204"){el.className="";get(1200).then(function(){stamp(name,el,"on")});location.href=kind==="save204"?"/nocontent":"/download"}
   else if(kind==="refetch"){el.className="";fetch("/todos").then(function(){stamp(name,el,"on")})}
   else if(kind==="save2400"){el.className="";get(2400).then(function(){stamp(name,el,"on")})}
   else if(kind==="fetch3000")get(3000).then(function(){stamp(name,el,"on")});
@@ -106,6 +107,9 @@ export const SCENARIOS: Record<string, { q: string; click?: true }> = {
   "spa-client-redirect": { q: "redirect=300" },
   // every click refetches the same list with the same request; each one must be waited for
   "click-refetch": { q: "click=refetch", click: true as const },
+  // a save is running when the click also starts a navigation the page never makes
+  "click-save-download": { q: "click=savedownload", click: true as const },
+  "click-save-204": { q: "click=save204", click: true as const },
   // a save slower than one step waits for; the step after it must not photograph the loading state in silence
   "click-slow-save": { q: "click=save2400", click: true as const },
   "mount-gap-150": { q: "load=gap150" },
@@ -185,6 +189,17 @@ export function startWaitFixtures(): Promise<WaitFixtures> {
         res.setHeader("content-type", "application/json");
         res.end("{}");
       }, 350);
+      return;
+    }
+    if (u.pathname === "/nocontent") {
+      res.statusCode = 204;
+      res.end();
+      return;
+    }
+    if (u.pathname === "/download") {
+      res.setHeader("content-type", "text/csv");
+      res.setHeader("content-disposition", 'attachment; filename="report.csv"');
+      res.end("a,b\n1,2\n");
       return;
     }
     if (u.pathname === "/todos") {

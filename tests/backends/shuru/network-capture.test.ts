@@ -900,8 +900,15 @@ describe("ambient network capture — what never holds the quiet clock", () => {
     answer(r, "frame", "https://ads.example/");
     expect(r.quietMs()).toBe(0);
     r.requestWillBeSent(
-      request("nav", "https://app.example/next", { type: "Document", frameId: "main" }),
+      request("nav", "https://app.example/next", {
+        type: "Document",
+        frameId: "main",
+        loaderId: "nav",
+      }),
     );
+    // Still the old page until the new document commits.
+    expect(r.quietMs()).toBe(0);
+    r.frameNavigated({ frame: { id: "main", loaderId: "nav" } });
     answer(r, "nav", "https://app.example/next");
     c.advance(300);
     expect(r.quietMs()).toBe(300);
@@ -1092,7 +1099,12 @@ describe("ambient network capture — what never holds the quiet clock", () => {
     r.requestWillBeSent(
       request("late", "https://app.example/poll", { frameId: "main", loaderId: "old-doc" }),
     );
+    r.frameNavigated({ frame: { id: "main", loaderId: "new-doc" } });
     answer(r, "new-doc", "https://app.example/next");
+    // One more, whose event was still on its way when the page changed.
+    r.requestWillBeSent(
+      request("later", "https://app.example/poll", { frameId: "main", loaderId: "old-doc" }),
+    );
     c.advance(300);
     expect(r.quietMs()).toBe(300);
     // The new document's own request, and an iframe's, still hold it.
@@ -1105,6 +1117,151 @@ describe("ambient network capture — what never holds the quiet clock", () => {
       request("framed", "https://ads.example/x", { frameId: "child", loaderId: "child-doc" }),
     );
     expect(r.quietMs()).toBe(0);
+  });
+
+  it.each([
+    {
+      name: "is canceled or becomes a download",
+      end: (r: ReturnType<typeof createNetworkRecorder>) =>
+        r.loadingFailed({ requestId: "nav", errorText: "net::ERR_ABORTED" }),
+    },
+    {
+      name: "answers 204",
+      end: (r: ReturnType<typeof createNetworkRecorder>) => {
+        r.responseReceived({
+          requestId: "nav",
+          response: { url: "https://app.example/export", status: 204 },
+        });
+        r.loadingFinished({ requestId: "nav" });
+      },
+    },
+    { name: "is still undecided", end: () => undefined },
+  ])("aSaveAlreadyRunningStillHoldsWhenANavigation$name", ({ name, end }) => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now, mainFrameId: () => "main" });
+    const doc = (id: string, url: string) =>
+      request(id, url, { type: "Document", frameId: "main", loaderId: id });
+    r.requestWillBeSent(doc("page", "https://app.example/"));
+    answer(r, "page", "https://app.example/");
+    r.frameNavigated({ frame: { id: "main", loaderId: "page" } });
+    // A poll the page has proved, and a save it is waiting on.
+    const poll = "https://app.example/api/status";
+    for (let i = 0; i < REPEAT_REQUEST_ANSWERS; i++) {
+      r.requestWillBeSent(request(`p${i}`, poll, { frameId: "main", loaderId: "page" }));
+      answer(r, `p${i}`, poll);
+    }
+    r.requestWillBeSent(
+      request("save", "https://app.example/api/save", { frameId: "main", loaderId: "page" }),
+    );
+    r.requestWillBeSent(doc("nav", "https://app.example/export"));
+    end(r);
+    c.advance(400);
+    // The page never left: its save still holds, and its poll is still a poll.
+    expect(r.quietMs()).toBe(0);
+    answer(r, "save", "https://app.example/api/save");
+    // A navigation still under way is itself something to wait for.
+    if (name === "is still undecided") {
+      expect(r.quietMs()).toBe(0);
+      return;
+    }
+    c.advance(300);
+    r.requestWillBeSent(request("p-next", poll, { frameId: "main", loaderId: "page" }));
+    c.advance(50);
+    expect(r.quietMs()).toBe(350);
+  });
+
+  it("aNewDocumentsOwnRequestCommitsItWhenNoFrameEventWasHeard", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now, mainFrameId: () => "main" });
+    const doc = (id: string, url: string) =>
+      request(id, url, { type: "Document", frameId: "main", loaderId: id });
+    r.requestWillBeSent(doc("page", "https://app.example/"));
+    answer(r, "page", "https://app.example/");
+    r.requestWillBeSent(
+      request("orphan", "https://app.example/api/slow", { frameId: "main", loaderId: "page" }),
+    );
+    r.requestWillBeSent(doc("next", "https://app.example/next"));
+    r.responseReceived({
+      requestId: "next",
+      response: { url: "https://app.example/next", status: 200 },
+    });
+    r.requestWillBeSent(
+      request("css", "https://app.example/app.css", { frameId: "main", loaderId: "next" }),
+    );
+    answer(r, "css", "https://app.example/app.css");
+    r.loadingFinished({ requestId: "next" });
+    c.advance(250);
+    expect(r.quietMs()).toBe(250);
+  });
+
+  it("aRequestFromADocumentNeverSeenReplacedIsWaitedForNotPresumedStale", () => {
+    // A commit that went unheard (a frame swapped with its renderer): the
+    // requests of the page now on screen carry a loader nothing announced.
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now, mainFrameId: () => "main" });
+    const doc = (id: string, url: string) =>
+      request(id, url, { type: "Document", frameId: "main", loaderId: id });
+    r.requestWillBeSent(doc("page", "https://app.example/"));
+    answer(r, "page", "https://app.example/");
+    r.frameNavigated({ frame: { id: "main", loaderId: "page" } });
+    c.advance(500);
+    r.requestWillBeSent(
+      request("x", "https://other.example/api", { frameId: "main", loaderId: "unannounced" }),
+    );
+    c.advance(100);
+    expect(r.quietMs()).toBe(0);
+  });
+
+  it("aPendingRequestPushedOutOfTheLogByABurstStillHolds", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now, cap: 4 });
+    r.requestWillBeSent(request("save", "https://app.example/api/save"));
+    for (let i = 0; i < 6; i++) {
+      r.requestWillBeSent(request(`img${i}`, `https://app.example/img/${i}.png`));
+      answer(r, `img${i}`, `https://app.example/img/${i}.png`);
+    }
+    c.advance(400);
+    expect(r.quietMs()).toBe(0);
+    // Its answer still ends the wait, though the log no longer has the request.
+    r.loadingFinished({ requestId: "save" });
+    c.advance(90);
+    expect(r.quietMs()).toBe(90);
+  });
+
+  it("aRequestStartedWithinTheAskedSpanHoldsHoweverLongItHasRun", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    const since = c.now();
+    c.advance(1_000);
+    r.requestWillBeSent(request("export", "https://app.example/api/export"));
+    // The step before this one waited 12 s on something else.
+    c.advance(IN_FLIGHT_HORIZON_MS + 2_000);
+    expect(r.quietMs(since)).toBe(0);
+    // With no span asked for, a request that old is taken for lost, as before.
+    expect(r.quietMs()).toBeGreaterThan(0);
+  });
+
+  it("aNavigationReplacedByAnotherCommitsOnlyTheOneThatArrives", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now, mainFrameId: () => "main" });
+    const doc = (id: string, url: string) =>
+      request(id, url, { type: "Document", frameId: "main", loaderId: id });
+    r.requestWillBeSent(doc("page", "https://app.example/"));
+    answer(r, "page", "https://app.example/");
+    r.frameNavigated({ frame: { id: "main", loaderId: "page" } });
+    r.requestWillBeSent(
+      request("save", "https://app.example/api/save", { frameId: "main", loaderId: "page" }),
+    );
+    r.requestWillBeSent(doc("first", "https://app.example/a"));
+    r.requestWillBeSent(doc("second", "https://app.example/b"));
+    r.loadingFailed({ requestId: "first", errorText: "net::ERR_ABORTED" });
+    // Still on the old page until the second one arrives.
+    expect(r.quietMs()).toBe(0);
+    answer(r, "second", "https://app.example/b");
+    r.frameNavigated({ frame: { id: "main", loaderId: "second" } });
+    c.advance(200);
+    // The old page's save left with it.
+    expect(r.quietMs()).toBe(200);
   });
 
   it("aNavigationThatNeverCommitsLeavesTheStayingDocumentsRequestsCounting", () => {

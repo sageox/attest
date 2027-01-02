@@ -32,8 +32,19 @@ export const NETWORK_SPAN_CAP = 2000;
  * never arrives (a long poll, a detached child target) would pin every later
  * screenshot to its full settle cap. Ten seconds is past any fetch a screen is
  * still waiting to paint from.
+ *
+ * It applies only when the caller names no span. A caller that asks about the
+ * requests since a given moment has already bounded how old one can be, and
+ * answers for all of them: a step that follows a 12 s wait must not skip,
+ * unreported, a save that began during it.
  */
 export const IN_FLIGHT_HORIZON_MS = 10_000;
+
+/** Past this many pending requests, those older than the horizon are dropped. */
+const HOLDING_PRUNE_ABOVE = 512;
+
+/** Replaced documents remembered, so a late request of theirs is known for what it is. */
+const REPLACED_LOADERS_KEPT = 32;
 
 /**
  * A request that repeats itself this many times within one action, each sent
@@ -453,6 +464,10 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
       /** Set at the headers: the declared body size, what has arrived, and which count to trust. */
       body?: { declared: number; arrived: number; encoded: boolean };
       method: string | undefined;
+      /** The document that sent it; what a commit keeps is decided by it. */
+      loader: string | undefined;
+      /** Sent by the main frame itself, not by a frame or worker inside it. */
+      main: boolean;
     }
   >();
   /** Identities in flight, to tell a repeat sent after its predecessor answered from a duplicate sent beside it. */
@@ -460,11 +475,21 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
   /** Identities that proved to be polls in the current main document. */
   const polls = new Set<string>();
   /**
-   * The loader (document) the main frame is navigating to or showing, its
-   * document request, and the loader before it. A main-frame request from any
-   * other loader belongs to a document on its way out: see `requestWillBeSent`.
+   * The loader (document) the main frame shows, and the one it has asked for
+   * but not yet committed, with that navigation's document request.
+   *
+   * Nothing of the shown page is forgotten until the new one commits. A
+   * navigation can end without the page leaving (a download, a 204, a
+   * cancel), and the page then still waits on everything it waited on before.
    */
-  let mainLoader: { id: string; key: string; previous: string | undefined } | undefined;
+  let shownLoader: string | undefined;
+  /**
+   * Documents the main frame showed and then left. Only a request from one of
+   * these is known to be stale. A loader nothing announced is not presumed
+   * so: a commit can go unheard, and that request may be the page on screen.
+   */
+  const replaced = new Set<string>();
+  let navigation: { loader: string; key: string } | undefined;
   /** Answers per request identity in the current main document; see REPEAT_REQUEST_ANSWERS. */
   const answers = new Map<string, number>();
   /**
@@ -485,9 +510,28 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
       .update(body ?? "")
       .digest("base64");
   };
-  /** The main frame shows, or is about to show, another document. */
-  const forgetDocument = (): void => {
-    holding.clear();
+  /**
+   * The main frame now shows `loader`. What the page before it awaited will
+   * never be drawn, and Chromium reports neither an answer nor a failure for
+   * most of it, so it would hold the new page for the whole in-flight horizon.
+   */
+  const commit = (loader: string): void => {
+    const left = new Set<string>();
+    if (shownLoader !== undefined && shownLoader !== loader) left.add(shownLoader);
+    // Also what the main frame was still waiting on: proof of a document
+    // shown before this one even when its own commit was never heard.
+    for (const held of holding.values())
+      if (held.main && held.loader !== undefined && held.loader !== loader) left.add(held.loader);
+    for (const gone of left) {
+      replaced.add(gone);
+      if (replaced.size > REPLACED_LOADERS_KEPT)
+        replaced.delete(replaced.values().next().value as string);
+    }
+    // A page restored from the back/forward cache is shown again.
+    replaced.delete(loader);
+    shownLoader = loader;
+    if (navigation?.loader === loader) navigation = undefined;
+    for (const [key, held] of holding) if (held.loader !== loader) holding.delete(key);
     inFlight.clear();
     answers.clear();
     polls.clear();
@@ -579,7 +623,8 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
       if (oldest !== undefined) {
         spans.delete(oldest);
         startedMs.delete(oldest);
-        holding.delete(oldest);
+        // Not dropped from `holding`: the page may still be waiting on it,
+        // however many requests have pushed it out of the log since.
         rememberEvicted(oldest);
         dropped += 1;
       }
@@ -760,35 +805,39 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
           typeof p.frameId === "string" &&
           p.frameId === opts.mainFrameId?.();
         const loaderId = typeof p.loaderId === "string" ? p.loaderId : undefined;
-        if (inMainFrame && p.type === "Document") {
+        if (inMainFrame && loaderId !== undefined) {
           // A redirect hop is the same loader again, not another navigation.
-          if (loaderId !== undefined && loaderId !== mainLoader?.id)
-            mainLoader = { id: loaderId, key, previous: mainLoader?.id };
-          // The page is navigating: what the old document still awaited will
-          // never be drawn, and Chromium does not always report those requests
-          // as failed, so they would hold the new page's quiet clock at zero.
-          forgetDocument();
+          if (p.type === "Document") {
+            if (loaderId !== shownLoader) navigation = { loader: loaderId, key };
+          } else if (loaderId === navigation?.loader) {
+            // The new document is asking for its own resources, so it has
+            // committed, whether or not `frameNavigated` was heard.
+            commit(loaderId);
+          }
         }
         const identity = identityOf(method, request);
         const stream = typeof p.type === "string" && STREAM_RESOURCE_TYPES.has(p.type);
         const poll = identity !== undefined && polls.has(identity);
-        // Until the new document commits, the old one keeps running: a timer
-        // there can still send a request after the navigation began. It is
-        // torn down with its document, and Chromium reports neither an answer
-        // nor a failure for it, so it would hold the new page for the whole
-        // in-flight horizon.
-        const outgoing =
-          inMainFrame &&
-          loaderId !== undefined &&
-          mainLoader !== undefined &&
-          loaderId !== mainLoader.id;
+        // A late request from a document already replaced, whose event was
+        // still on its way here when the page changed.
+        const outgoing = inMainFrame && loaderId !== undefined && replaced.has(loaderId);
         if (stream || poll || outgoing) holding.delete(key);
         else {
           // A duplicate sent while its twin is still in flight (three
           // components fetching one list) is not a repeat: it answers without
           // adding to the count.
           const twin = identity !== undefined && inFlight.has(identity);
-          holding.set(key, { started: startedAt, identity: twin ? undefined : identity, method });
+          if (holding.size >= HOLDING_PRUNE_ABOVE) {
+            for (const [heldKey, held] of holding)
+              if (startedAt - held.started >= IN_FLIGHT_HORIZON_MS) holding.delete(heldKey);
+          }
+          holding.set(key, {
+            started: startedAt,
+            identity: twin ? undefined : identity,
+            method,
+            loader: loaderId,
+            main: inMainFrame,
+          });
           if (identity !== undefined && !twin) inFlight.add(identity);
           lastActivityMs = startedAt;
         }
@@ -927,13 +976,7 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
         noteSpanSource(source);
         startedMs.delete(key);
         settleHeld(key, now());
-        // A navigation that never commits (a download, a 204, a cancel) leaves
-        // the old document in place, and its requests count again.
-        if (mainLoader?.key === key)
-          mainLoader =
-            mainLoader.previous === undefined
-              ? undefined
-              : { id: mainLoader.previous, key: "", previous: undefined };
+        if (navigation?.key === key) navigation = undefined;
         span.failed = true;
         span.errorText = typeof p.errorText === "string" ? p.errorText : "unknown";
         span.outcome = "failed";
@@ -983,7 +1026,11 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
       try {
         const requestId = (params as { requestId?: unknown })?.requestId;
         if (typeof requestId !== "string" || requestId === "") return;
-        settleHeld(keyOf(source, requestId), now());
+        const key = keyOf(source, requestId);
+        settleHeld(key, now());
+        // A document commits before its body is in, so one that finished
+        // without committing (a 204) was never going to replace the page.
+        if (navigation?.key === key) navigation = undefined;
       } catch {
         // Best-effort, as above.
       }
@@ -996,12 +1043,10 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
         )?.frame;
         if (frame === undefined || frame.parentId !== undefined) return;
         if (typeof frame.id !== "string" || frame.id !== opts.mainFrameId?.()) return;
-        if (typeof frame.loaderId !== "string" || frame.loaderId === mainLoader?.id) return;
-        // Committed without a document request of its own: a page restored
-        // from the back/forward cache. Its requests carry its own loader, and
-        // would otherwise read as the outgoing page's and never be waited for.
-        mainLoader = { id: frame.loaderId, key: "", previous: undefined };
-        forgetDocument();
+        if (typeof frame.loaderId !== "string" || frame.loaderId === shownLoader) return;
+        // Also how a page restored from the back/forward cache is noticed: it
+        // commits with no document request of its own.
+        commit(frame.loaderId);
       } catch {
         // Best-effort, as above.
       }
@@ -1014,8 +1059,9 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
     quietMs(since) {
       const at = now();
       for (const { started } of holding.values()) {
-        if (since !== undefined && started < since) continue;
-        if (at - started < IN_FLIGHT_HORIZON_MS) return 0;
+        if (since !== undefined) {
+          if (started >= since) return 0;
+        } else if (at - started < IN_FLIGHT_HORIZON_MS) return 0;
       }
       return Math.max(0, at - lastActivityMs);
     },
