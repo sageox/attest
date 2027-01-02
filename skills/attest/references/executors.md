@@ -30,6 +30,9 @@ The human guide is
       screens with `createScreenCapturer`; raw text you return is not masked.
 - [ ] A screenshot of a native app passes `screen: { kind: "native", name }`
       with a stable screen name, so the run map groups it.
+- [ ] Evidence stays small: screenshots are attached exactly as captured (no
+      re-encoding, no timestamp drawn in), so Attest can store repeats once;
+      large text is returned once, in `raw` or in `evidence`, not both.
 - [ ] A failure with two possible causes names the harness-side cause first.
 
 ## Checklist: an executor package

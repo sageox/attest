@@ -11,6 +11,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs
 import { dirname, join } from "node:path";
 
 import { type RunEvent, parseRunEvent } from "../contracts/events.js";
+import { encodeJournalLine } from "../contracts/journal-line.js";
 import { assertRunIdSegment } from "./run-dir.js";
 
 export const RUN_EVENTS_FILENAME = "events.jsonl";
@@ -67,7 +68,7 @@ export class RunJournalWriter {
     // write(2) may write fewer bytes than asked and report success. A half-line
     // in the middle of the journal is corruption, not the tolerated torn tail,
     // and readRunJournal would refuse the whole file.
-    const bytes = Buffer.from(`${JSON.stringify(event)}\n`, "utf8");
+    const bytes = Buffer.from(encodeJournalLine(event), "utf8");
     let written = 0;
     while (written < bytes.length) {
       const n = writeSync(this.fd, bytes, written, bytes.length - written);

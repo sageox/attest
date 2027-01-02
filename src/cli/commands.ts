@@ -5,6 +5,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve, win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { SuiteConfig } from "../app/index.js";
+import { packRun, unpackRun } from "../archive/index.js";
 import {
   DEVICE_PROFILE_NAMES,
   type DevicePlan,
@@ -211,6 +212,8 @@ export interface CommandOptions {
   exportDir?: string;
   /** export `--out <dir>`: where the export is written. Must be empty or absent. */
   out?: string;
+  /** pack `--remove`: delete the run directory once the pack matches it. */
+  remove?: boolean;
   /** exec, export `--run-title`, `--run-tag`, `--run-device`, `--run-device-name`. */
   runLabels?: RunLabels;
   /** export `--allow-incomplete`: export a run that never wrote its report. */
@@ -1242,6 +1245,40 @@ function runOperandDirectory(
   return undefined;
 }
 
+/** The run a command names: a run directory needs no project, a run id loads
+ *  the app only to find the runs root. `undefined` after writing the reason. */
+async function resolveNamedRun(
+  opts: CommandOptions,
+  run: string,
+  command: "export" | "pack",
+): Promise<string | undefined> {
+  let runDir = runOperandDirectory(run, opts.cwd, explicitRunsRoot(opts));
+  if (runDir === undefined && explicitRunsRoot(opts) === undefined) {
+    let loaded: LoadedApp;
+    try {
+      loaded = await loadApp(resolveAppPath(opts.cwd, opts.app));
+    } catch (err) {
+      opts.stderr(`attest ${command}: ${(err as Error).message}\n`);
+      opts.stderr(
+        `  ${resolve(opts.cwd, run)} is not a run directory, so "${run}" could only be a run id — and only the project (or --runs-root <dir>) says which runs root to look under.\n`,
+      );
+      return undefined;
+    }
+    runDir = runOperandDirectory(
+      run,
+      opts.cwd,
+      resolveRunsRoot(opts, loaded.registry.config, loaded.appDir),
+    );
+  }
+  if (runDir === undefined) {
+    opts.stderr(
+      `attest ${command}: no run "${run}" — it is neither a run directory nor a run id under the runs root\n`,
+    );
+    return undefined;
+  }
+  return runDir;
+}
+
 /**
  * `attest export <run> --out <dir>`: the same package `exportFrozenRun`
  * writes. Like `report`, a run directory needs no project; a run id loads the
@@ -1253,30 +1290,8 @@ export async function exportCommand(opts: CommandOptions): Promise<number> {
     opts.stderr("attest export: usage: attest export <run> --out <dir> [--allow-incomplete]\n");
     return EXIT.USAGE;
   }
-  let runDir = runOperandDirectory(opts.run, opts.cwd, explicitRunsRoot(opts));
-  if (runDir === undefined && explicitRunsRoot(opts) === undefined) {
-    let loaded: LoadedApp;
-    try {
-      loaded = await loadApp(resolveAppPath(opts.cwd, opts.app));
-    } catch (err) {
-      opts.stderr(`attest export: ${(err as Error).message}\n`);
-      opts.stderr(
-        `  ${resolve(opts.cwd, opts.run)} is not a run directory, so "${opts.run}" could only be a run id — and only the project (or --runs-root <dir>) says which runs root to look under.\n`,
-      );
-      return EXIT.INFRA;
-    }
-    runDir = runOperandDirectory(
-      opts.run,
-      opts.cwd,
-      resolveRunsRoot(opts, loaded.registry.config, loaded.appDir),
-    );
-  }
-  if (runDir === undefined) {
-    opts.stderr(
-      `attest export: no run "${opts.run}" — it is neither a run directory nor a run id under the runs root\n`,
-    );
-    return EXIT.INFRA;
-  }
+  const runDir = await resolveNamedRun(opts, opts.run, "export");
+  if (runDir === undefined) return EXIT.INFRA;
   let exported: Awaited<ReturnType<typeof exportFrozenRun>>;
   try {
     exported = await exportFrozenRun({
@@ -1368,6 +1383,53 @@ export async function baselineCommand(opts: CommandOptions): Promise<number> {
     );
   }
   return EXIT.USAGE;
+}
+
+/** `attest pack <run> [--out <file>] [--remove]`: one small file per finished run. */
+export async function packCommand(opts: CommandOptions): Promise<number> {
+  if (opts.run === undefined) {
+    opts.stderr("attest pack: usage: attest pack <run> [--out <file>] [--remove]\n");
+    return EXIT.USAGE;
+  }
+  const runDir = await resolveNamedRun(opts, opts.run, "pack");
+  if (runDir === undefined) return EXIT.INFRA;
+  try {
+    const packed = await packRun({
+      runDir,
+      ...(opts.out !== undefined ? { out: resolve(opts.cwd, opts.out) } : {}),
+      ...(opts.remove === true ? { remove: true } : {}),
+    });
+    opts.stdout(
+      `pack ${packed.path}: ${packed.files} files, ${megabytes(packed.sourceBytes)} -> ${megabytes(packed.packedBytes)}${opts.remove === true ? ", run directory removed" : ""}\n`,
+    );
+    return EXIT.OK;
+  } catch (err) {
+    opts.stderr(`attest pack: ${(err as Error).message}\n`);
+    return EXIT.INFRA;
+  }
+}
+
+/** `attest unpack <file> [--out <dir>]`: the run directory, ready for `report` and `export`. */
+export async function unpackCommand(opts: CommandOptions): Promise<number> {
+  if (opts.run === undefined) {
+    opts.stderr("attest unpack: usage: attest unpack <file> [--out <dir>]\n");
+    return EXIT.USAGE;
+  }
+  try {
+    const runDir = await unpackRun({
+      pack: resolve(opts.cwd, opts.run),
+      ...(opts.out !== undefined ? { into: resolve(opts.cwd, opts.out) } : {}),
+    });
+    opts.stdout(`unpack ${runDir}\n`);
+    return EXIT.OK;
+  } catch (err) {
+    opts.stderr(`attest unpack: ${(err as Error).message}\n`);
+    return EXIT.INFRA;
+  }
+}
+
+function megabytes(bytes: number): string {
+  return `${(bytes / 1e6).toFixed(2)} MB`;
 }
 
 /**

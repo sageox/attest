@@ -423,6 +423,22 @@ return { status: "completed", raw: { opened: true }, evidence: shot ? [shot] : [
 | `screen` | On a `png` only. `{ kind: "native", name }` places the screenshot in the published run map under `/<name>`; use a stable screen name, never user data. An action that also returns a screenshot of another screen, or of none, is left unplaced. |
 | Result | The ref to return in `evidence`, or `undefined` when nothing landed (diagnostics off, an empty payload). A write the contract refuses throws. |
 
+### Keep evidence small
+
+Evidence is most of what a run leaves on disk. Attest stores identical files of
+4 KB or more once per run, for your executor as well as the built-in ones, as
+long as the bytes match exactly.
+
+| Do | Why |
+|---|---|
+| Attach what `Page.captureScreenshot` or your tool returned, unchanged | Steps should not wait for compression. The run recompresses every PNG after its last scenario, yours included, with identical pixels. |
+| Pass `optimizeForSpeed: true` when you call `Page.captureScreenshot` yourself | Same pixels, less waiting. The larger file is recompressed for you. |
+| Keep timestamps, run ids and counters out of the picture and its metadata | One changed byte makes a second full copy. |
+| Attach a picture when the screen may have changed, not on every poll | The cheapest screenshot is the one not taken. |
+| Use `png` for screens | Only a `png` shows as an image in the report and can carry a `screen`. |
+| Return large text once, in `raw` or in `evidence`, not in both | Each copy is stored. |
+| Measure any new format on screenshots of real apps | Synthetic pages made WebP look 2 to 5 times smaller; on real ones the fast mode saved nothing. |
+
 ## Drawing a screen and reading program status
 
 An executor that drives a terminal should leave a picture and report what the

@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Old runs can be packed into one small file.** `attest pack <run>` writes a
+  finished run as `<run>.attestpack`, and `attest unpack` restores it. Six real
+  runs came out 3 to 137 times smaller. Text returns byte for byte and
+  screenshots with identical pixels. `--remove` deletes the run directory once
+  the pack has been read back and matches.
+
+### Changed
+
+- **Image-heavy screenshots hold up a step for less time.** Web captures use
+  Chromium's fast PNG mode, and the run recompresses the files after its last
+  scenario. Pixels are identical. Inside a sandbox, image-filled 1920x1080
+  screens went from about 480 to 200 ms; ordinary pages take 30 to 55 ms either
+  way. The recompressed files were about 11% larger than before on 18 real
+  screenshots; storing repeats once (below) saves more than that.
+- **Runs take less disk.** Identical evidence files of 4 KB or more are stored
+  once per run and once per export, as hard links; every ref keeps its own path.
+  In a sample of 309 screenshots from four apps this removed 24% of the bytes.
+  Edit a copy of an evidence file, not the file itself: a linked file changes
+  everywhere it appears.
+- **Smaller run records.** `run-report.json` and `corpus-snapshot.json` put each
+  operation or scenario on one line (about a third smaller, same JSON). The
+  event journal writes a response's diagnostics once (43% smaller on the same
+  runs): `envelope.diagnosticsShared: n` stands for the first `n` entries of the
+  operation's `diagnostics`. Older journals still read.
+
 ## [0.5.4] - 2027-01-01
 
 ### Changed

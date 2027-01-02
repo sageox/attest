@@ -655,12 +655,12 @@ describe("the driver handle handed across the launch seam", () => {
 
   function activationPage(activate: () => Promise<unknown>) {
     const order: string[] = [];
+    const commands: unknown[] = [];
     const page = {
       goto: async () => null,
       url: () => "https://app.example/",
       screenshot: async () => {
-        order.push("screenshot");
-        return Buffer.from("png");
+        throw new Error("a page with a CDP session captures through it");
       },
       evaluate: async <R>(_expr: string): Promise<R> => "<html></html>" as R,
       mainFrameId: () => "frame-1",
@@ -668,7 +668,12 @@ describe("the driver handle handed across the launch seam", () => {
         on: () => undefined,
         // Not async: a throw from `activate` stays synchronous, as a detached
         // session's send can be.
-        send: <R>(method: string): Promise<R> => {
+        send: <R>(method: string, params?: object): Promise<R> => {
+          if (method === "Page.captureScreenshot") {
+            order.push("screenshot");
+            commands.push(params);
+            return Promise.resolve({ data: Buffer.from("png").toString("base64") } as R);
+          }
           if (method !== "Page.bringToFront") return Promise.resolve(undefined as R);
           order.push("activate");
           return activate() as Promise<R>;
@@ -683,7 +688,7 @@ describe("the driver handle handed across the launch seam", () => {
       },
       page,
     );
-    return { driver, order };
+    return { driver, order, commands };
   }
 
   it("bringsTheScenarioPageToTheFrontBeforeEachCapture: a background tab never renders on Linux", async () => {
@@ -700,6 +705,12 @@ describe("the driver handle handed across the launch seam", () => {
     finish();
     await expect(shot).resolves.toEqual(Buffer.from("png"));
     expect(order).toEqual(["activate", "screenshot"]);
+  });
+
+  it("capturesInChromiumsFastMode: the step waits for the capture, the runner recompresses later", async () => {
+    const { driver, commands } = activationPage(async () => undefined);
+    await driver.page.screenshot({ type: "png" });
+    expect(commands).toEqual([{ format: "png", fromSurface: true, optimizeForSpeed: true }]);
   });
 
   it("stillCapturesWhenTheActivationFails: the screenshot is the evidence, activation only helps it", async () => {
