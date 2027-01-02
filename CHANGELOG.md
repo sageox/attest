@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   takes a run opens a packed one by id. 47 real runs went from 353 to 87 MB.
   Scripts that read an older run's files directly must run `attest unpack`
   first. Set `evidence.plainRuns` to keep more, or to `"all"` to turn this off.
+- **Exports and uploads are smaller.** Equal screenshots in a run share one file,
+  which report links and `screens.json` both name. Screenshots in 45 real
+  exports went from 226 to 159 MB. A script that builds an evidence path itself
+  should read it from `screens.json` instead.
 - **Image-heavy screenshots hold up a step for less time.** Web captures use
   Chromium's fast PNG mode, and the run recompresses the files after its last
   scenario. Pixels are identical. Inside a sandbox, image-filled 1920x1080

@@ -30,7 +30,7 @@ node --input-type=module -e '
 
 **An export carries the run's evidence as it was captured.** Review its screenshots, logs and run metadata before you hand it to anyone. Web page screenshots capture the page as shown and are never masked, and text masking has limits; use synthetic data for anything public. [Before you share a run](redaction.md#before-you-share-a-run) has the checklist and [Masking rules](masking-rules.md) the full rules.
 
-The HTML pages do not contain the screenshots. Each one is an `<img>` that loads the PNG from `scenarios/` by a relative path, so a screenshot that several steps show is in the export once. Upload or copy the directory whole: `report/` without `scenarios/` shows no screenshots.
+The HTML pages do not contain the screenshots. Each one is an `<img>` that loads the PNG from `scenarios/` by a relative path, so a screenshot that several steps show is in the export once. Screenshots with equal bytes also share one file, which may sit under another scenario's folder: follow the links or `screens.json`, not a guessed path. Upload or copy the directory whole: `report/` without `scenarios/` shows no screenshots.
 
 The pages carry a content security policy that runs no script and loads images only from the page's own origin. That is the origin, not the export directory: every image link Attest writes points into the export, but the policy itself would admit any image the same host serves. The pages open from disk and from any static host that serves the directory.
 

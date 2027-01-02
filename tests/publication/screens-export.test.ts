@@ -554,9 +554,11 @@ describe("screens.json export", () => {
     const doc = readScreens(exported.directory);
     expectCrossReferencesValid(doc, exported.directory);
     expectNoHosts(doc);
-    const byPath = new Map(doc.captures.map((c) => [c.evidence_path, c]));
-    const file = byPath.get(`scenarios/${PLAIN}/violet/web/001-goto.png`);
-    const http = byPath.get(`scenarios/${ROW0}/violet/web/001-act.png`);
+    // Their pixels are equal, so the export holds one file and both name it.
+    const shared = `scenarios/${PLAIN}/violet/web/001-goto.png`;
+    const sharing = doc.captures.filter((capture) => capture.evidence_path === shared);
+    const file = sharing.find((capture) => capture.source === undefined);
+    const http = sharing.find((capture) => capture.source !== undefined);
     if (file === undefined || http === undefined) throw new Error("both captures must publish");
     // Same route, outline and pixels: only the scheme says they are two sites.
     expect([file.route, file.struct_hash, file.dhash]).toEqual([
@@ -565,7 +567,6 @@ describe("screens.json export", () => {
       http.dhash,
     ]);
     expect(groupOf(doc, file.id)).not.toBe(groupOf(doc, http.id));
-    expect(file.source).toBeUndefined();
     expect(http.source).toBe("app/[...slug]/page.tsx");
   });
 

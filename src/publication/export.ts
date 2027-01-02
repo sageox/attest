@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { copyFile, link, mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, link, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
 import { z } from "zod";
@@ -567,6 +567,32 @@ class EvidenceCopier {
   }
 }
 
+/**
+ * Equal screenshots of this export, as the path to drop and the one to keep.
+ * An upload has no hard links: every path in it is sent and stored in full.
+ * Only whole files of this one run are compared, never anything across runs.
+ */
+async function repeatedScreenshots(directory: string): Promise<Map<string, string>> {
+  const root = join(directory, "scenarios");
+  const repeats = new Map<string, string>();
+  if (!existsSync(root)) return repeats;
+  // Sorted, so exporting a run twice keeps the same paths.
+  const paths = readdirSync(root, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".png"))
+    .map((entry) => join(entry.parentPath, entry.name))
+    .sort();
+  const kept = new Map<string, string>();
+  for (const path of paths) {
+    const digest = createHash("sha256")
+      .update(await readFile(path))
+      .digest("hex");
+    const first = kept.get(digest);
+    if (first === undefined) kept.set(digest, path);
+    else repeats.set(path, first);
+  }
+  return repeats;
+}
+
 function safeCopySource(
   copier: EvidenceCopier,
   source: string,
@@ -711,9 +737,11 @@ export async function exportFrozenRun(opts: {
         .filter((copy): copy is Promise<void> => copy !== undefined),
     ),
   );
+  const repeats = await repeatedScreenshots(directory);
   const page = renderStaticReport({
     runDir: directory,
     outDir: join(directory, PUBLICATION_REPORT_DIR),
+    linkTarget: (path) => repeats.get(path) ?? path,
   });
   const built = writeStaticReport(page);
   const pages = new Map<string, string>();
@@ -731,13 +759,22 @@ export async function exportFrozenRun(opts: {
   });
   let screensPath: string | null = null;
   if (screens.document !== null) {
+    for (const image of [...screens.document.captures, ...(screens.document.views ?? [])]) {
+      const first = repeats.get(join(directory, image.evidence_path));
+      if (first !== undefined)
+        image.evidence_path = relative(directory, first).split(sep).join("/");
+    }
     screensPath = join(directory, SCREENS_FILENAME);
     await writeFile(screensPath, serializeScreensDocument(screens.document), "utf8");
   }
+  // Dropped last: the pages and the screens index were built from every copy.
   await Promise.all(
-    [report.filename, CORPUS_SNAPSHOT_FILENAME, RUN_ADMISSION_FILENAME].map((name) =>
-      rm(join(directory, name), { force: true }),
-    ),
+    [
+      ...[report.filename, CORPUS_SNAPSHOT_FILENAME, RUN_ADMISSION_FILENAME].map((name) =>
+        join(directory, name),
+      ),
+      ...repeats.keys(),
+    ].map((path) => rm(path, { force: true })),
   );
   return {
     run,

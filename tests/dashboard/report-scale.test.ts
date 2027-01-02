@@ -216,10 +216,12 @@ describe("a screenshot costs a page one link, however many panels name it", () =
     const pages = filesUnder(join(outDir, "report")).paths.filter((path) => path.endsWith(".html"));
     expect(pages).toHaveLength(SCENARIOS_HERE + 1);
     const drawn = new Set<string>();
+    let images = 0;
     for (const pagePath of pages) {
       const html = readFileSync(pagePath, "utf8");
       expect(html).not.toContain("data:");
       for (const ref of drawnShots(html)) {
+        images += 1;
         const file = realpathSync(target(pagePath, ref));
         expect(relative(exportRoot, file).startsWith(join("scenarios", ""))).toBe(true);
         expect(statSync(file).size).toBe(SYNTHETIC_SHOT_BYTES);
@@ -228,7 +230,9 @@ describe("a screenshot costs a page one link, however many panels name it", () =
     }
     const evidence = filesUnder(join(outDir, "scenarios"));
     expect(drawn).toEqual(new Set(evidence.paths.map((path) => realpathSync(path))));
-    expect(evidence.bytes).toBe(SCENARIOS_HERE * SHOTS_HERE * SYNTHETIC_SHOT_BYTES);
+    // Every shot is still drawn, and the synthetic ones are all the same picture.
+    expect(images).toBeGreaterThanOrEqual(SCENARIOS_HERE * SHOTS_HERE);
+    expect(evidence.bytes).toBe(SYNTHETIC_SHOT_BYTES);
     expect(filesUnder(outDir).bytes - evidence.bytes).toBeLessThan(SYNTHETIC_SHOT_BYTES / 4);
   }, 120_000);
 });
