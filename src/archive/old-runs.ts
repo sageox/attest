@@ -58,11 +58,12 @@ export async function packOldRuns(opts: PackOldRunsOptions): Promise<PackOldRuns
   if (!(await takeLock(lock))) return { ...result, busy: true };
   try {
     await clearAbandoned(opts.runsRoot);
-    for (const { runDir, unfinished } of oldRuns(opts)) {
+    for (const { runDir, unfinished, openedAtMs } of oldRuns(opts)) {
       try {
         const run = await packRun({
           runDir,
           unfinished,
+          openedAtMs,
           remove: true,
           replace: true,
           level: LEVEL,
@@ -111,6 +112,7 @@ export async function openRunDirectory(runDir: string): Promise<string | undefin
 interface OldRun {
   runDir: string;
   unfinished: boolean;
+  openedAtMs: number;
 }
 
 /** Finished runs past the newest `keep`, and dead ones, without any in use. */
@@ -131,9 +133,9 @@ function oldRuns(opts: PackOldRunsOptions): OldRun[] {
     .sort((a, b) => b.finishedAtMs - a.finishedAtMs)
     .slice(opts.keep)
     .map(({ runDir }) => ({ runDir, unfinished: false }));
-  return [...old, ...dead.map((runDir) => ({ runDir, unfinished: true }))].filter(
-    ({ runDir }) => (mtimeMs(runDir) ?? now) < now - RECENTLY_OPENED_MS,
-  );
+  return [...old, ...dead.map((runDir) => ({ runDir, unfinished: true }))]
+    .map((run) => ({ ...run, openedAtMs: mtimeMs(run.runDir) ?? now }))
+    .filter(({ openedAtMs }) => openedAtMs < now - RECENTLY_OPENED_MS);
 }
 
 async function takeLock(lock: string): Promise<boolean> {

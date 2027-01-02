@@ -1200,6 +1200,7 @@ describe.concurrent("older runs are packed on their own", () => {
       [["pack", "--old", "--remove"], "pack --old takes only"],
       [["pack", "run_x", "--keep", "2"], "--keep describes pack --old"],
       [["pack", "--old", "--keep", "few"], "must be a whole number"],
+      [["pack", "--old", "--keep", "0"], "at least 1"],
     ] as const) {
       const result = await runCli(repoRoot, [...args]);
       expect(result.status).toBe(1);

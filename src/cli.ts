@@ -499,8 +499,9 @@ export async function main(argv: string[]): Promise<number> {
     writeErr("attest: --keep describes pack --old, which is not set\n");
     return EXIT.USAGE;
   }
-  if (values.keep !== undefined && !/^\d{1,6}$/.test(values.keep)) {
-    writeErr(`attest: --keep "${values.keep}" must be a whole number of runs\n`);
+  if (values.keep !== undefined && !/^[1-9]\d{0,5}$/.test(values.keep)) {
+    // Commands that default to the newest run look for it among plain directories.
+    writeErr(`attest: --keep "${values.keep}" must be a whole number of runs, at least 1\n`);
     return EXIT.USAGE;
   }
   if (

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -12,7 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { hasRunsToPack, openRunDirectory, packOldRuns } from "../../src/archive/old-runs.js";
 
@@ -86,6 +87,22 @@ describe("packing old runs", () => {
     expect(names(root)).toEqual(["run_1", "run_2.attestpack", "run_3.attestpack"]);
     await openRunDirectory(runDir);
     expect(readFileSync(join(runDir, "added.log"), "utf8")).toBe("added");
+  });
+
+  it("leavesARunOpenedWhileAnEarlierOneIsPacked", async () => {
+    const root = runsRoot(3);
+    // Enough work to still be packing run_2 when run_3 is opened.
+    writeFileSync(join(root, "run_2", "noise.bin"), randomBytes(16 * 1024 * 1024));
+    age(join(root, "run_2"), 2);
+    const sweep = packOldRuns({ runsRoot: root, keep: 1 });
+    await vi.waitFor(
+      () => expect(names(root).some((name) => name.startsWith("run_2.attestpack."))).toBe(true),
+      { timeout: 10_000, interval: 1 },
+    );
+    await openRunDirectory(join(root, "run_3"));
+    const result = await sweep;
+    expect(result.packed).toBe(1);
+    expect(names(root)).toEqual(["run_1", "run_2.attestpack", "run_3"]);
   });
 
   it("packsTheRestWhenOneRunCannotBePacked, and says which", async () => {

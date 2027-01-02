@@ -119,6 +119,11 @@ export interface PackRunOptions {
   replace?: boolean;
   /** Accept a run that never wrote its report. Only for one known to be dead. */
   unfinished?: boolean;
+  /**
+   * Directory time the caller chose this run by. A run opened since then is left
+   * alone; without this, only one opened after packing began would be.
+   */
+  openedAtMs?: number;
   /** zstd level, default 3. 19 packs screenshots about a quarter smaller and is far slower. */
   level?: number;
 }
@@ -139,6 +144,8 @@ export async function packRun(opts: PackRunOptions): Promise<PackRunResult> {
 
   const files = await listFiles(runDir);
   const opened = await openedAt(runDir);
+  if (opts.openedAtMs !== undefined && opts.openedAtMs !== opened)
+    throw new RunPackError(`${runDir} was opened or changed since it was chosen`);
   const tmp = `${out}.${randomUUID()}.tmp`;
   try {
     await pipeline(
