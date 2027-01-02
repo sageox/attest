@@ -41,6 +41,13 @@ describe.skipIf(!enabled)("EXTRACT_TEXT_EXPRESSION — real Chromium", () => {
     expect(page).toEqual({ text: "Alert | Severity\nHigh temperature | warning", opaque: false });
   });
 
+  it("reports a page opaque when a cell's own text holds the separator", async () => {
+    const page = await textOf("<table><tr><td>a | b</td><td>c</td></tr></table>");
+    expect(page.opaque).toBe(true);
+    const plain = await textOf("<p>a | b</p><table><tr><td>a</td><td>c</td></tr></table>");
+    expect(plain.opaque).toBe(false);
+  });
+
   it("shows a field's value in brackets, never a password, and skips hidden text", async () => {
     const page = await textOf(
       '<p>Name <input value="Sam"></p><p>Secret <input type="password" value="hunter2"></p><p style="display:none">gone</p>',

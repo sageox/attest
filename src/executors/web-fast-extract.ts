@@ -22,7 +22,10 @@ export const EXTRACT_TEXT_LIMIT = 24_000;
 
 export const pageTextSchema = z.strictObject({
   text: z.string(),
-  /** True when the page holds content the text leaves out: a frame or a shadow root. */
+  /**
+   * True when the text cannot stand for the page: a frame or a shadow root it
+   * leaves out, or a table cell whose text contains the cell separator.
+   */
   opaque: z.boolean(),
 });
 
@@ -31,7 +34,8 @@ export const pageTextSchema = z.strictObject({
  * one line per block, with the current value of each visible field in
  * brackets. A password field's value is never read. Table cells are set apart
  * with "|": run together, "High temperature" beside "warning" read as one
- * cell, and the model filled the next column with a guess.
+ * cell, and the model filled the next column with a guess. A cell whose own
+ * text holds a "|" would read as two cells, so such a page is reported opaque.
  */
 export const EXTRACT_TEXT_EXPRESSION = `(() => {
   const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
@@ -51,7 +55,10 @@ export const EXTRACT_TEXT_EXPRESSION = `(() => {
     else if (n.tagName === 'TEXTAREA' || (n.tagName === 'INPUT' && !/^(password|hidden|file|submit|button|reset|image)$/i.test(n.type))) {
       parts.push(/^(checkbox|radio)$/i.test(n.type) ? (n.checked ? '[checked]' : '[unchecked]') : '[' + norm(n.value) + ']');
     }
-    else if ((n.tagName === 'TD' || n.tagName === 'TH') && n.previousElementSibling) parts.push('|');
+    else if (n.tagName === 'TD' || n.tagName === 'TH') {
+      if ((n.textContent || '').includes('|')) opaque = true;
+      if (n.previousElementSibling) parts.push('|');
+    }
     else if (BLOCK.test(n.tagName)) parts.push('\\n');
   }
   return { text: parts.join(' ').replace(/ ?\\n ?/g, '\\n').replace(/\\n+/g, '\\n').trim(), opaque };
@@ -142,7 +149,10 @@ export async function runFastExtract(
   const page = pageTextSchema.safeParse(await deps.pageText());
   if (!page.success) return { kind: "handoff", reason: "the page text was not readable" };
   if (page.data.opaque) {
-    return { kind: "handoff", reason: "the page has a frame or shadow root its text leaves out" };
+    return {
+      kind: "handoff",
+      reason: "the page has a frame, a shadow root or a table cell its text cannot represent",
+    };
   }
   if (page.data.text.length > EXTRACT_TEXT_LIMIT) {
     return {
