@@ -64,6 +64,8 @@ It is read from the session's own environment (what the session backend passes a
 | Required variables | `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, `HYPRLAND_INSTANCE_SIGNATURE`, `YDOTOOL_SOCKET` (behind a [tool wrapper](#the-tool-wrapper), the wrapper sets them) |
 | Passed when set | `DBUS_SESSION_BUS_ADDRESS`, plus `PATH` and the locale |
 
+Turn off key repeat on a desktop used only for testing (`repeat_rate = 0` under `input`). Omarchy repeats a key held for 250 ms, and a busy host can deliver the release later than that, so typed text arrives as `SSSaaa`.
+
 Each variable is taken from the session's own environment (what the session backend passes as the session's `env`) when it is set there, and otherwise from the environment of the process running Attest. A backend can therefore point each session at its own desktop. The tools receive those variables and nothing else from either environment. A desktop whose own commands need more adds them in the registration, and each one added is then required:
 
 ```ts
@@ -71,6 +73,10 @@ app.registerExecutor(hyprlandExecutor, {
   envPassthrough: [...hyprlandExecutor.defaults.envPassthrough, "OMARCHY_PATH"],
 });
 ```
+
+## Publish it beside your other platforms
+
+Start the run with `--run-device linux --run-device-name "Omarchy 4.6.0"`. The same suite's macOS and Windows runs then show [side by side with it](publishing.md#one-suite-on-several-platforms).
 
 ## Actions
 

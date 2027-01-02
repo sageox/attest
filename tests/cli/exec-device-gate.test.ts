@@ -142,7 +142,7 @@ async function stage(): Promise<string> {
   return dir;
 }
 
-async function exec(dir: string, extra: { tags?: string[] } = {}) {
+async function exec(dir: string, extra: { tags?: string[]; runLabels?: { device: string } } = {}) {
   const out: string[] = [];
   const err: string[] = [];
   const code = await execCommand({
@@ -252,6 +252,16 @@ describe("exec judges the devices of a full run", () => {
     expect(code).toBe(4);
     expect(report?.devices?.gate).toMatchObject({ status: "failed", stale: [stale] });
     expect(report?.diagnostics.map((d) => d.code)).toEqual(["attest.device.baseline-stale"]);
+  });
+
+  // Its export would refuse the label, after every scenario had already run.
+  it("refusesARunDeviceBeforeAnySessionStarts", async () => {
+    const dir = await stage();
+    const { code, summary, stderr } = await exec(dir, { runLabels: { device: "linux" } });
+    expect(code).toBe(2);
+    expect(summary).toBeUndefined();
+    expect(stderr).toContain("drop --run-device");
+    expect(existsSync(join(dir, ".attest", "runs"))).toBe(false);
   });
 
   it("refusesAMalformedBaselineBeforeAnySessionStarts", async () => {

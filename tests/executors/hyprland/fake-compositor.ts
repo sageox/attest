@@ -435,9 +435,9 @@ export class FakeCompositor {
       else this.typed += args[1] ?? "";
       return out("");
     }
-    if (command === "grim" && args[0] === "-o" && args[2] === "-") {
-      if (args[1] !== MONITOR)
-        return { code: 1, stdout: Buffer.alloc(0), stderr: `cannot find output ${args[1]}` };
+    if (command === "grim" && args.slice(0, 3).join(" ") === "-l 1 -o" && args[4] === "-") {
+      if (args[3] !== MONITOR)
+        return { code: 1, stdout: Buffer.alloc(0), stderr: `cannot find output ${args[3]}` };
       return { code: 0, stdout: png(this.frameSeed()), stderr: "" };
     }
     return {

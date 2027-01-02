@@ -60,6 +60,34 @@ Two limits:
 
 A `run-report.json` that exists but is corrupt is rejected; `allowIncomplete` does not bypass it.
 
+## Name and tag a run
+
+Label a run when you start it, or when you export it:
+
+```bash
+npx --no-install attest exec --run-title "Release 2.4 on Omarchy" --run-tag nightly --run-tag official \
+  --run-device linux --run-device-name "Omarchy 4.6.0"
+```
+
+| Label | Published as | Rules |
+|---|---|---|
+| Title | `attest.title` | One line, at most 120 characters |
+| Tags | `attest.tags` | Yours to choose, at most 20. Each is 1 to 40 of `a-z`, `0-9` and `. _ : / -`. Capitals and a leading `@` are folded: `@Nightly` is `nightly` |
+| Device | `attest.device` | 1 to 32 of `a-z`, `0-9` and `-` |
+| Device name | `attest.device_name` | One line, at most 128 characters |
+
+- **Tags given to `export` add to the run's.** A title or device replaces the one from `exec`.
+- **From the SDK:** `exportFrozenRun({ runDir, outDir, labels: { title, tags, device, deviceName } })`.
+- **A published run is frozen.** To change its labels, export and publish a new run.
+
+### One suite on several platforms
+
+Publish **one run per platform**, each with its own `--run-device`: `macos`, `windows`, `linux`, `android`.
+
+- **They line up by themselves.** A scenario's identity comes from its suite, feature and title, never from a label, so a viewer can show the platforms side by side.
+- **Name the device on every platform.** SageOx follows one device's history at a time, so a run that names none drops out of the picture once another run names one.
+- **Several browser sizes are different:** one run covers them, with [`runOn`](devices.md). Such a run names a device per outcome and refuses `--run-device`.
+
 ## Add your own fields
 
 `exportFrozenRun` accepts `extensions: { your_key: "value" }`, merged into `run.json`.

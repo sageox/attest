@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Name and tag a run.** `--run-title`, `--run-tag` (repeatable), `--run-device` and `--run-device-name` on
+  `attest exec` and `attest export` label the whole run: `nightly`, `official`, `linux`. They are published as
+  the `attest.title`, `attest.tags`, `attest.device` and `attest.device_name` extensions, so a viewer can name
+  and filter runs. `exportFrozenRun` takes the same as `labels`. No label enters a scenario's identity: runs of
+  one suite on macOS, Windows and Linux still line up. See
+  [Name and tag a run](docs/guides/publishing.md#name-and-tag-a-run).
+
+### Changed
+
+- **Hyprland screenshots are over four times faster** on a virtual machine, where compressing the image took most
+  of the time: about 195 ms instead of 880 ms for a 1920x1080 screen. The pixels are the same; the files are
+  about 20% larger. Waiting for a still screen no longer times out on a busy host.
+
 ## [0.5.2] - 2026-12-20
 
 ### Changed
