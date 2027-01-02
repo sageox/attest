@@ -14,14 +14,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runs came out 3 to 137 times smaller. Text returns byte for byte and
   screenshots with identical pixels. `--remove` deletes the run directory once
   the pack has been read back and matches.
-- **Run sessions on a real machine.** `hostSessionProvider`, from `@sageox/attest/backends/host`, is the base for
-  an executor that drives something a microVM cannot hold: a Windows desktop, an iOS simulator, a phone. It loads
-  the bundle and installed executor packages, queues sessions for the one device and cleans up; you write
-  `prepare`. It is no sandbox, says so in its capabilities, and is never chosen for you. See
-  [Driving something a microVM cannot hold](docs/guides/writing-runners.md#driving-something-a-microvm-cannot-hold).
-- `web` executor: opt-in `act: { resolver: "compact", plans }`. `act` resolves through one compact closed-choice model request, replays recorded plans with no model call while the recorded control is unchanged, and hands frames, shadow roots and non-click/fill steps to Stagehand. Default behavior is unchanged.
-- `web` executor, same opt-in: a schema'd `extract` on a plain page makes one model request instead of two and reports a missing value as missing instead of the word "null". Pages with frames or shadow roots, and page text over 24,000 characters, still go to Stagehand's `extract`.
-- `attest plans [run]`: records the steps the compact resolver resolved in a finished run into `<acceptanceRoot>/web-act-plans.json`; `readActPlans` loads it for the executor config.
 
 ### Changed
 
@@ -41,7 +33,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   event journal writes a response's diagnostics once (43% smaller on the same
   runs): `envelope.diagnosticsShared: n` stands for the first `n` entries of the
   operation's `diagnostics`. Older journals still read.
+
+## [0.5.4] - 2027-01-01
+
+### Changed
+
 - **Scenarios reuse microVMs by default.** On the Shuru backend, a scenario that passes and never held a secret leaves its microVM to a later scenario with the same setup. Each scenario still gets its own daemon process and browser, and the guest is reset in between. Files written outside `/tmp`, the home directory and the artifacts directory, and kernel state such as the clock, can carry over. Set `sessionReuse: "off"` on the Shuru adapter for a fresh microVM every time, as before.
+
+### Added
+
+- **Run sessions on a real machine.** `hostSessionProvider`, from `@sageox/attest/backends/host`, is the base for
+  an executor that drives something a microVM cannot hold: a Windows desktop, an iOS simulator, a phone. It loads
+  the bundle and installed executor packages, queues sessions for the one device and cleans up; you write
+  `prepare`. It is no sandbox, says so in its capabilities, and is never chosen for you. See
+  [Driving something a microVM cannot hold](docs/guides/writing-runners.md#driving-something-a-microvm-cannot-hold).
+- `web` executor: opt-in `act: { resolver: "compact", plans }`. `act` resolves through one compact closed-choice model request, replays recorded plans with no model call while the recorded control is unchanged, and hands frames, shadow roots and non-click/fill steps to Stagehand. Default behavior is unchanged.
+- `web` executor, same opt-in: a schema'd `extract` on a plain page makes one model request instead of two and reports a missing value as missing instead of the word "null". Pages with frames or shadow roots, and page text over 24,000 characters, still go to Stagehand's `extract`.
+- `attest plans [run]`: records the steps the compact resolver resolved in a finished run into `<acceptanceRoot>/web-act-plans.json`; `readActPlans` loads it for the executor config.
 
 ## [0.5.3] - 2027-01-01
 
@@ -279,6 +287,7 @@ Initial public release of Attest (`@sageox/attest`).
 - **Exports for other tools**: `exportFrozenRun` freezes a run directory with `run.json` and `screens.json`.
 - **Platforms**: Node.js 22.15 or newer, on Apple Silicon macOS or ARM64 Linux with `/dev/kvm`.
 
+[0.5.4]: https://github.com/sageox/attest/releases/tag/v0.5.4
 [0.5.3]: https://github.com/sageox/attest/releases/tag/v0.5.3
 [0.5.2]: https://github.com/sageox/attest/releases/tag/v0.5.2
 [0.5.1]: https://github.com/sageox/attest/releases/tag/v0.5.1
