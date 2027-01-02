@@ -62,6 +62,7 @@ Ground truth is the `data-t` attribute, which no arm shows to the model.
 | File | Role |
 |---|---|
 | `pages.mjs`, `tasks.mjs` | the fixture pages (two variants each) and 60 labeled tasks: 32 act, 28 extract |
+| `heldout.mjs` | three held-out extract sets (12, 6 and 8 tasks), each written after a fix and before any run on it; `run.mjs --set heldout\|heldout2\|heldout3` |
 | `inpage.js` | the in-page snapshot the eval's own arms use |
 | `arms.mjs` | the arms |
 | `run.mjs` | one arm, phase and trial (`--kind act\|extract` for half of it); skips tasks already recorded; keeps the start of each raw model reply |

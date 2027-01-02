@@ -22,7 +22,12 @@ export const actControlSchema = z.strictObject({
   context: z.string(),
   /** The labeled region the control sits in, e.g. `dialog "Delete project?"`. */
   region: z.string(),
-  /** `checked`, `unchecked`, `disabled`, or empty. Shown to the model, never fingerprinted. */
+  /**
+   * What the control currently holds, such as `checked`, `not pressed`,
+   * `collapsed` or `disabled`; empty for a control with no state. Shown to the
+   * model and never fingerprinted. A control with a state is never recorded or
+   * replayed: the same click that ticks a box on one run unticks it on the next.
+   */
   state: z.string(),
   /**
    * A CSS selector that matches only this control in the main document, or
@@ -32,6 +37,13 @@ export const actControlSchema = z.strictObject({
   selector: z.string().nullable(),
 });
 export type ActControl = z.infer<typeof actControlSchema>;
+
+/**
+ * The only selector shape a snapshot produces and a plan may hold: tag names
+ * and sibling positions. Anything else could carry page data.
+ */
+const PLAN_SELECTOR =
+  /^[a-z][a-z0-9-]*:nth-of-type\(\d+\)( > [a-z][a-z0-9-]*:nth-of-type\(\d+\))*$/;
 
 /**
  * The shared page walk; leaves `listed` (element and description) in scope.
@@ -53,11 +65,18 @@ const SNAPSHOT_BODY = `
     if (root instanceof ShadowRoot) return root.host;
     return (root.defaultView && root.defaultView.frameElement) || null;
   };
+  // Set when part of the page could not be read: a frame from another origin.
+  // Its controls are missing from the list, not from the page.
+  let unseen = false;
   const walk = (root, out) => {
     for (const el of root.querySelectorAll('*')) {
       if (el.matches(CONTROL)) out.push(el);
       if (el.shadowRoot) walk(el.shadowRoot, out);
-      if (el.tagName === 'IFRAME') { try { if (el.contentDocument) walk(el.contentDocument, out); } catch {} }
+      if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') {
+        let doc = null;
+        try { doc = el.contentDocument; } catch {}
+        if (doc) walk(doc, out); else unseen = true;
+      }
     }
     return out;
   };
@@ -141,6 +160,19 @@ const SNAPSHOT_BODY = `
     }
     return '';
   };
+  const stateOf = (el) => {
+    const out = [];
+    const aria = (name) => el.getAttribute('aria-' + name);
+    if (el.disabled || aria('disabled') === 'true') out.push('disabled');
+    if (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) out.push(el.indeterminate ? 'mixed' : el.checked ? 'checked' : 'unchecked');
+    else if (aria('checked') !== null) out.push(aria('checked') === 'true' ? 'checked' : aria('checked') === 'mixed' ? 'mixed' : 'unchecked');
+    else if (/^(checkbox|radio|switch)$/.test(el.getAttribute('role') || '')) out.push('state unknown');
+    if (aria('pressed') !== null) out.push(aria('pressed') === 'true' ? 'pressed' : 'not pressed');
+    if (aria('expanded') !== null) out.push(aria('expanded') === 'true' ? 'expanded' : 'collapsed');
+    else if (el.tagName === 'SUMMARY' && el.parentElement && el.parentElement.tagName === 'DETAILS') out.push(el.parentElement.open ? 'expanded' : 'collapsed');
+    if (aria('selected') !== null) out.push(aria('selected') === 'true' ? 'selected' : 'not selected');
+    return out.join(', ');
+  };
   const visible = (el) => {
     if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
     const r = el.getBoundingClientRect();
@@ -154,17 +186,16 @@ const SNAPSHOT_BODY = `
   };
   const selectorOf = (el) => {
     if (el.getRootNode() !== document) return null;
-    let css;
-    if (el.id && document.querySelectorAll('#' + CSS.escape(el.id)).length === 1) {
-      css = '#' + CSS.escape(el.id);
-    } else {
-      const parts = [];
-      for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
-        const same = n.parentElement ? [...n.parentElement.children].filter((c) => c.tagName === n.tagName) : [n];
-        parts.unshift(n.tagName.toLowerCase() + ':nth-of-type(' + (same.indexOf(n) + 1) + ')');
-      }
-      css = parts.join(' > ');
+    // Tag names and positions only, never an id, class or attribute value: the
+    // selector is written to a committed plans file, and an id can hold user
+    // data (an account number, an email) that no redactor would recognize once
+    // CSS-escaped.
+    const parts = [];
+    for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+      const same = n.parentElement ? [...n.parentElement.children].filter((c) => c.tagName === n.tagName) : [n];
+      parts.unshift(n.tagName.toLowerCase() + ':nth-of-type(' + (same.indexOf(n) + 1) + ')');
     }
+    const css = parts.join(' > ');
     return document.querySelectorAll(css).length === 1 ? css : null;
   };
   const listed = walk(document, []).filter(visible).map((el) => ({ el, control: {
@@ -173,7 +204,7 @@ const SNAPSHOT_BODY = `
     name: nameOf(el),
     context: contextOf(el),
     region: regionOf(el),
-    state: el.disabled ? 'disabled' : (el.type === 'checkbox' || el.type === 'radio') ? (el.checked ? 'checked' : 'unchecked') : '',
+    state: stateOf(el),
     selector: selectorOf(el),
   } }));
 `;
@@ -183,8 +214,15 @@ const SNAPSHOT_BODY = `
  * fingerprint is hashed from, and two controls that differ only late in a long
  * name must not share one; only the line shown to the model is shortened.
  */
-export const ACT_SNAPSHOT_EXPRESSION = `(() => {${SNAPSHOT_BODY}  return listed.map((l) => l.control);
+export const ACT_SNAPSHOT_EXPRESSION = `(() => {${SNAPSHOT_BODY}  return { controls: listed.map((l) => l.control), unseen };
 })()`;
+
+/** What {@link ACT_SNAPSHOT_EXPRESSION} returns. */
+export const actSnapshotSchema = z.strictObject({
+  controls: z.array(actControlSchema),
+  /** True when a frame could not be read, so a control may exist that is not listed. */
+  unseen: z.boolean(),
+});
 
 /** Marks the one element an interaction may touch; removed right after it. */
 export const ACT_CLAIM_ATTRIBUTE = "data-attest-act";
@@ -193,14 +231,14 @@ export const ACT_CLAIM_ATTRIBUTE = "data-attest-act";
  * Closes the gap between reading the page and acting on it. In one renderer
  * turn it lists the controls again and marks `expected`'s element with
  * `nonce`, but only if that element is still at its selector with the same
- * role, type, name, neighboring text and region (and, for a replay, is still
+ * role, type, name, neighboring text, region and state (and, for a replay, is still
  * the only control with that identity). The interaction then targets the
  * mark, so it can only land on the element that was just checked. Returns
  * false, having changed nothing, when the page no longer matches.
  */
 export function actClaimExpression(expected: ActControl, unique: boolean, nonce: string): string {
   return `(() => {${SNAPSHOT_BODY}  const want = ${JSON.stringify(expected)};
-  const same = listed.filter((l) => ['role', 'type', 'name', 'context', 'region'].every((k) => l.control[k] === want[k]));
+  const same = listed.filter((l) => ['role', 'type', 'name', 'context', 'region', 'state'].every((k) => l.control[k] === want[k]));
   const here = same.filter((l) => l.control.selector === want.selector);
   if (here.length !== 1 || (${unique ? "true" : "false"} && same.length !== 1)) return false;
   here[0].el.setAttribute(${JSON.stringify(ACT_CLAIM_ATTRIBUTE)}, ${JSON.stringify(nonce)});
@@ -229,7 +267,7 @@ export const actPlanSchema = z.strictObject({
   /** {@link planKey} of the instruction and page path. */
   key: z.string().regex(/^[0-9a-f]{64}$/),
   action: z.enum(["click", "fill"]),
-  selector: z.string().min(1),
+  selector: z.string().regex(PLAN_SELECTOR),
   fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
   valueSpan: z.tuple([z.number().int().nonnegative(), z.number().int().nonnegative()]).nullable(),
 });
@@ -240,26 +278,68 @@ export function planKey(instruction: string, pathname: string): string {
 }
 
 export const actChoiceSchema = z.object({
-  action: z.enum(["click", "fill", "other", "none"]),
+  action: z.enum(["click", "fill", "already", "other", "none"]),
   index: z.number().int(),
   value: z.string(),
 });
 export type ActChoice = z.infer<typeof actChoiceSchema>;
 
 const CHOICE_SYSTEM = `You choose the one control on a web page that carries out an instruction.
-Each line is a visible control: [index] role "name", then "near:" the text beside it and "in:" the page region it sits in.
+Each line is a visible control: [index] role "name", its current state in (parentheses) when it has one, then "near:" the text beside it and "in:" the page region it sits in.
 - action "click": press, open, toggle or check that control.
+- action "already": that control is the target and its state is already what the instruction asks for, such as a checked box that is to be checked. Nothing is clicked.
 - action "fill": type "value" into that textbox. Copy the value exactly as the instruction gives it, including any %name% placeholder.
 - action "other": that control is the target but needs something else, such as picking a dropdown option, dragging or scrolling.
 - action "none": no listed control is exactly what the instruction asks for. A control that is merely similar, or the right control for a different item, is NOT a match. Prefer "none" to a guess.`;
 
-function controlLine(control: ActControl, index: number): string {
+/** A control as the model reads it, without its index. */
+function describe(control: ActControl): string {
   // Shortened for the model only, to bound the prompt; see ACT_SNAPSHOT_EXPRESSION.
-  let line = `[${index}] ${control.role} "${control.name.slice(0, 120)}"`;
+  let line = `${control.role} "${control.name.slice(0, 120)}"`;
   if (control.state !== "") line += ` (${control.state})`;
   if (control.context !== "") line += ` — near: ${control.context.slice(0, 80)}`;
   if (control.region !== "") line += ` — in: ${control.region.slice(0, 120)}`;
   return line;
+}
+
+const controlLine = (control: ActControl, index: number): string =>
+  `[${index}] ${describe(control)}`;
+
+const wordsOf = (text: string): string[] => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+/**
+ * Whether the instruction's own words single out `target` among `controls`.
+ *
+ * A plan replays by identity, so it is only safe for a step that asks for the
+ * control by identity. "Remove the first item" asks by position: the row that
+ * was first when the plan was recorded is still the same row after another is
+ * inserted above it, and no longer the one asked for. Rather than list such
+ * words, the rule asks for positive proof: every word of the control's name is
+ * in the instruction, and among the controls that is true of, `target` alone
+ * has the most instruction words in its neighboring text and region. A step
+ * that picks by position, count or order cannot meet that, and goes to the
+ * model every time.
+ */
+export function namedByInstruction(
+  instruction: string,
+  controls: readonly ActControl[],
+  target: ActControl,
+): boolean {
+  const said = new Set(wordsOf(instruction));
+  const named = (c: ActControl): boolean => {
+    const name = wordsOf(c.name);
+    return name.length > 0 && name.every((word) => said.has(word));
+  };
+  if (!named(target)) return false;
+  const rivals = controls.filter((c) => c !== target && named(c));
+  if (rivals.length === 0) return true;
+  const support = (c: ActControl): number => {
+    const own = new Set(wordsOf(c.name));
+    const near = new Set(wordsOf(`${c.context} ${c.region}`));
+    return [...said].filter((word) => !own.has(word) && near.has(word)).length;
+  };
+  const mine = support(target);
+  return mine > 0 && rivals.every((rival) => support(rival) < mine);
 }
 
 export function choiceMessages(
@@ -297,7 +377,13 @@ export interface FastActDeps {
 export type FastActOutcome =
   /** Acted. `plan` is set when the step can be replayed next time. */
   | { kind: "done"; via: "replay" | "relocated" | "model"; selector: string; plan?: ActPlan }
-  /** No control is exactly the target, or the page changed under the step. Nothing was touched. */
+  /** The control already holds the state the step asks for. Nothing was touched. */
+  | { kind: "done"; via: "already"; selector: string; plan?: undefined }
+  /**
+   * The model, shown every listed control, found none that is the target, or
+   * the page changed under the step. Nothing was touched. Only these fail the
+   * step: anything this path merely cannot do is a handoff.
+   */
   | { kind: "refused"; message: string }
   /** Not a step this path can take. Nothing was touched; Stagehand should run it. */
   | { kind: "handoff"; reason: string };
@@ -316,7 +402,8 @@ const PAGE_CHANGED = "the page changed while the step was being resolved";
  * element `deps.claim` has just re-checked.
  *
  * A recorded plan is replayed only when exactly one control on the page has
- * the recorded fingerprint. Whether it sits at the recorded selector or has
+ * the recorded fingerprint, it shows no state, and the instruction still names
+ * it and nothing else (see {@link namedByInstruction}). Whether it sits at the recorded selector or has
  * moved, it is that control. Two controls with the same identity (identical
  * rows) are a guess between near-duplicates, and a selector that now points
  * at something else is a different control: both go back to the model.
@@ -330,9 +417,9 @@ export async function runFastAct(
     plans: ReadonlyMap<string, ActPlan>;
   },
 ): Promise<FastActOutcome> {
-  const parsed = z.array(actControlSchema).safeParse(await deps.snapshot());
+  const parsed = actSnapshotSchema.safeParse(await deps.snapshot());
   if (!parsed.success) return { kind: "handoff", reason: "the page snapshot was not readable" };
-  const controls = parsed.data;
+  const { controls, unseen } = parsed.data;
   const key = planKey(input.instruction, input.pathname);
   const sharing = (fingerprint: string): ActControl[] =>
     controls.filter((c) => fingerprintOf(c) === fingerprint);
@@ -347,7 +434,9 @@ export async function runFastAct(
     try {
       await deps.interact(action, claimed.selector, value);
     } finally {
-      await claimed.release();
+      // Clearing the mark is tidying up: its failure must not replace the
+      // interaction's own result or error.
+      await claimed.release().catch(() => undefined);
     }
     return true;
   };
@@ -355,7 +444,17 @@ export async function runFastAct(
   const plan = input.plans.get(key);
   if (plan !== undefined) {
     const [target, ...others] = sharing(plan.fingerprint);
-    if (target !== undefined && others.length === 0 && target.selector !== null) {
+    // A control that now shows a state is not replayed even from an older
+    // plan: the recorded click may be the one that undoes the step.
+    if (
+      target !== undefined &&
+      others.length === 0 &&
+      target.selector !== null &&
+      target.state === "" &&
+      // Checked against the page as it is now: a rival added since the
+      // recording makes the instruction ambiguous again.
+      namedByInstruction(input.instruction, controls, target)
+    ) {
       const value =
         plan.valueSpan === null
           ? undefined
@@ -377,8 +476,10 @@ export async function runFastAct(
     }
   }
 
+  // An empty list does not prove the page has no control: one inside a closed
+  // shadow root or a cross-origin frame is not listed.
   if (controls.length === 0) {
-    return { kind: "refused", message: "no visible control on the page" };
+    return { kind: "handoff", reason: "the page lists no control this path can see" };
   }
   const choice = actChoiceSchema.safeParse(
     await deps.choose(choiceMessages(input.instruction, controls)),
@@ -386,27 +487,46 @@ export async function runFastAct(
   if (!choice.success) return { kind: "handoff", reason: "the model's choice was not readable" };
   const { action, index, value } = choice.data;
   if (action === "none") {
+    // "None of these" is only "not on the page" when the list is the page.
+    if (unseen) return { kind: "handoff", reason: "a frame on the page could not be read" };
     return { kind: "refused", message: "no control on the page matches the instruction" };
   }
   const control = controls[index];
-  // An index outside the list is the model inventing a control.
+  // An index outside the list is the model's mistake, not a fact about the page.
   if (control === undefined) {
-    return { kind: "refused", message: "the model named a control that is not on the page" };
+    return { kind: "handoff", reason: "the model named a control that is not in the list" };
+  }
+  // Two lines the model saw as the same text (true twins, or long names cut
+  // at the same place) leave it only the index to pick by. That is a guess.
+  const shown = describe(control);
+  if (controls.some((other) => other !== control && describe(other) === shown)) {
+    return { kind: "handoff", reason: "the model could not tell the control from another" };
   }
   if (action === "other") return { kind: "handoff", reason: "the step needs more than click/fill" };
   if (control.selector === null) {
     return { kind: "handoff", reason: "the control is inside a frame or shadow root" };
   }
+  // A combobox or searchbox input, or an editable region without a role, is
+  // not listed as a textbox yet takes text. Stagehand knows how to type there.
   if (action === "fill" && control.role !== "textbox") {
-    return {
-      kind: "refused",
-      message: "the model asked to type into a control that takes no text",
-    };
+    return { kind: "handoff", reason: "the control to type into is not a plain textbox" };
+  }
+  if (action === "already") {
+    // Only a control that shows a state can already be in one. Being disabled
+    // is not such a state: a click asked of a disabled button was not done.
+    if (control.state.split(", ").every((s) => /^(|disabled|state unknown)$/.test(s))) {
+      return { kind: "handoff", reason: "the model reported a state the control does not show" };
+    }
+    return { kind: "done", via: "already", selector: control.selector };
   }
 
   // A plan is kept only for a control nothing else on the page can be mistaken
   // for: a replay could not tell its twin apart either.
-  let recordable = sharing(fingerprintOf(control)).length === 1;
+  let recordable =
+    control.state === "" &&
+    PLAN_SELECTOR.test(control.selector) &&
+    sharing(fingerprintOf(control)).length === 1 &&
+    namedByInstruction(input.instruction, controls, control);
   let valueSpan: ActPlan["valueSpan"] = null;
   if (action === "fill") {
     // Only a value found verbatim in the instruction is replayable, and it is

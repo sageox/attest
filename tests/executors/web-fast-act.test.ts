@@ -18,18 +18,18 @@ const control = (over: Partial<ActControl>): ActControl => ({
   context: "",
   region: 'section "Actions"',
   state: "",
-  selector: "#primary-action",
+  selector: "body:nth-of-type(1) > primary-action:nth-of-type(1)",
   ...over,
 });
 
 /** Records every model request and every page touch. */
-function harness(controls: ActControl[], choice?: unknown, pageChanged = false) {
+function harness(controls: ActControl[], choice?: unknown, pageChanged = false, unseen = false) {
   const asked: string[] = [];
   const claimed: ActControl[] = [];
   let released = 0;
   const touched: { kind: string; selector: string; value: string | undefined }[] = [];
   const deps: FastActDeps = {
-    snapshot: async () => controls,
+    snapshot: async () => ({ controls, unseen }),
     choose: async (messages) => {
       asked.push(messages.map((m) => m.content).join("\n"));
       return choice;
@@ -65,22 +65,37 @@ const plansOf = (...plans: ActPlan[]) => new Map(plans.map((p) => [p.key, p]));
 describe("runFastAct", () => {
   it("asks the model once, clicks its choice and returns a replayable plan", async () => {
     const place = control({});
-    const h = harness([control({ name: "Back to cart", selector: "#secondary" }), place], {
-      action: "click",
-      index: 1,
-      value: "",
-    });
+    const h = harness(
+      [
+        control({
+          name: "Back to cart",
+          selector: "body:nth-of-type(1) > secondary:nth-of-type(1)",
+        }),
+        place,
+      ],
+      {
+        action: "click",
+        index: 1,
+        value: "",
+      },
+    );
     const out = await runFastAct(h.deps, {
       instruction: "Click Place order",
       pathname: PATH,
       plans: new Map(),
     });
     expect(h.asked).toHaveLength(1);
-    expect(h.touched).toEqual([{ kind: "click", selector: "#primary-action", value: undefined }]);
+    expect(h.touched).toEqual([
+      {
+        kind: "click",
+        selector: "body:nth-of-type(1) > primary-action:nth-of-type(1)",
+        value: undefined,
+      },
+    ]);
     expect(out).toEqual({
       kind: "done",
       via: "model",
-      selector: "#primary-action",
+      selector: "body:nth-of-type(1) > primary-action:nth-of-type(1)",
       plan: planFor("Click Place order", place),
     });
   });
@@ -94,8 +109,18 @@ describe("runFastAct", () => {
       plans: plansOf(planFor("Click Place order", place)),
     });
     expect(h.asked).toHaveLength(0);
-    expect(h.touched).toEqual([{ kind: "click", selector: "#primary-action", value: undefined }]);
-    expect(out).toEqual({ kind: "done", via: "replay", selector: "#primary-action" });
+    expect(h.touched).toEqual([
+      {
+        kind: "click",
+        selector: "body:nth-of-type(1) > primary-action:nth-of-type(1)",
+        value: undefined,
+      },
+    ]);
+    expect(out).toEqual({
+      kind: "done",
+      via: "replay",
+      selector: "body:nth-of-type(1) > primary-action:nth-of-type(1)",
+    });
   });
 
   it("does not replay onto a different control that took over the selector", async () => {
@@ -114,7 +139,7 @@ describe("runFastAct", () => {
 
   it("follows a control that moved, without the model, and updates the plan", async () => {
     const recorded = control({});
-    const moved = control({ selector: "#confirm" });
+    const moved = control({ selector: "body:nth-of-type(1) > confirm:nth-of-type(1)" });
     const h = harness([control({ name: "Cancel order" }), moved]);
     const out = await runFastAct(h.deps, {
       instruction: "Click Place order",
@@ -122,21 +147,57 @@ describe("runFastAct", () => {
       plans: plansOf(planFor("Click Place order", recorded)),
     });
     expect(h.asked).toHaveLength(0);
-    expect(h.touched).toEqual([{ kind: "click", selector: "#confirm", value: undefined }]);
+    expect(h.touched).toEqual([
+      { kind: "click", selector: "body:nth-of-type(1) > confirm:nth-of-type(1)", value: undefined },
+    ]);
     expect(out).toEqual({
       kind: "done",
       via: "relocated",
-      selector: "#confirm",
+      selector: "body:nth-of-type(1) > confirm:nth-of-type(1)",
       plan: planFor("Click Place order", moved),
     });
   });
 
   it("asks the model when two controls carry the recorded identity", async () => {
-    const recorded = control({ name: "Apply", selector: "#apply" });
+    const recorded = control({
+      name: "Apply",
+      selector: "body:nth-of-type(1) > apply:nth-of-type(1)",
+    });
     const h = harness(
       [
-        control({ name: "Apply", selector: "#apply-gift" }),
-        control({ name: "Apply", selector: "#apply-promo" }),
+        control({ name: "Apply", selector: "body:nth-of-type(1) > apply-gift:nth-of-type(1)" }),
+        control({ name: "Apply", selector: "body:nth-of-type(1) > apply-promo:nth-of-type(1)" }),
+      ],
+      { action: "click", index: 1, value: "" },
+    );
+    // Twins read the same to the model too, so its pick would be a guess.
+    const twins = await runFastAct(h.deps, {
+      instruction: "Click Apply",
+      pathname: PATH,
+      plans: plansOf(planFor("Click Apply", recorded)),
+    });
+    expect(h.asked).toHaveLength(1);
+    expect(h.touched).toEqual([]);
+    expect(twins.kind).toBe("handoff");
+  });
+
+  it("asks the model when the recorded control has moved and a different one sits at its selector", async () => {
+    const recorded = control({
+      name: "Apply",
+      selector: "body:nth-of-type(1) > apply:nth-of-type(1)",
+    });
+    const h = harness(
+      [
+        control({
+          name: "Apply",
+          context: "Gift card",
+          selector: "body:nth-of-type(1) > apply-gift:nth-of-type(1)",
+        }),
+        control({
+          name: "Apply",
+          context: "Promo code",
+          selector: "body:nth-of-type(1) > apply-promo:nth-of-type(1)",
+        }),
       ],
       { action: "click", index: 1, value: "" },
     );
@@ -146,12 +207,23 @@ describe("runFastAct", () => {
       plans: plansOf(planFor("Click Apply", recorded)),
     });
     expect(h.asked).toHaveLength(1);
-    expect(h.touched).toEqual([{ kind: "click", selector: "#apply-promo", value: undefined }]);
+    expect(h.touched).toEqual([
+      {
+        kind: "click",
+        selector: "body:nth-of-type(1) > apply-promo:nth-of-type(1)",
+        value: undefined,
+      },
+    ]);
     expect(out.kind).toBe("done");
   });
 
   it("types a variable's value but records only where its placeholder sits", async () => {
-    const field = control({ role: "textbox", type: "password", name: "Password", selector: "#pw" });
+    const field = control({
+      role: "textbox",
+      type: "password",
+      name: "Password",
+      selector: "body:nth-of-type(1) > pw:nth-of-type(1)",
+    });
     const instruction = "Type %password% into the Password field";
     const secret = "hunter2-correct-horse";
     const h = harness([field], { action: "fill", index: 0, value: "%password%" });
@@ -161,7 +233,9 @@ describe("runFastAct", () => {
       variables: { password: secret },
       plans: new Map(),
     });
-    expect(h.touched).toEqual([{ kind: "fill", selector: "#pw", value: secret }]);
+    expect(h.touched).toEqual([
+      { kind: "fill", selector: "body:nth-of-type(1) > pw:nth-of-type(1)", value: secret },
+    ]);
     expect(h.asked.join("\n")).not.toContain(secret);
     if (out.kind !== "done" || out.plan === undefined) throw new Error("expected a plan");
     const plan = actPlanSchema.parse(JSON.parse(JSON.stringify(out.plan)));
@@ -179,23 +253,39 @@ describe("runFastAct", () => {
       plans: plansOf(plan),
     });
     expect(again.asked).toHaveLength(0);
-    expect(again.touched).toEqual([{ kind: "fill", selector: "#pw", value: secret }]);
+    expect(again.touched).toEqual([
+      { kind: "fill", selector: "body:nth-of-type(1) > pw:nth-of-type(1)", value: secret },
+    ]);
   });
 
   it("records no plan for a typed value the instruction does not contain", async () => {
-    const field = control({ role: "textbox", type: "text", name: "Quantity", selector: "#qty" });
+    const field = control({
+      role: "textbox",
+      type: "text",
+      name: "Quantity",
+      selector: "body:nth-of-type(1) > qty:nth-of-type(1)",
+    });
     const h = harness([field], { action: "fill", index: 0, value: "12" });
     const out = await runFastAct(h.deps, {
       instruction: "Enter a dozen in Quantity",
       pathname: PATH,
       plans: new Map(),
     });
-    expect(out).toEqual({ kind: "done", via: "model", selector: "#qty" });
+    expect(out).toEqual({
+      kind: "done",
+      via: "model",
+      selector: "body:nth-of-type(1) > qty:nth-of-type(1)",
+    });
   });
 
   it.each([
-    ["a control the model invented", { action: "click", index: 7, value: "" }, "refused"],
-    ["typing into a button", { action: "fill", index: 0, value: "x" }, "refused"],
+    // Neither proves the page lacks the control, so neither may fail the step.
+    ["a control the model invented", { action: "click", index: 7, value: "" }, "handoff"],
+    [
+      "typing into a control not listed as a textbox",
+      { action: "fill", index: 0, value: "x" },
+      "handoff",
+    ],
     ["a step beyond click and fill", { action: "other", index: 0, value: "" }, "handoff"],
     ["an unreadable choice", { action: "press", index: 0 }, "handoff"],
   ])("touches nothing for %s", async (_name, choice, kind) => {
@@ -249,7 +339,25 @@ describe("runFastAct", () => {
       pathname: PATH,
       plans: new Map(),
     });
-    expect(out).toEqual({ kind: "done", via: "model", selector: "li:nth-of-type(1) > button" });
+    // Nothing but the index tells them apart, so Stagehand takes the step.
+    expect(out.kind).toBe("handoff");
+    expect(h.touched).toEqual([]);
+  });
+
+  it("hands over when long names cut at the same place read the same to the model", async () => {
+    const long = "Download the quarterly report for the region ".repeat(4);
+    const h = harness([control({ name: `${long}North` }), control({ name: `${long}South` })], {
+      action: "click",
+      index: 1,
+      value: "",
+    });
+    const out = await runFastAct(h.deps, {
+      instruction: "Download the South report",
+      pathname: PATH,
+      plans: new Map(),
+    });
+    expect(out.kind).toBe("handoff");
+    expect(h.touched).toEqual([]);
   });
 
   it("tells apart two controls that differ only past what the model is shown", () => {
@@ -307,5 +415,209 @@ describe("runFastAct", () => {
       { kind: "click", selector: '[data-attest-act="n1"]', value: undefined },
       { kind: "release", selector: "", value: undefined },
     ]);
+  });
+});
+
+describe("controls that hold a state", () => {
+  const box = control({
+    role: "checkbox",
+    type: "checkbox",
+    name: "Accept terms",
+    selector: "body:nth-of-type(1) > terms:nth-of-type(1)",
+  });
+  const INSTRUCTION = "Check accept terms";
+
+  it("never records a plan for a control that shows a state", async () => {
+    const h = harness([control({}), { ...box, state: "unchecked" }], {
+      action: "click",
+      index: 1,
+      value: "",
+    });
+    const out = await runFastAct(h.deps, {
+      instruction: INSTRUCTION,
+      pathname: PATH,
+      plans: new Map(),
+    });
+    expect(out).toEqual({
+      kind: "done",
+      via: "model",
+      selector: "body:nth-of-type(1) > terms:nth-of-type(1)",
+    });
+    expect(h.touched).toHaveLength(1);
+  });
+
+  it.each(["checked", "unchecked", "pressed", "expanded"])(
+    "asks the model instead of replaying onto a control that is now %s",
+    async (state) => {
+      const plan = planFor(INSTRUCTION, box);
+      const h = harness([control({}), { ...box, state }], {
+        action: "already",
+        index: 1,
+        value: "",
+      });
+      const out = await runFastAct(h.deps, {
+        instruction: INSTRUCTION,
+        pathname: PATH,
+        plans: new Map([[plan.key, plan]]),
+      });
+      expect(h.asked).toHaveLength(1);
+      expect(h.asked[0]).toContain(`(${state})`);
+      // Already in the asked state: the step is done and nothing is clicked.
+      expect(out).toEqual({
+        kind: "done",
+        via: "already",
+        selector: "body:nth-of-type(1) > terms:nth-of-type(1)",
+      });
+      expect(h.touched).toEqual([]);
+    },
+  );
+
+  it.each(["disabled", "state unknown", "disabled, state unknown"])(
+    "does not pass a step on a control that only says: %s",
+    async (state) => {
+      // "Disabled" is not something a step asks for: "click Submit" on a
+      // disabled Submit has not been done.
+      const h = harness([control({ state })], { action: "already", index: 0, value: "" });
+      const out = await runFastAct(h.deps, {
+        instruction: "Place the order",
+        pathname: PATH,
+        plans: new Map(),
+      });
+      expect(out.kind).toBe("handoff");
+      expect(h.touched).toEqual([]);
+    },
+  );
+
+  it("hands over when the model says already about a control that shows no state", async () => {
+    const h = harness([control({})], { action: "already", index: 0, value: "" });
+    const out = await runFastAct(h.deps, {
+      instruction: "Place the order",
+      pathname: PATH,
+      plans: new Map(),
+    });
+    expect(out.kind).toBe("handoff");
+    expect(h.touched).toEqual([]);
+  });
+
+  it("hands over a page that lists no control at all", async () => {
+    const h = harness([], { action: "none", index: 0, value: "" });
+    const out = await runFastAct(h.deps, {
+      instruction: INSTRUCTION,
+      pathname: PATH,
+      plans: new Map(),
+    });
+    expect(out.kind).toBe("handoff");
+    expect(h.asked).toEqual([]);
+  });
+
+  it("keeps the interaction's own error when the release fails too", async () => {
+    const h = harness([control({})], { action: "click", index: 0, value: "" });
+    h.deps.interact = async () => {
+      throw new Error("click intercepted");
+    };
+    h.deps.claim = async (expected) => ({
+      selector: expected.selector ?? "",
+      release: async () => {
+        throw new Error("renderer gone");
+      },
+    });
+    await expect(
+      runFastAct(h.deps, { instruction: "Place the order", pathname: PATH, plans: new Map() }),
+    ).rejects.toThrow("click intercepted");
+  });
+});
+
+describe("steps that pick by position", () => {
+  const row = (n: number, item: string): ActControl =>
+    control({
+      name: "Remove",
+      context: item,
+      selector: `ul:nth-of-type(1) > li:nth-of-type(${n}) > button:nth-of-type(1)`,
+    });
+  const INSTRUCTION = "Remove the first item";
+
+  it("never records a step the instruction does not pin to one control by name", async () => {
+    const h = harness([row(1, "Espresso beans"), row(2, "Decaf beans")], {
+      action: "click",
+      index: 0,
+      value: "",
+    });
+    const out = await runFastAct(h.deps, {
+      instruction: INSTRUCTION,
+      pathname: PATH,
+      plans: new Map(),
+    });
+    expect(out.kind).toBe("done");
+    expect(out.kind === "done" ? out.plan : "n/a").toBeUndefined();
+  });
+
+  it("does not follow an old row once another is inserted before it", async () => {
+    const beans = row(2, "Espresso beans");
+    // A plan from before this rule, recorded when Espresso beans was first.
+    const plan = planFor(INSTRUCTION, row(1, "Espresso beans"));
+    const h = harness([row(1, "Cold brew"), beans], { action: "click", index: 0, value: "" });
+    const out = await runFastAct(h.deps, {
+      instruction: INSTRUCTION,
+      pathname: PATH,
+      plans: new Map([[plan.key, plan]]),
+    });
+    expect(h.asked).toHaveLength(1);
+    expect(h.touched.map((t) => t.selector)).toEqual([row(1, "x").selector]);
+    expect(out.kind === "done" ? out.via : out.kind).toBe("model");
+  });
+
+  it("records and replays a step whose words name the row", async () => {
+    const instruction = "Remove the decaf beans";
+    const controls = [row(1, "Espresso beans"), row(2, "Decaf beans")];
+    const first = harness(controls, { action: "click", index: 1, value: "" });
+    const out = await runFastAct(first.deps, { instruction, pathname: PATH, plans: new Map() });
+    const plan = out.kind === "done" ? out.plan : undefined;
+    expect(plan).toBeDefined();
+    const again = harness([row(1, "Cold brew"), row(2, "Espresso beans"), row(3, "Decaf beans")]);
+    const replayed = await runFastAct(again.deps, {
+      instruction,
+      pathname: PATH,
+      plans: new Map(plan ? [[plan.key, plan]] : []),
+    });
+    expect(again.asked).toEqual([]);
+    expect(replayed.kind === "done" ? replayed.via : replayed.kind).toBe("relocated");
+    expect(again.touched.map((t) => t.selector)).toEqual([row(3, "x").selector]);
+  });
+});
+
+describe("what a plan may hold", () => {
+  it("accepts only a selector made of tag names and positions", () => {
+    const plan = planFor("Click Place order", control({}));
+    expect(actPlanSchema.safeParse(plan).success).toBe(true);
+    for (const selector of [
+      "#acct-4111111111111111",
+      "#\\34 111",
+      "button.pay",
+      '[data-user="sam"]',
+    ]) {
+      expect(actPlanSchema.safeParse({ ...plan, selector }).success, selector).toBe(false);
+    }
+  });
+});
+
+describe("a page with a frame that cannot be read", () => {
+  it("hands over instead of refusing when the model finds no match in the list", async () => {
+    const h = harness([control({})], { action: "none", index: 0, value: "" }, false, true);
+    const out = await runFastAct(h.deps, {
+      instruction: "Click Pay now",
+      pathname: PATH,
+      plans: new Map(),
+    });
+    expect(out.kind).toBe("handoff");
+  });
+
+  it("still refuses when the whole page was listed", async () => {
+    const h = harness([control({})], { action: "none", index: 0, value: "" });
+    const out = await runFastAct(h.deps, {
+      instruction: "Click Pay now",
+      pathname: PATH,
+      plans: new Map(),
+    });
+    expect(out.kind).toBe("refused");
   });
 });

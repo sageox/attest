@@ -17,7 +17,7 @@ import {
   system1Act,
   system1Extract,
 } from "./arms.mjs";
-import { HELDOUT2_TASKS, HELDOUT_TASKS } from "./heldout.mjs";
+import { HELDOUT2_TASKS, HELDOUT3_TASKS, HELDOUT_TASKS } from "./heldout.mjs";
 import { LONG_CTX, MODEL, SHORT_CTX, chat, meter, resetMeter, setNumCtx } from "./llm.mjs";
 import { scoreAct, scoreExtract, scoreObject } from "./score.mjs";
 import { ORIGIN, serve } from "./server.mjs";
@@ -31,7 +31,7 @@ const { values: args } = parseArgs({
     only: { type: "string" },
     // "act" or "extract": the two are run as separate batches.
     kind: { type: "string" },
-    // "heldout" / "heldout2": extract tasks written after a fix, in place of the main set.
+    // "heldout" / "heldout2" / "heldout3": extract tasks written after a fix, in place of the main set.
     set: { type: "string", default: "main" },
     // Comma-separated hard-case tags; tasks run in the order the tags are given.
     tags: { type: "string" },
@@ -67,8 +67,13 @@ const rank = (task) => {
   const at = wantedTags.findIndex((tag) => task.tags.includes(tag));
   return at === -1 ? wantedTags.length : at;
 };
-const SETS = { main: TASKS, heldout: HELDOUT_TASKS, heldout2: HELDOUT2_TASKS };
-if (!(args.set in SETS)) throw new Error("--set main|heldout|heldout2");
+const SETS = {
+  main: TASKS,
+  heldout: HELDOUT_TASKS,
+  heldout2: HELDOUT2_TASKS,
+  heldout3: HELDOUT3_TASKS,
+};
+if (!(args.set in SETS)) throw new Error("--set main|heldout|heldout2|heldout3");
 const todo = SETS[args.set].filter(
   (task, position) =>
     (!args.only || args.only.split(",").includes(task.id)) &&

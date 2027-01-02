@@ -777,6 +777,13 @@ function cacheSlug(action: string, key: string): string {
 }
 
 /**
+ * Removing the claim mark is one attribute write. Two seconds is far more than
+ * a live renderer needs and short enough that a stalled one costs the step
+ * little; a mark left behind is a random attribute nothing else reads.
+ */
+const ACT_RELEASE_TIMEOUT_MS = 2_000;
+
+/**
  * How the compact resolver took an `act`, and the plan to keep when the step
  * is replayable. The plan holds digests, a CSS selector and offsets only (see
  * `actPlanSchema`), so it is safe to write to a committed plans file.
@@ -3023,6 +3030,30 @@ function realExecute<A extends WebAction>(
     }
   };
 
+  /**
+   * A model request held to the step's budget. The deadline does not stop the
+   * request: its reply can arrive during a later step and move the shared
+   * token counters there. Until it settles it is counted as abandoned, which
+   * is what tells the meter that a later delta is not that step's alone.
+   */
+  const withinBudget = <T>(budget: ReturnType<typeof stepBudget>, request: Promise<T>) => {
+    let settled = false;
+    const settle = (): void => {
+      settled = true;
+    };
+    void request.then(settle, settle);
+    return budget.within(request).catch((error: unknown) => {
+      if (!settled) {
+        state.llmMeter.abandoned += 1;
+        const done = (): void => {
+          state.llmMeter.abandoned -= 1;
+        };
+        void request.then(done, done);
+      }
+      throw error;
+    });
+  };
+
   const fail = (
     raw: RawOf<A>,
     message: string,
@@ -3516,7 +3547,7 @@ function realExecute<A extends WebAction>(
           fast = await runFastAct(
             {
               snapshot: () => budget.within(evaluate.call(driver.page, ACT_SNAPSHOT_EXPRESSION)),
-              choose: (messages) => budget.within(choose.call(driver, messages)),
+              choose: (messages) => withinBudget(budget, choose.call(driver, messages)),
               claim: async (expected, unique) => {
                 const nonce = randomUUID();
                 const selector = `[${ACT_CLAIM_ATTRIBUTE}="${nonce}"]`;
@@ -3527,16 +3558,21 @@ function realExecute<A extends WebAction>(
                 return {
                   selector,
                   // Best effort: the click may have navigated the element away.
+                  // On its own short clock, not the step's: a renderer that
+                  // stalls after the click would otherwise hold a finished
+                  // step until the whole invocation is killed.
                   release: () =>
-                    evaluate
-                      .call(
+                    withDeadline(
+                      evaluate.call(
                         driver.page,
                         `document.querySelector(${JSON.stringify(selector)})?.removeAttribute(${JSON.stringify(ACT_CLAIM_ATTRIBUTE)})`,
-                      )
-                      .then(
-                        () => undefined,
-                        () => undefined,
                       ),
+                      ACT_RELEASE_TIMEOUT_MS,
+                      "web act cleanup",
+                    ).then(
+                      () => undefined,
+                      () => undefined,
+                    ),
                 };
               },
               interact: (kind, selector, value) =>
@@ -3570,14 +3606,17 @@ function realExecute<A extends WebAction>(
           return {
             success: true,
             // The selector only: a typed value never enters a message.
-            message: `Action performed on selector: ${fast.selector}`,
+            message:
+              fast.via === "already"
+                ? `Nothing to do, the control already holds the requested state: ${fast.selector}`
+                : `Action performed on selector: ${fast.selector}`,
             actionDescription: ap.instruction,
             actions: [],
           };
         });
         // A replayed step reached no model, so it reports as the cache hit it is
         // even on its first use this session.
-        if (fast?.kind === "done" && fast.via !== "model") {
+        if (fast?.kind === "done" && (fast.via === "replay" || fast.via === "relocated")) {
           state.seen.add(cacheSlug("act", ap.instruction));
         }
         // raw.cacheStatus comes from the session-local decision, not Stagehand's
@@ -3654,7 +3693,7 @@ function realExecute<A extends WebAction>(
             {
               pageText: () => budget.within(evaluate.call(driver.page, EXTRACT_TEXT_EXPRESSION)),
               ask: (messages, replySchema) =>
-                budget.within(choose.call(driver, messages, replySchema)),
+                withinBudget(budget, choose.call(driver, messages, replySchema)),
             },
             { query: ep.query, schema },
           );

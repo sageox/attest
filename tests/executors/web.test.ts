@@ -3618,7 +3618,7 @@ describe("web executor — waitFor gone condition", () => {
     // A page with one Save button: the snapshot lists it, the claim accepts it.
     const evaluate = (async (expression: string) => {
       if (expression.includes("setAttribute(")) return true;
-      if (expression.includes("listed.map")) return [control];
+      if (expression.includes("listed.map")) return { controls: [control], unseen: false };
       if (expression.includes("opaque")) return { text: "Total 5", opaque: false };
       return undefined;
     }) as NonNullable<FakeDriver["page"]["evaluate"]>;
@@ -3705,6 +3705,74 @@ describe("web executor — waitFor gone condition", () => {
       expect(outcome.status).toBe("completed");
       expect(extractsHandedOff).toEqual(["the total"]);
     }, 5_000);
+
+    it("aRendererThatStallsAfterTheClickDoesNotHoldTheStep", async () => {
+      const clicks: string[] = [];
+      const driver = {
+        ...fakeDriver({
+          evaluate: (async (expression: string) => {
+            // The cleanup after the click never answers.
+            if (expression.includes("removeAttribute(")) return new Promise(() => undefined);
+            return evaluate(expression);
+          }) as NonNullable<FakeDriver["page"]["evaluate"]>,
+          interact: async (kind) => {
+            clicks.push(kind);
+          },
+        }),
+        choose: async () => ({ action: "click", index: 0, value: "" }),
+      };
+      const { exec } = await buildReal(driver as FakeDriver, { act: { resolver: "compact" } });
+      const outcome = await exec.execute(
+        webExecutor.actions.act({ instruction: "Save it", timeoutMs: 20_000 }),
+        ctx(),
+      );
+      expect(outcome.status).toBe("completed");
+      expect(clicks).toEqual(["click"]);
+    }, 6_000);
+
+    it("aLateReplyIsNotBilledToTheNextStep", async () => {
+      const counters = sessionCounters();
+      const late: (() => void)[] = [];
+      let calls = 0;
+      const driver = {
+        ...fakeDriver({
+          evaluate,
+          interact: async () => undefined,
+          metrics: counters.read,
+        }),
+        // The first request outlives its step; the later ones answer at once.
+        choose: () => {
+          calls += 1;
+          if (calls > 1) {
+            // The stalled request answers while the next step is at the model.
+            if (calls === 2) late[0]?.();
+            counters.spend({ totalPromptTokens: 100 });
+            return Promise.resolve({ action: "click", index: 0, value: "" });
+          }
+          return new Promise((resolve) => {
+            late.push(() => {
+              counters.spend({ totalPromptTokens: 7_000 });
+              resolve({ action: "click", index: 0, value: "" });
+            });
+          });
+        },
+      };
+      const { exec } = await buildReal(driver as FakeDriver, {
+        act: { resolver: "compact" },
+        model: USAGE_MODEL,
+      });
+      const act = (timeoutMs: number) =>
+        exec.execute(webExecutor.actions.act({ instruction: "Save it", timeoutMs }), ctx());
+      const prompt = (outcome: Awaited<ReturnType<typeof act>>) =>
+        (outcome.llm ?? []).map((record) => record.promptTokens);
+
+      expect((await act(200)).status).toBe("timeout");
+      // The late 7,000 tokens are not this step's: the step reports no
+      // measurement rather than a wrong one.
+      expect(prompt(await act(5_000))).toEqual([]);
+      // With nothing outstanding, a step is billed its own request again.
+      expect(prompt(await act(5_000))).toEqual([100]);
+    }, 10_000);
 
     it("aHandoffToStagehandGetsOnlyTheTimeThatIsLeft", async () => {
       const { exec, handedOff } = await compact(async () => {

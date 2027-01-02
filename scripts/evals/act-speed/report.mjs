@@ -113,6 +113,18 @@ for (const c of cells) {
     short.push(`${c.arm}/${c.phase}: ${c.n} samples, expected ${c.trials * TASKS_PER_CELL}`);
   }
 }
+// A cell that failed before its first sample has no row to come up short.
+// run.sh lists every cell it asked for; each must have left something.
+const asked = join(dir, "cells.txt");
+if (existsSync(asked)) {
+  for (const line of readFileSync(asked, "utf8").split("\n").filter(Boolean)) {
+    const [arm, phase, trial] = line.split(" ");
+    const ran = samples.some(
+      (r) => r.arm === arm && r.phase === phase && r.trial === Number(trial),
+    );
+    if (!ran) short.push(`${arm}/${phase}/t${trial}: no samples at all`);
+  }
+}
 
 // Every non-correct outcome, so a reader can audit each one by task.
 const failures = {};

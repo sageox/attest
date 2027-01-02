@@ -15,12 +15,16 @@ TRIALS="${TRIALS:-3}"
 FIRST_TRIAL="${FIRST_TRIAL:-1}"
 [ -z "${FRESH:-}" ] || rm -rf "$OUT"
 mkdir -p "$OUT"
-# The attest-fast arm runs the built product module.
-[ -f ../../../dist/executors/web-fast-act.js ] || (cd ../../.. && pnpm build)
+# The attest-fast arm runs the built product module. Built every time: a dist
+# left from before an edit would be measured as if it were the edit.
+(cd ../../.. && pnpm build)
 
 # A failed cell must not end the run: report.mjs names every cell that came up
 # short, and refuses to pass.
 cell() {
+  # Every cell that was asked for, so the report can name one that left no
+  # sample at all.
+  grep -qx "$1 $2 $3" "$OUT/cells.txt" 2>/dev/null || echo "$1 $2 $3" >>"$OUT/cells.txt"
   node run.mjs --arm "$1" --phase "$2" --trial "$3" --out "$OUT" ${TAGS:+--tags "$TAGS"} ||
     echo "CELL FAILED: $*"
 }

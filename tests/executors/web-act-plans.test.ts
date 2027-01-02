@@ -17,7 +17,7 @@ import type { ActPlan } from "../../src/executors/web-fast-act.js";
 const plan = (n: number, over: Partial<ActPlan> = {}): ActPlan => ({
   key: String(n).repeat(64).slice(0, 64),
   action: "click",
-  selector: `#control-${n}`,
+  selector: `body:nth-of-type(1) > button:nth-of-type(${n})`,
   fingerprint: "f".repeat(64),
   valueSpan: null,
   ...over,
@@ -70,8 +70,8 @@ describe("collectActPlans", () => {
   });
 
   it("drops a key two passing steps resolved differently, whatever their order", () => {
-    const a = plan(1, { selector: "#a" });
-    const b = plan(1, { selector: "#b" });
+    const a = plan(1, { selector: "body:nth-of-type(1) > a:nth-of-type(1)" });
+    const b = plan(1, { selector: "body:nth-of-type(1) > b:nth-of-type(1)" });
     const events = (first: ActPlan, second: ActPlan) => [
       operation("s1", "passed", first),
       operation("s2", "passed", second),
@@ -96,10 +96,14 @@ describe("the plans file", () => {
   it("merges by key and reports what changed", () => {
     const merged = mergeActPlans(
       [plan(1), plan(2)],
-      [plan(2, { selector: "#moved" }), plan(3), plan(1)],
+      [plan(2, { selector: "body:nth-of-type(1) > moved:nth-of-type(1)" }), plan(3), plan(1)],
     );
     expect(merged).toEqual({
-      plans: [plan(1), plan(2, { selector: "#moved" }), plan(3)],
+      plans: [
+        plan(1),
+        plan(2, { selector: "body:nth-of-type(1) > moved:nth-of-type(1)" }),
+        plan(3),
+      ],
       added: 1,
       updated: 1,
     });

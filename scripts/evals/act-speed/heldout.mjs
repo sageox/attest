@@ -88,11 +88,60 @@ ${INCIDENTS.map((i) => `<tr><td>${i.id}</td><td>${i.summary}</td><td>${i.severit
   );
 }
 
+// Pages for the third held-out set: text a framework splits across nodes,
+// display: contents wrappers, and values that exist only as a label on an image.
+// `append` with several strings makes one text node per string.
+function receipt() {
+  return layout(
+    "Receipt",
+    `<h1>Receipt</h1><p id="order"></p><p id="total"></p><p id="items"></p><p id="tax"></p>
+<div style="display:contents"><span>Order status: </span>Delivered</div>
+<p>Paid with Visa ending 4410</p>
+<script>
+document.getElementById('order').append('Order ', 'A-', '7731');
+document.getElementById('total').append('Total: $', '48.50');
+document.getElementById('items').append('Items: ', '1', ',204');
+document.getElementById('tax').append('Tax: ', '$', '3.88');
+</script>`,
+  );
+}
+
+function shipment() {
+  return layout(
+    "Shipment",
+    `<h1>Shipment</h1>
+<p>Carrier: <img alt="Northwind Express" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="60" height="16"></p>
+<p>Status: <span role="img" aria-label="In transit" style="display:inline-block;width:14px;height:14px;background:#2a7"></span></p>
+<p id="tracking"></p><p>Estimated delivery: March 9</p><p>Signature required: Yes</p>
+<script>document.getElementById('tracking').append('Tracking number: ', 'NW', '-', '558210');</script>`,
+  );
+}
+
+function pricing() {
+  return layout(
+    "Pricing",
+    `<h1>Plans</h1><div style="display:grid;grid-template-columns:repeat(3,auto);gap:6px 24px">
+<div style="display:contents"><span>Plan</span><span>Price per month</span><span>Seats</span></div>
+<div style="display:contents"><span>Starter</span><span id="p1"></span><span id="s1"></span></div>
+<div style="display:contents"><span>Team</span><span id="p2"></span><span id="s2"></span></div>
+<div style="display:contents">Enterprise<span>Contact us</span><span>Unlimited</span></div></div>
+<script>
+document.getElementById('p1').append('$', '9', '.00');
+document.getElementById('s1').append('Up to ', '5');
+document.getElementById('p2').append('$', '29', '.00');
+document.getElementById('s2').append('Up to ', '25');
+</script>`,
+  );
+}
+
 export const HELDOUT_PAGES = {
   "/plan.html": plan,
   "/event.html": event,
   "/device.html": device,
   "/roster.html": roster,
+  "/receipt.html": receipt,
+  "/shipment.html": shipment,
+  "/pricing.html": pricing,
 };
 
 const task = (id, page, instruction, schema, answer, tags) => ({
@@ -294,5 +343,75 @@ export const HELDOUT2_TASKS = [
     z.object({ severity, owner: z.string() }),
     { severity: "minor", owner: "Mei Chen" },
     ["table", "enum", "multi-field"],
+  ),
+];
+
+// A third held-out set, written after a review showed the page text joined
+// split text nodes with a space, dropped display: contents text and never read
+// image labels. Written and frozen before anything ran on these pages.
+export const HELDOUT3_TASKS = [
+  task(
+    "h3-receipt-total",
+    "/receipt.html",
+    "Extract the total of the receipt.",
+    z.object({ total: z.string() }),
+    { total: "$48.50" },
+    ["split-text"],
+  ),
+  task(
+    "h3-receipt-items",
+    "/receipt.html",
+    "Extract the number of items and the tax.",
+    z.object({ items: z.number(), tax: z.string() }),
+    { items: 1204, tax: "$3.88" },
+    ["split-text", "number", "multi-field"],
+  ),
+  task(
+    "h3-receipt-status",
+    "/receipt.html",
+    "Extract the order id and the order status.",
+    z.object({ orderId: z.string(), status: z.string() }),
+    { orderId: "A-7731", status: "Delivered" },
+    ["split-text", "display-contents", "multi-field"],
+  ),
+  task(
+    "h3-receipt-coupon",
+    "/receipt.html",
+    "Extract the coupon code used on this receipt.",
+    z.object({ coupon: z.string().nullable() }),
+    { coupon: null },
+    ["nullable", "missing", "refusal"],
+  ),
+  task(
+    "h3-ship-carrier",
+    "/shipment.html",
+    "Extract the carrier and the shipment status.",
+    z.object({ carrier: z.string(), status: z.string() }),
+    { carrier: "Northwind Express", status: "In transit" },
+    ["labelled-image", "multi-field"],
+  ),
+  task(
+    "h3-ship-tracking",
+    "/shipment.html",
+    "Extract the tracking number and the estimated delivery date.",
+    z.object({ tracking: z.string(), eta: z.string() }),
+    { tracking: "NW-558210", eta: "March 9" },
+    ["labelled-image", "split-text", "multi-field"],
+  ),
+  task(
+    "h3-pricing-team",
+    "/pricing.html",
+    "Extract the monthly price and the seat limit of the Team plan.",
+    z.object({ price: z.string(), seats: z.string() }),
+    { price: "$29.00", seats: "Up to 25" },
+    ["display-contents", "split-text", "multi-field"],
+  ),
+  task(
+    "h3-pricing-enterprise",
+    "/pricing.html",
+    "Extract the price of the Enterprise plan and the length of its free trial in days.",
+    z.object({ price: z.string(), trialDays: z.number().nullable() }),
+    { price: "Contact us", trialDays: null },
+    ["display-contents", "nullable", "partly-missing", "refusal"],
   ),
 ];

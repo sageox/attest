@@ -239,20 +239,25 @@ npx --no-install attest compile && npx --no-install attest exec   # second run: 
 |---|---|
 | A recorded plan whose control is the only one with its identity | 0 |
 | Anything else in the main document | 1 small closed-choice request |
-| A frame, shadow root, dropdown option or drag | Stagehand's `act`, as before |
+| A checkbox, switch or other control that shows a state | 1 request, every run |
+| A frame, shadow root, dropdown option, drag or non-plain text field | Stagehand's `act`, as before |
 
 - **Off by default.** Without `act`, or with `resolver: "stagehand"`, nothing changes.
 - **A changed control is never replayed.** A plan runs only when exactly one control has the recorded role, name, neighboring text and region. A different control behind the same selector, or two identical rows, goes back to the model.
-- **Refusal is an answer.** When no control is exactly the target, the step fails without touching the page.
+- **Toggles are never replayed.** The click that ticks a box on one run unticks it on the next, so a control that shows a state always goes to the model, which can answer "already in that state" and click nothing.
+- **Refusal is an answer.** When the model sees every listed control and none is the target, the step fails without touching the page. What this path merely cannot do goes to Stagehand.
 - **Recording is explicit.** `attest plans [run]` writes `<acceptanceRoot>/web-act-plans.json` from a finished run. It keeps only steps that passed inside scenarios that passed. `exec` never writes it.
-- **Recompile after recording.** Plans ride in the executor config, so a changed plans file changes the compiled manifest.
 
 <details><summary>Safety details and limits</summary>
 
+- **Recompile after recording.** Plans ride in the executor config, so a changed plans file changes the compiled manifest.
 - **Checked again at the click.** The control is re-read and marked in one step, and the click targets that mark. If the page changed in between, the step fails and touches nothing.
-- **Plans hold no text.** A plan is two digests, a CSS selector, an action and the offsets of the typed value inside the instruction. A `%variable%` value is never stored.
+- **Plans hold no text.** A plan is two digests, a selector, an action and the offsets of the typed value inside the instruction. The selector is tag names and positions only, never an id, class or attribute value. A `%variable%` value is never stored.
+- **Only steps that name their control are recorded.** "Remove the first item" picks by position, so it goes to the model every run. A step is recorded when every word of the control's name is in the instruction and no other control fits as well.
+- **No guessing between look-alikes.** Two controls that read the same to the model, or a frame that could not be read, send the step to Stagehand.
 - **Usage.** The compact request is billed in the same per-action usage record as Stagehand's calls.
 - The plans file only gains and updates entries. Delete it to record from scratch.
+- A toggle is recognized by its checked, pressed, expanded or selected state. A plain button that toggles without any of those looks like any other button and can be recorded.
 - During the click the target carries a `data-attest-act` attribute, removed right after. A page that watches its own attributes can observe it.
 
 </details>
@@ -264,13 +269,26 @@ With `act.resolver: "compact"`, a schema'd `extract` makes one model request ins
 | Page | What `extract` does |
 |---|---|
 | Plain page, text within 24,000 characters | one request over the whole visible text |
-| Has a frame or shadow root, or longer text | Stagehand's `extract`, as before |
+| Has something text cannot stand for, or longer text | Stagehand's `extract`, as before |
 | No `schema` | Stagehand's `extract`, as before |
 
 - **Missing is not a word.** The model fills your schema's own fields and may leave any of them `null`. A `null` your schema allows is returned; one it forbids fails the step.
 - **No usable answer goes to Stagehand.** A reply that is cut off, is not JSON or does not fit the schema hands the step to Stagehand's `extract`.
 - **"None" needs evidence.** A value of `null`, `none` or `n/a` is accepted only when the page shows that word; otherwise the step fails.
 - **Never cut.** Page text is sent whole or not at all.
+- **Never reworded.** Text nodes are joined as the page has them, so `$12.99` split across two nodes stays `$12.99`.
+
+<details><summary>What sends a page to Stagehand</summary>
+
+- A frame, shadow root, canvas or media element.
+- A list with several options selected, or a table with merged cells.
+- An image, or an element with no text, that carries its meaning in `alt` or `aria-label`.
+- Text changed by `text-transform`, text made by `::before` / `::after`, and preformatted whitespace.
+- A table cell whose own text contains `|`.
+
+A label on a link, button or field is not read: it names a control.
+
+</details>
 
 Measurements: [`scripts/evals/act-speed`](../../scripts/evals/act-speed/README.md).
 
