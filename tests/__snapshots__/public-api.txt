@@ -310,6 +310,12 @@ type  WebWaitForURLTerminalCode
 value withRedactedInvokeErrors
 value writeScreensDocument
 
+# @sageox/attest/backends/host (4)
+type  HostSession
+value hostSessionProvider
+type  HostSessionProviderOptions
+type  PreparedHostSession
+
 # @sageox/attest/backends/shuru (4)
 value ATTEST_BASE_CHECKPOINT
 value shuruProvider

@@ -366,6 +366,12 @@ const EXPECTED_PATHS = [
   "dist/cli/signal-scope.d.ts",
   "dist/cli/system-under-test.js",
   "dist/cli/system-under-test.d.ts",
+  "dist/backends/host/index.js",
+  "dist/backends/host/index.d.ts",
+  "dist/backends/host/provider.js",
+  "dist/backends/host/provider.d.ts",
+  "dist/backends/host/staging.js",
+  "dist/backends/host/staging.d.ts",
   "dist/backends/shuru/index.js",
   "dist/backends/shuru/index.d.ts",
   "dist/backends/shuru/preflight.js",
@@ -497,6 +503,7 @@ describe("pack guard: tarball contents", () => {
     // Pinned, so an entry point cannot appear or vanish without this test changing.
     expect(Object.keys(manifest.exports).sort()).toEqual([
       ".",
+      "./backends/host",
       "./backends/shuru",
       "./executors/hyprland",
     ]);

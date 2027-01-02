@@ -49,6 +49,10 @@
       "types": "./dist/backends/shuru/index.d.ts",
       "import": "./dist/backends/shuru/index.js"
     },
+    "./backends/host": {
+      "types": "./dist/backends/host/index.d.ts",
+      "import": "./dist/backends/host/index.js"
+    },
     "./executors/hyprland": {
       "types": "./dist/executors/hyprland/index.d.ts",
       "import": "./dist/executors/hyprland/index.js"

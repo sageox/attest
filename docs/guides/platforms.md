@@ -33,9 +33,11 @@ Web scenarios are experimental and run real Chromium inside each session microVM
 
 Each scenario runs in a session on the backend your project registers with `app.useSessionProvider(...)`, or the command fails. Attest has **no default backend**: a project that registers none gets a message naming the fix. It never falls back to running your tests in the host process, where there is no isolation and no network allowlist to enforce ([ADR-004, decision 11](../adr/004-backend-adapters-are-swappable-behind-one-contract.md#11-there-is-no-default-backend-a-session-runs-on-a-configured-one-or-the-command-fails)).
 
-The backend this package bundles is Shuru (`@sageox/attest/backends/shuru`), a microVM sandbox for Apple Silicon macOS and for ARM64 or x86-64 Linux with `/dev/kvm`.
+The isolated backend this package bundles is Shuru (`@sageox/attest/backends/shuru`), a microVM sandbox for Apple Silicon macOS and for ARM64 or x86-64 Linux with `/dev/kvm`.
 
-**On any other host you supply your own backend.** That means implementing the `SessionProvider` type exported from `@sageox/attest`. Be aware of what that costs today: the contract is unstable before 1.0, there is no guide for it yet, and [ADR-004](../adr/004-backend-adapters-are-swappable-behind-one-contract.md) is its only specification. The bundled Shuru backend under `src/backends/shuru/` is the working example.
+**To drive something on a real machine**, such as a Windows desktop or a phone, use `hostSessionProvider` from `@sageox/attest/backends/host`. It runs sessions in this process, with no isolation and no network allowlist, so use a machine you can throw away. See [driving something a microVM cannot hold](writing-runners.md#driving-something-a-microvm-cannot-hold).
+
+**For any other substrate you write the backend.** That means implementing the `SessionProvider` type exported from `@sageox/attest`. The contract is unstable before 1.0, and [ADR-004](../adr/004-backend-adapters-are-swappable-behind-one-contract.md) is its specification. The bundled backends under `src/backends/` are the working examples.
 
 ## What installing brings
 

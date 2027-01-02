@@ -28,6 +28,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one suite on macOS, Windows and Linux still line up. See
   [Name and tag a run](docs/guides/publishing.md#name-and-tag-a-run).
 
+- **Run sessions on a real machine.** `hostSessionProvider`, from `@sageox/attest/backends/host`, is the base for
+  an executor that drives something a microVM cannot hold: a Windows desktop, an iOS simulator, a phone. It loads
+  the bundle and installed executor packages, queues sessions for the one device and cleans up; you write
+  `prepare`. It is no sandbox, says so in its capabilities, and is never chosen for you. See
+  [Driving something a microVM cannot hold](docs/guides/writing-runners.md#driving-something-a-microvm-cannot-hold).
+
 ### Changed
 
 - **Hyprland screenshots are over four times faster** on a virtual machine, where compressing the image took most

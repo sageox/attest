@@ -31,6 +31,7 @@ const PackageJsonSchema = z.strictObject({
     ".": z.strictObject({ types: z.string(), import: z.string() }),
     // A new backend subpath is published API surface (ADR-004 D1), so each one
     // is enumerated.
+    "./backends/host": z.strictObject({ types: z.string(), import: z.string() }),
     "./backends/shuru": z.strictObject({ types: z.string(), import: z.string() }),
     // So is an executor subpath: the one first-party platform
     // executor core carries (ADR-008, revision of 2026-12-09).
@@ -133,6 +134,11 @@ describe("publish guard: package.json invariants", () => {
     // ADR-004 D1: importing the package root must not pull in a backend.
     expect(pkg.exports["./backends/shuru"].import).toBe("./dist/backends/shuru/index.js");
     expect(pkg.exports["./backends/shuru"].types).toBe("./dist/backends/shuru/index.d.ts");
+  });
+
+  it("exposes the host backend only through its own subpath export", () => {
+    expect(pkg.exports["./backends/host"].import).toBe("./dist/backends/host/index.js");
+    expect(pkg.exports["./backends/host"].types).toBe("./dist/backends/host/index.d.ts");
   });
 
   it("exposes the hyprland executor only through its own subpath export", () => {
