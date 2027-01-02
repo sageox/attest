@@ -42,62 +42,7 @@
             "startedAt": "2026-08-26T11:00:00.000Z",
             "durationMs": 0,
             "operations": [
-              {
-                "call": {
-                  "surface": "ops",
-                  "module": "reports",
-                  "verb": "fetch"
-                },
-                "status": "failed",
-                "durationMs": 0,
-                "diagnostics": [
-                  {
-                    "severity": "error",
-                    "code": "attest.runtime.invocation-timeout",
-                    "message": "invocation of ops/reports/fetch exceeded its 20ms timeout",
-                    "detail": {
-                      "offender": "ops/reports/fetch"
-                    }
-                  },
-                  {
-                    "severity": "error",
-                    "code": "attest.runner.step-failed",
-                    "message": "verb did not complete (status=timeout): invocation of ops/reports/fetch exceeded its 20ms timeout"
-                  }
-                ],
-                "evidence": [],
-                "envelope": {
-                  "version": 1,
-                  "status": "timeout",
-                  "data": null,
-                  "diagnostics": [
-                    {
-                      "severity": "error",
-                      "code": "attest.runtime.invocation-timeout",
-                      "message": "invocation of ops/reports/fetch exceeded its 20ms timeout",
-                      "detail": {
-                        "offender": "ops/reports/fetch"
-                      }
-                    }
-                  ],
-                  "evidence": [],
-                  "llm": [],
-                  "subActions": [],
-                  "verbTitle": "Fetch the nightly report",
-                  "timing": {
-                    "startedAt": "2026-08-26T11:00:00.000Z",
-                    "durationMs": 0
-                  }
-                },
-                "checks": [
-                  {
-                    "check": "verb completed",
-                    "expr": null,
-                    "outcome": "failed",
-                    "actual": "timeout"
-                  }
-                ]
-              }
+              {"call":{"surface":"ops","module":"reports","verb":"fetch"},"status":"failed","durationMs":0,"diagnostics":[{"severity":"error","code":"attest.runtime.invocation-timeout","message":"invocation of ops/reports/fetch exceeded its 20ms timeout","detail":{"offender":"ops/reports/fetch"}},{"severity":"error","code":"attest.runner.step-failed","message":"verb did not complete (status=timeout): invocation of ops/reports/fetch exceeded its 20ms timeout"}],"evidence":[],"envelope":{"version":1,"status":"timeout","data":null,"diagnostics":[{"severity":"error","code":"attest.runtime.invocation-timeout","message":"invocation of ops/reports/fetch exceeded its 20ms timeout","detail":{"offender":"ops/reports/fetch"}}],"evidence":[],"llm":[],"subActions":[],"verbTitle":"Fetch the nightly report","timing":{"startedAt":"2026-08-26T11:00:00.000Z","durationMs":0}},"checks":[{"check":"verb completed","expr":null,"outcome":"failed","actual":"timeout"}]}
             ]
           }
         ],

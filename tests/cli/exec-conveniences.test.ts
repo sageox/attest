@@ -829,7 +829,7 @@ describe.concurrent("usage", () => {
     [["export", "--out", "x"], "export needs the run to export"],
     [["compile", "--rerun", "run_x"], "--rerun is an exec option"],
     [["report", "--json"], "--json is an exec option"],
-    [["exec", "--out", "x"], "--out is an export option"],
+    [["exec", "--out", "x"], "--out is an export, pack and unpack option"],
     [["exec", "--run-tag", "two words"], "a run tag is 1 to 40 characters"],
     [["exec", "--run-device-name", "Omarchy"], "--run-device-name describes --run-device"],
     [["compile", "--run-tag", "nightly"], "--run-tag is an exec and export option"],

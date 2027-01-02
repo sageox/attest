@@ -423,6 +423,22 @@ return { status: "completed", raw: { opened: true }, evidence: shot ? [shot] : [
 | `screen` | On a `png` only. `{ kind: "native", name }` places the screenshot in the published run map under `/<name>`; use a stable screen name, never user data. An action that also returns a screenshot of another screen, or of none, is left unplaced. |
 | Result | The ref to return in `evidence`, or `undefined` when nothing landed (diagnostics off, an empty payload). A write the contract refuses throws. |
 
+### Keep evidence small
+
+Evidence is most of what a run leaves on disk. Attest stores identical files of
+4 KB or more once per run, for your executor as well as the built-in ones, as
+long as the bytes match exactly.
+
+| Do | Why |
+|---|---|
+| Attach what `Page.captureScreenshot` or your tool returned, unchanged | Steps should not wait for compression. The run recompresses every PNG after its last scenario, yours included, with identical pixels. |
+| Pass `optimizeForSpeed: true` when you call `Page.captureScreenshot` yourself | Same pixels, less waiting. The larger file is recompressed for you. |
+| Keep timestamps, run ids and counters out of the picture and its metadata | One changed byte makes a second full copy. |
+| Attach a picture when the screen may have changed, not on every poll | The cheapest screenshot is the one not taken. |
+| Use `png` for screens | Only a `png` shows as an image in the report and can carry a `screen`. |
+| Return large text once, in `raw` or in `evidence`, not in both | Each copy is stored. |
+| Measure any new format on screenshots of real apps | Synthetic pages made WebP look 2 to 5 times smaller; on real ones the fast mode saved nothing. |
+
 ## Drawing a screen and reading program status
 
 An executor that drives a terminal should leave a picture and report what the
@@ -612,6 +628,41 @@ Two steps, so adopters can find it:
   [community executors](runner-catalog.md#community-executor-packages) table:
   the package name, what it drives, and the platforms its dependencies load on.
 
+## Driving something a microVM cannot hold
+
+A Windows desktop, an iOS simulator or a phone on a cable lives on a real
+machine, not in the Linux microVM. Run the session on that machine with
+`hostSessionProvider`:
+
+```ts
+import { hostSessionProvider } from "@sageox/attest/backends/host";
+
+app.useSessionProvider(
+  hostSessionProvider({
+    name: "pixel-9 (this machine)",
+    async prepare({ sessionId }) {
+      const device = await bootDevice("pixel-9"); // give every external call a timeout
+      return {
+        env: { DEVICE_ID: device.id },
+        diagnostics: [{ severity: "info", code: "phone.device", message: `ran on ${device.name}` }],
+        release: () => device.reset(),
+      };
+    },
+  }),
+);
+```
+
+It loads the bundle and installed executor packages, queues sessions for the
+one device, masks secrets in errors, and cleans up. You write `prepare`.
+
+| Know this | Why |
+|---|---|
+| **It is no sandbox** | Scenario code runs as you, with your network. Use a machine or runner you can throw away. |
+| **No allowlist, no browser** | It says so in `capabilities`, so Attest refuses a project that needs either. One project has one backend, so it cannot mix in Shuru web sessions. |
+| **One session at a time** by default | One screen, one pointer. A scenario with two personas is refused, not left waiting. Raise `maxSessions` only if the device has room. |
+
+An executor package can wrap it, and export a provider with the device's own options.
+
 ## Reaching a device or service outside the session
 
 Executors run inside the session's Linux microVM. A phone on a USB cable, a
@@ -657,13 +708,25 @@ if (token === undefined) {
 }
 ```
 
-<details><summary>Images from a device, today</summary>
+<details><summary>Images from a device</summary>
 
-- The public evidence path is `createScreenCapturer`, which draws email HTML
-  and terminal text. There is no public way yet to attach a device's own
-  image (ADR-008 D2, D5).
-- Return the image's metadata (type, size, SHA-256) in `raw` with a warning
-  diagnostic. Don't wrap a photo in an email: the report would file it as one.
+Attach the device's own picture with the evidence writer. It lands on the step
+in the report, filed as a native screen:
+
+```ts
+const image = await device.screenshot(); // PNG bytes
+const ref = await resources.evidence.write(`after-tap-${++shots}`, image, "png", {
+  label: "After the tap",
+  screen: { kind: "native", name: "home" },
+});
+```
+
+- Return it in the outcome: `evidence: ref ? [ref] : []`. It is `undefined` when
+  the run keeps no diagnostics.
+- A name works once per session, hence the counter (`let shots = 0` in the
+  factory).
+- **Pixels are never masked.** Use a test account and a device with nothing
+  personal on it.
 
 </details>
 

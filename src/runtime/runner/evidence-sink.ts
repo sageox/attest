@@ -33,6 +33,7 @@ import { basename, dirname, join, sep } from "node:path";
 import type { Diagnostic } from "../../contracts/diagnostic.js";
 import { pathSegmentSchema, relativePathSchema } from "../../contracts/json.js";
 import type { DaemonArtifact } from "../daemon.js";
+import { EvidenceDedupe } from "./evidence-dedupe.js";
 
 /**
  * One diagnostic per artifact whose bytes could not be pulled, and per
@@ -85,6 +86,11 @@ export interface PullScenarioEvidenceOptions {
    * stale, and a recorded ref it omits needs a diagnostic.
    */
   expectedRefs?: ReadonlyMap<string, ReadonlySet<string>>;
+  /**
+   * Shared by every pull of one run, so scenarios that captured the same image
+   * store it once. Defaults to this pull alone.
+   */
+  dedupe?: EvidenceDedupe;
   /** Overrides {@link DEFAULT_EVIDENCE_PULL_RETRY} field by field. */
   retry?: Partial<EvidencePullRetryPolicy>;
 }
@@ -146,6 +152,7 @@ export async function pullScenarioEvidence(
 
   const retry: EvidencePullRetryPolicy = { ...DEFAULT_EVIDENCE_PULL_RETRY, ...opts.retry };
   let retryBudget = Math.max(0, retry.budget);
+  const dedupe = opts.dedupe ?? new EvidenceDedupe();
 
   const scenarioDir = join(opts.runsRoot, opts.runId, "scenarios", opts.scenarioInstanceId);
   const ownersPath = join(scenarioDir, PULL_OWNERS_FILE);
@@ -282,8 +289,13 @@ export async function pullScenarioEvidence(
         }
         // Exclusive create: the name carries a UUID, so a collision means
         // something else is at that path and must not be written through.
-        await writeFile(tmp, read.bytes, { flag: "wx" });
+        const linked = await dedupe.link(read.bytes, tmp);
+        if (!linked) await writeFile(tmp, read.bytes, { flag: "wx" });
         await rename(tmp, target);
+        // POSIX rename does nothing when both names already share one inode, as
+        // when a new session re-serves the bytes at this path, and leaves `tmp`.
+        if (linked) await rm(tmp, { force: true });
+        else await dedupe.remember(read.bytes, target);
         claimedHere.set(artifact.id, sessionId);
         // An empty artifact is mirrored (a re-pull may still grow it) but is
         // not announced as landed; it gets the gap diagnostic instead.

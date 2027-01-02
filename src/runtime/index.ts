@@ -137,3 +137,4 @@ export {
 export { contradictoryNetworkPostureMessage } from "./network-posture.js";
 
 export { type FixtureSnapshot, snapshotProjectFixtures } from "./project-fixtures.js";
+export { transpileTypeScript } from "./ts-transpile.js";

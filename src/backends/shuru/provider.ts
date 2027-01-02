@@ -6,10 +6,12 @@ import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { closeSync, copyFileSync, mkdirSync, openSync, readSync, statSync } from "node:fs";
 import { type AddressInfo, createServer } from "node:net";
 import { basename, join } from "node:path";
+import type { Readable } from "node:stream";
 import { promisify } from "node:util";
 
 import { AttestError, offense } from "../../app/errors.js";
 import type { JsonObject } from "../../contracts/json.js";
+import type { ScenarioOutcome } from "../../contracts/report.js";
 import type { CallAddress } from "../../contracts/run-spec.js";
 import type { RuntimeEnvelope } from "../../contracts/runtime-envelope.js";
 import type {
@@ -76,6 +78,7 @@ import {
   stagingBaseFor,
 } from "./staging.js";
 import { DaemonResponseLimitError, DaemonTransport, MAX_ARTIFACT_BYTES } from "./transport.js";
+import { type SessionReuseVerdict, type WarmVm, WarmVmPool, reuseKeyFor } from "./vm-reuse.js";
 import {
   isWireContractError,
   parseArtifactsResponse,
@@ -477,9 +480,61 @@ export interface ShuruLauncher {
    * the checkpoint store.
    */
   checkpointExists?(binary: string, name: string): Promise<CheckpointAnswer | undefined>;
+  /** Overrides {@link MISSING_CHECKPOINT_GRACE_MS}, so a test need not wait it out. */
+  missingCheckpointGraceMs?: number;
 }
 
 const execFileAsync = promisify(execFile);
+
+/**
+ * Runs a command whose answer matters only while the process has other work.
+ * `execFile` keeps the event loop alive until its child exits, so a run that
+ * had finished sat waiting for a checkpoint listing nobody would read: the
+ * listing takes seconds on a store holding many checkpoints, a short run less.
+ * Nothing here holds the loop. The child is killed when the process exits, so
+ * it does not outlive the run either.
+ *
+ * @internal exported for its test only.
+ */
+export function execWithoutHoldingExit(
+  binary: string,
+  args: readonly string[],
+  options: { encoding: "utf8"; timeout: number },
+): Promise<{ stdout: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(binary, [...args], { stdio: ["ignore", "pipe", "ignore"] });
+    const reap = (): void => {
+      child.kill("SIGKILL");
+    };
+    const timer = setTimeout(() => {
+      reap();
+      reject(new Error(`${binary} ${args.join(" ")} did not answer in ${options.timeout} ms`));
+    }, options.timeout);
+    const settled = (): void => {
+      clearTimeout(timer);
+      process.removeListener("exit", reap);
+    };
+    let stdout = "";
+    child.stdout.setEncoding(options.encoding);
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    child.once("error", (err) => {
+      settled();
+      reject(err);
+    });
+    child.once("close", (code, signal) => {
+      settled();
+      if (code === 0) resolve({ stdout });
+      else reject(new Error(`${binary} ${args.join(" ")} ended with ${signal ?? `code ${code}`}`));
+    });
+    process.once("exit", reap);
+    // All three would otherwise each keep the process from exiting.
+    timer.unref();
+    child.unref();
+    (child.stdout as Readable & { unref?: () => void }).unref?.();
+  });
+}
 
 /**
  * Asked before every launch and never cached: the answer vets the binary
@@ -541,10 +596,17 @@ export function checkpointProbe(
     binary: string,
     args: readonly string[],
     options: { encoding: "utf8"; timeout: number },
-  ) => Promise<{ stdout: string }> = execFileAsync,
-  pause: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  ) => Promise<{ stdout: string }> = execWithoutHoldingExit,
+  // Unref'd for the same reason as the listing itself.
+  pause: (ms: number) => Promise<void> = (ms) =>
+    new Promise((resolve) => setTimeout(resolve, ms).unref()),
 ): (binary: string, name: string) => Promise<CheckpointAnswer | undefined> {
   const found = new Set<string>();
+  // One answer per name for every provision that asks while it is being
+  // fetched: a wave of sessions starting together would otherwise each run
+  // its own listing, and a listing takes seconds on a store holding many
+  // content-addressed checkpoints.
+  const asking = new Map<string, Promise<CheckpointAnswer | undefined>>();
   const list = async (binary: string): Promise<string[]> => {
     // Same generous ceiling as the version probe: a slow answer only delays
     // a boot, while a tight one would silently skip the check.
@@ -557,9 +619,7 @@ export function checkpointProbe(
       .map((line) => line.trim().split(/\s+/)[0] ?? "")
       .filter((first) => first !== "" && first !== "NAME");
   };
-  return async (binary, name) => {
-    const key = `${binary}\0${name}`;
-    if (found.has(key)) return { exists: true };
+  const ask = async (binary: string, name: string, key: string) => {
     let listed: string[];
     try {
       listed = await list(binary);
@@ -570,11 +630,30 @@ export function checkpointProbe(
     } catch {
       return undefined;
     }
-    if (!listed.includes(name)) return { exists: false, listed };
+    if (!listed.includes(name)) return { exists: false, listed } as const;
     found.add(key);
-    return { exists: true };
+    return { exists: true } as const;
+  };
+  return (binary, name) => {
+    const key = `${binary}\0${name}`;
+    if (found.has(key)) return Promise.resolve({ exists: true });
+    let pending = asking.get(key);
+    if (pending === undefined) {
+      pending = ask(binary, name, key).finally(() => asking.delete(key));
+      asking.set(key, pending);
+    }
+    return pending;
   };
 }
+
+/**
+ * How long a boot may keep going after the listing said its checkpoint is
+ * missing. A daemon that answers inside it wins: a listing has omitted a
+ * checkpoint that was there, and a refusal ends the whole run. Ten seconds
+ * covers a boot on a loaded machine (2 to 3 s idle) and is far below the
+ * minutes an OS image download takes.
+ */
+const MISSING_CHECKPOINT_GRACE_MS = 10_000;
 
 const SHURU_CLI_LAUNCHER: ShuruLauncher = {
   requireBinary: () => requireShuruBinary(),
@@ -612,6 +691,8 @@ export function shuruProviderWithLauncher(
   launcher: ShuruLauncher,
 ): SessionProvider {
   const resolved = resolveShuruConfig(config);
+  // Stays empty with `sessionReuse: "off"`.
+  const warm = new WarmVmPool<ReusableVm>();
 
   return {
     name: "shuru",
@@ -647,17 +728,26 @@ export function shuruProviderWithLauncher(
       // adapter names host environment variables on a command line whose stderr
       // it tails, so it masks their values out of everything it surfaces.
       const resolvedSecrets = hostSecretValues(spec, resolved.secrets);
-      let session: ProvisionedSession;
+      let session: ProvisionedSession | undefined;
+      // Counted from here so the reuse pool can bound idle plus live VMs.
+      const left = warm.admit();
       try {
-        session = await provisionSession(spec, resolved, launcher);
+        session = await rearmedSession(spec, resolved, warm);
+        if (session === undefined) {
+          await warm.makeRoomForBoot();
+          session = await provisionSession(spec, resolved, launcher, warm);
+        }
       } catch (thrown) {
+        left();
         throw redactAdapterError(thrown, resolvedSecrets);
       }
       return {
         client: withRedactedInvokeErrors(session.client, resolvedSecrets),
-        teardown: async () => {
+        teardown: async (outcome) => {
           try {
-            await session.teardown();
+            await session.teardown(outcome);
+            // Only once the VM is gone or parked: a failed kill is retried.
+            left();
           } catch (thrown) {
             throw redactAdapterError(thrown, resolvedSecrets);
           }
@@ -687,6 +777,7 @@ async function provisionSession(
   spec: SessionSpec,
   config: ReturnType<typeof resolveShuruConfig>,
   launcher: ShuruLauncher,
+  warm?: WarmVmPool<ReusableVm>,
 ): Promise<ProvisionedSession> {
   const binary = launcher.requireBinary();
   launcher.requireHost?.();
@@ -695,11 +786,14 @@ async function provisionSession(
   refuseUnsetSecretUnderRealMode(spec, config.secrets);
   refuseSecretBoundBaseUrlUnderRealMode(spec, config.secrets);
   // A missing checkpoint otherwise surfaces only after Shuru has fetched its
-  // OS image, as one line at the end of the guest output.
-  const checkpoint = await launcher.checkpointExists?.(binary, config.checkpoint);
-  if (checkpoint?.exists === false) {
-    throw missingCheckpointError(config.checkpoint, checkpoint.listed);
-  }
+  // OS image, as one line at the end of the guest output. Asked here but not
+  // awaited: the listing takes seconds on a store holding many checkpoints,
+  // so it runs beside staging and the boot. Never rejects.
+  const checkpoint: Promise<CheckpointAnswer | undefined> =
+    launcher.checkpointExists?.(binary, config.checkpoint) ?? Promise.resolve(undefined);
+  const refuseMissingCheckpoint = (answer: CheckpointAnswer | undefined): void => {
+    if (answer?.exists === false) throw missingCheckpointError(config.checkpoint, answer.listed);
+  };
 
   const files = spec.files;
   installExitRelease();
@@ -779,6 +873,7 @@ async function provisionSession(
       // into this one VM, so only this session's daemon learns them.
       requestToken: randomBytes(32).toString("hex"),
       helloProof: randomBytes(32).toString("hex"),
+      ...(reuseKeyFor(spec, config) !== undefined ? { reuse: "vm" as const } : {}),
     };
     staged.writeDescriptor(descriptor);
 
@@ -807,13 +902,25 @@ async function provisionSession(
 
     const baseUrl = `http://127.0.0.1:${hostPort}`;
     const transport = new DaemonTransport(baseUrl, descriptor.requestToken);
-    const payload = await awaitHandshake(
-      transport,
-      child,
-      config.bootTimeoutMs,
-      output,
-      spec.sessionId,
-    );
+    const payload = await Promise.race([
+      // A boot that failed is explained by the listing when the listing says
+      // the checkpoint is gone; the VM's own last line says it less clearly.
+      awaitHandshake(transport, child, config.bootTimeoutMs, output, spec.sessionId).catch(
+        async (err: unknown) => {
+          refuseMissingCheckpoint(await checkpoint);
+          throw err;
+        },
+      ),
+      // A listing that names the checkpoint leaves the boot alone. One that
+      // does not ends it after a grace period (the catch below kills the VM):
+      // a host new to Shuru would otherwise sit through the OS image download
+      // before learning its checkpoint was never built.
+      checkpoint.then(async (answer) => {
+        if (answer?.exists !== false) return new Promise<never>(() => {});
+        await delay(launcher.missingCheckpointGraceMs ?? MISSING_CHECKPOINT_GRACE_MS);
+        throw missingCheckpointError(config.checkpoint, answer.listed);
+      }),
+    ]);
 
     // Version gate BEFORE the strict shape parse: a guest speaking a future
     // revision legitimately answers with fields this build never heard of, and
@@ -870,10 +977,14 @@ async function provisionSession(
       staged,
       tracked,
       transportTimeoutFor(config.perInvocationTimeoutMs),
+      warm?.verdictFor(
+        reuseKeyFor(spec, config),
+        reusableVm(child, staged, tracked, baseUrl, descriptor.requestToken, substrateVersion),
+      ),
     );
     return {
       client,
-      teardown: () => client.dispose(),
+      teardown: (outcome) => client.dispose(outcome),
       // The revision is the one value of the base-release file that names the
       // image. Null when the guest found no stamp.
       baseRelease: parseBaseRelease(hello.baseRelease)?.[BASE_REVISION_KEY] ?? null,
@@ -1033,6 +1144,8 @@ class ShuruDaemonClient implements DaemonClient {
     private readonly tracked: TrackedVm,
     /** Longer than the guest's invocation budget (protocol.ts `transportTimeoutFor`). */
     private readonly transportTimeoutMs: number = transportTimeoutFor(),
+    /** Present when this session's VM may be reused; see `vm-reuse.ts`. */
+    private readonly reuse?: SessionReuseVerdict<ReusableVm>,
   ) {
     this.sessionId = hello.sessionId;
     this.inventoryEntries = hello.inventory;
@@ -1076,6 +1189,7 @@ class ShuruDaemonClient implements DaemonClient {
     this.assertLive();
     if (this.preparationPromise)
       throw new Error("Session is prepared for collection and cannot accept invocations");
+    const invokeSettled = this.reuse?.invokeStarted(options?.privateInputs);
     // The transport uses node:http, not fetch: fetch inherits undici's 300s
     // headersTimeout, shorter than the daemon's invocation budget.
     const res = await this.transport.request(ROUTE.invoke, {
@@ -1110,6 +1224,7 @@ class ShuruDaemonClient implements DaemonClient {
       if (isWireContractError(thrown) || thrown instanceof DaemonResponseLimitError) throw thrown;
     });
     if (privateExports !== undefined) options?.onPrivateExports?.(privateExports);
+    invokeSettled?.(envelope.status, privateExports !== undefined);
     return envelope;
   }
 
@@ -1132,6 +1247,7 @@ class ShuruDaemonClient implements DaemonClient {
         await this.refreshArtifacts(true, signal);
         return result;
       })();
+      this.reuse?.collectionPrepared(this.preparationPromise);
     }
     return this.preparationPromise;
   }
@@ -1194,11 +1310,17 @@ class ShuruDaemonClient implements DaemonClient {
    * Nothing is untracked or deleted on the failing path: the interrupt sweep
    * still has to reap a live VM, and its staging tree must stay under it.
    */
-  async dispose(): Promise<void> {
+  async dispose(outcome?: ScenarioOutcome): Promise<void> {
     if (this.reaped) return; // Idempotent by contract, once it has actually run.
     this.disposed = true;
     clearInterval(this.poll);
     const exited = this.child.exitCode !== null || this.child.signalCode !== null;
+    // A clean, secret-free session of a scenario that passed leaves its VM to
+    // the pool, which now owns the kill, the sweep entry and the staging tree.
+    if (!exited && outcome === "passed" && this.reuse?.park() === true) {
+      this.reaped = true;
+      return;
+    }
     if (!exited) {
       // Ask the daemon to shut down first so the session's OWN teardown runs
       // (executors disposed in reverse order, then shared resources).
@@ -1287,4 +1409,97 @@ function sameSecret(presented: string, expected: string): boolean {
   const a = Buffer.from(presented);
   const b = Buffer.from(expected);
   return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** A {@link WarmVm} plus what a later session's client needs to tear it down. */
+interface ReusableVm extends WarmVm {
+  staged: StagedSession;
+  tracked: TrackedVm;
+}
+
+function reusableVm(
+  child: ChildProcess,
+  staged: StagedSession,
+  tracked: TrackedVm,
+  baseUrl: string,
+  requestToken: string,
+  substrateVersion: string | undefined,
+): ReusableVm {
+  return {
+    child,
+    staged,
+    tracked,
+    baseUrl,
+    requestToken,
+    substrateVersion,
+    release: () => {
+      untrackSession(tracked);
+      staged.cleanup();
+    },
+  };
+}
+
+/**
+ * Opens `spec`'s session inside an idle VM, or answers
+ * `undefined` when there is none to reuse. The spec's refusals are not re-run:
+ * the reuse key covers every input they read, so a VM with this key already
+ * passed them.
+ *
+ * The hello gates mirror `provisionSession`'s on purpose rather than sharing
+ * a function with it, so this stays additive while that function is being
+ * changed elsewhere. The base-image gate is per VM and already passed.
+ */
+async function rearmedSession(
+  spec: SessionSpec,
+  config: ReturnType<typeof resolveShuruConfig>,
+  warm: WarmVmPool<ReusableVm>,
+): Promise<ProvisionedSession | undefined> {
+  const key = reuseKeyFor(spec, config);
+  const rearmed = await warm.rearm(key, spec, config.bootTimeoutMs);
+  if (rearmed === undefined) return undefined;
+  const { vm } = rearmed;
+  try {
+    if (readProtocolVersion(rearmed.hello) !== SESSION_PROTOCOL_VERSION) {
+      throw new Error("the rearmed session daemon speaks another protocol revision");
+    }
+    const hello = parseSessionHello(rearmed.hello, spec.sessionId);
+    if (!sameSecret(hello.proof, rearmed.helloProof) || hello.sessionId !== spec.sessionId) {
+      throw new Error("the rearmed session daemon did not prove it is this session's");
+    }
+    if (spec.browser !== undefined && hello.browser?.mode !== "real") {
+      throw new Error("the rearmed session booted without the browser this run requested");
+    }
+    const client = new ShuruDaemonClient(
+      vm.baseUrl,
+      new DaemonTransport(vm.baseUrl, rearmed.requestToken),
+      hello,
+      vm.child,
+      vm.staged,
+      vm.tracked,
+      transportTimeoutFor(config.perInvocationTimeoutMs),
+      warm.verdictFor(key, vm),
+    );
+    return {
+      client,
+      teardown: (outcome) => client.dispose(outcome),
+      baseRelease: parseBaseRelease(hello.baseRelease)?.[BASE_REVISION_KEY] ?? null,
+      diagnostics: [
+        {
+          severity: "info",
+          code: "attest.backend.shuru.substrate-version",
+          message: `session substrate: ${vm.substrateVersion} (\`shuru --version\`, captured at spawn)`,
+        },
+        // A report must say when a scenario did not get a VM of its own.
+        {
+          severity: "info",
+          code: "attest.backend.shuru.vm-reused",
+          message: `session opened in a reused microVM (sessionReuse, rearm took ${rearmed.rearmMs}ms); see the option's documentation for what is not isolated between sessions`,
+        },
+      ],
+    };
+  } catch {
+    // An unfit VM is killed here, and gone before the caller boots a fresh one.
+    await warm.discard(vm);
+    return undefined;
+  }
 }

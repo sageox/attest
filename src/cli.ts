@@ -10,8 +10,11 @@ import {
   compileCommand,
   execCommand,
   exportCommand,
+  packCommand,
+  plansCommand,
   pruneCommand,
   reportCommand,
+  unpackCommand,
   verifyCommand,
 } from "./cli/commands.js";
 import { initCommand } from "./cli/init.js";
@@ -44,7 +47,10 @@ Usage:
               [--run-title <text>] [--run-tag <tag>]... [--run-device <slug>]
   attest report [run]
   attest export <run> --out <dir> [--run-title <text>] [--run-tag <tag>]...
+  attest pack <run> [--out <file>] [--remove]
+  attest unpack <file> [--out <dir>]
   attest baseline [run]
+  attest plans [run]
 
 Commands:
   init      Scaffold a runnable project (app file, acceptance corpus, agent
@@ -71,6 +77,10 @@ Commands:
             partial report.
   export    Write <run> (a run directory or a run id) as a publication
             package under --out <dir>, which must be empty or absent.
+  pack      Write finished <run> as one small <run>.attestpack file, for runs you
+            keep but rarely open. Text comes back byte for byte, a PNG with the
+            same pixels. Needs about 0.5 GB of memory.
+  unpack    Restore a packed run directory beside <file>, or under --out <dir>.
   baseline  Record the uncovered controls of [run] (default: the newest) in
             <acceptanceRoot>/uncovered-controls.baseline.json, so a device
             gate that has known gaps can fail only on new ones. Refuses a run
@@ -78,6 +88,10 @@ Commands:
             file it adopts every gap; with one it only DROPS entries the run
             no longer finds, never adds: gaps it does not list are printed
             and the command exits 1.
+  plans     Record the act steps the compact resolver resolved in [run]
+            (default: the newest) in <acceptanceRoot>/web-act-plans.json, so
+            the next run replays them with no model call. Only steps that
+            passed inside scenarios that passed are recorded.
   prune     Reclaim sessions left behind by interrupted runs.
             NEVER run automatically: it cannot tell a leftover from a
             CONCURRENT run's live session, so invoke it only when you know
@@ -118,6 +132,10 @@ Options:
                       every other line goes to stderr.
   --quiet             exec: no per-scenario progress lines.
   --out <dir>         export: where the package goes (empty or absent).
+                      pack: the file to write. unpack: the directory to
+                      restore the run under.
+  --remove            pack: delete the run directory once the pack has been
+                      read back and matches it.
   --run-title <text>  exec, export: name the run, for whoever reads the export.
   --run-tag <tag>     exec, export: tag the whole run, such as nightly or
                       official (repeatable; stored lowercase). Unrelated to
@@ -172,8 +190,11 @@ const KNOWN_COMMANDS = new Set([
   "exec",
   "report",
   "export",
+  "pack",
+  "unpack",
   "prune",
   "baseline",
+  "plans",
 ]);
 
 /** How many positional operands each command takes beyond the command word. */
@@ -181,7 +202,10 @@ const POSITIONAL_OPERANDS: Record<string, number> = {
   init: 1,
   report: 1,
   export: 1,
+  pack: 1,
+  unpack: 1,
   baseline: 1,
+  plans: 1,
   exec: Number.POSITIVE_INFINITY,
 };
 
@@ -220,8 +244,11 @@ const COMMAND_OPTIONS: Record<string, ReadonlySet<string>> = {
   ]),
   report: new Set(["app", "runs-root", "open", "no-html"]),
   export: new Set(["app", "runs-root", "out", "allow-incomplete", ...RUN_LABEL_OPTIONS]),
+  pack: new Set(["app", "runs-root", "out", "remove"]),
+  unpack: new Set(["out"]),
   prune: new Set(["app"]),
   baseline: new Set(["app", "runs-root"]),
+  plans: new Set(["app", "runs-root"]),
 };
 
 /** `--tag is an exec option`, `--open is an exec and report option`, … */
@@ -295,6 +322,7 @@ export async function main(argv: string[]): Promise<number> {
     json?: boolean;
     quiet?: boolean;
     out?: string;
+    remove?: boolean;
     "allow-incomplete"?: boolean;
     "run-title"?: string;
     "run-tag"?: string[];
@@ -333,6 +361,7 @@ export async function main(argv: string[]): Promise<number> {
         json: { type: "boolean" },
         quiet: { type: "boolean" },
         out: { type: "string" },
+        remove: { type: "boolean" },
         "allow-incomplete": { type: "boolean" },
         "run-title": { type: "string" },
         "run-tag": { type: "string", multiple: true },
@@ -450,6 +479,12 @@ export async function main(argv: string[]): Promise<number> {
     );
     return EXIT.USAGE;
   }
+  if ((command === "pack" || command === "unpack") && positionals[1] === undefined) {
+    writeErr(
+      `attest: ${command} needs ${command === "pack" ? "the run to pack" : "the file to unpack"}\nRun 'attest --help' for usage.\n`,
+    );
+    return EXIT.USAGE;
+  }
   let runLabels: RunLabels | undefined;
   if (RUN_LABEL_OPTIONS.some((option) => values[option] !== undefined)) {
     // On export the run may already carry its device; on exec nothing else could.
@@ -513,8 +548,7 @@ export async function main(argv: string[]): Promise<number> {
     ...(values.open === true ? { open: true } : {}),
     ...(values.report === true ? { report: true } : {}),
     ...(values["no-html"] === true ? { html: false } : {}),
-    ...((command === "report" || command === "export" || command === "baseline") &&
-    positionals[1] !== undefined
+    ...(command !== "exec" && command !== "init" && positionals[1] !== undefined
       ? { run: positionals[1] }
       : {}),
     ...(values.suite !== undefined ? { suite: values.suite } : {}),
@@ -524,6 +558,7 @@ export async function main(argv: string[]): Promise<number> {
     ...(values.json === true ? { json: true } : {}),
     ...(values.quiet === true ? { quiet: true } : {}),
     ...(values.out !== undefined ? { out: values.out } : {}),
+    ...(values.remove === true ? { remove: true } : {}),
     ...(runLabels !== undefined ? { runLabels } : {}),
     ...(values["allow-incomplete"] === true ? { allowIncomplete: true } : {}),
     // Passed through verbatim; exec resolves the scopes against cwd.
@@ -548,10 +583,16 @@ export async function main(argv: string[]): Promise<number> {
       return reportCommand(opts);
     case "export":
       return exportCommand(opts);
+    case "pack":
+      return packCommand(opts);
+    case "unpack":
+      return unpackCommand(opts);
     case "prune":
       return pruneCommand(opts);
     case "baseline":
       return baselineCommand(opts);
+    case "plans":
+      return plansCommand(opts);
     default:
       // Unreachable: KNOWN_COMMANDS gated the switch.
       return run(argv);

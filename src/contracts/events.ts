@@ -2,6 +2,7 @@ import { z } from "zod";
 import { deviceProfileNameSchema } from "./device-profile.js";
 import { diagnosticSchema } from "./diagnostic.js";
 import { controlInventorySchema, runDevicesSchema, seatSchema } from "./inventory.js";
+import { restoreJournalEvent } from "./journal-line.js";
 import {
   ForbiddenKeyError,
   JsonSerializationError,
@@ -202,7 +203,8 @@ export type RunEventBody = {
  * Trust-boundary parse for one journaled or streamed event. Applies
  * `parseVersioned`'s forbidden-key and cycle checks without a version gate:
  * events are consumed by the build that wrote them, and the versioned durable
- * artifact is the report.
+ * artifact is the report. Accepts an event in the compact form a journal line
+ * uses (`journal-line.ts`).
  */
 export function parseRunEvent(input: unknown): RunEvent {
   const component = "RunEvent";
@@ -210,5 +212,5 @@ export function parseRunEvent(input: unknown): RunEvent {
   if (forbidden) throw new ForbiddenKeyError(component, forbidden);
   const cycle = findJsonCycle(input, component);
   if (cycle) throw new JsonSerializationError(component, cycle);
-  return runEventSchema.parse(input);
+  return runEventSchema.parse(restoreJournalEvent(input));
 }

@@ -8,7 +8,6 @@
 
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { JsonObject } from "../contracts/json.js";
@@ -24,6 +23,7 @@ import type { EvidencePolicy } from "../executor/types.js";
 import type { BundleModules } from "./bundle-modules.js";
 import { FRAMEWORK_PACKAGE } from "./framework-package.js";
 import { type FixtureSnapshot, fixtureMetadata } from "./project-fixtures.js";
+import { transpileTypeScript } from "./ts-transpile.js";
 
 export interface DriverBundleSource {
   surface: string;
@@ -83,8 +83,6 @@ export interface GeneratedBundle {
   manifestPath: string;
 }
 
-const require = createRequire(import.meta.url);
-
 // Anything else is treated as already-loadable ESM and copied verbatim.
 const TS_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts"];
 
@@ -134,20 +132,7 @@ function transpileToEsm(sourcePath: string): string {
   const source = readFileSync(sourcePath, "utf8");
   const isTs = TS_EXTENSIONS.some((ext) => sourcePath.endsWith(ext));
   if (!isTs) return source;
-  // Lazy require: the TypeScript compiler loads only when bundling.
-  const ts = require("typescript") as typeof import("typescript");
-  const result = ts.transpileModule(source, {
-    compilerOptions: {
-      target: ts.ScriptTarget.ES2022,
-      module: ts.ModuleKind.ESNext,
-      // verbatimModuleSyntax stays off so `import type` is fully elided and
-      // type-only framework imports vanish from the emitted module.
-      isolatedModules: true,
-    },
-    fileName: sourcePath,
-    reportDiagnostics: false,
-  });
-  return result.outputText;
+  return transpileTypeScript(source, sourcePath);
 }
 
 function driverTargetRel(source: DriverBundleSource): string {

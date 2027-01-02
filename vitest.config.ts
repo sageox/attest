@@ -1,9 +1,11 @@
+import { fileURLToPath } from "node:url";
 import { configDefaults, defineConfig } from "vitest/config";
 
 // Tests that call hoisted `vi.mock(...)` on Node built-ins or shared internal
 // modules require per-file module isolation; running them in a shared worker
 // either sees already-loaded real modules or poisons subsequent files.
 const ISOLATED_TEST_FILES = [
+  "tests/archive/run-pack.test.ts",
   "tests/backends/shuru/cleanup.test.ts",
   "tests/backends/shuru/exit-release.test.ts",
   "tests/backends/shuru/fake-audio-capture.test.ts",
@@ -33,6 +35,16 @@ const ISOLATED_TEST_FILES = [
 const BASE_EXCLUDE = [...configDefaults.exclude, "**/fixtures/**", "**/.context/**"];
 
 export default defineConfig({
+  resolve: {
+    // A project-side example imports the package by name. Without this it would
+    // load `dist` beside a test that loads `src`: two copies of every class.
+    alias: [
+      {
+        find: /^@sageox\/attest$/,
+        replacement: fileURLToPath(new URL("./src/index.ts", import.meta.url)),
+      },
+    ],
+  },
   test: {
     globalSetup: ["./tests/helpers/vitest-pack-cache.ts"],
     // Since Vitest 3.2 an over-budget test or hook fails even when it blocks the
@@ -41,6 +53,9 @@ export default defineConfig({
     // allows each spawnSync. Async hangs are caught at 60s instead of 5s.
     testTimeout: 60_000,
     hookTimeout: 60_000,
+    // Spawned CLIs would otherwise write transpile entries into the developer's
+    // own cache directory; the cache's test points it at a temp one.
+    env: { ATTEST_NO_TRANSPILE_CACHE: "1" },
     projects: [
       {
         extends: true,

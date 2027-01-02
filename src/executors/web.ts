@@ -1,6 +1,6 @@
 // The Stagehand import must stay type-only, so importing this module never
 // loads the Stagehand runtime or its native dependencies.
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { ActResult } from "@browserbasehq/stagehand";
 import { z } from "zod";
 import { AttestError, offense } from "../app/errors.js";
@@ -33,6 +33,7 @@ import {
   ANIMATION_SETTLE_CAP_MS,
   BUSY_SETTLE_CAP_MS,
   LOAD_SETTLE_CAP_MS,
+  NAVIGATION_QUIET_WINDOW_MS,
   NETWORK_QUIET_WINDOW_MS,
   REMOVE_HIGHLIGHT_EXPRESSION,
   RESTORE_OVERLAYS_EXPRESSION,
@@ -42,6 +43,7 @@ import {
   type SettleState,
   WEB_CAPTURE_RESTORE_FAILED,
   WEB_CAPTURE_UNSETTLED,
+  WEB_GOTO_UNSETTLED,
   hideOverlaysExpression,
   highlightCountsFrom,
   highlightExpression,
@@ -65,6 +67,16 @@ import {
   selectSessionFile,
 } from "./web-dom.js";
 import { extractResultSchema } from "./web-extract-schema.js";
+import {
+  ACT_CLAIM_ATTRIBUTE,
+  ACT_SNAPSHOT_EXPRESSION,
+  type ActPlan,
+  type FastActOutcome,
+  actClaimExpression,
+  actPlanSchema,
+  runFastAct,
+} from "./web-fast-act.js";
+import { EXTRACT_TEXT_EXPRESSION, runFastExtract } from "./web-fast-extract.js";
 import {
   PRESS_REFUSAL,
   WebInteractionError,
@@ -202,6 +214,23 @@ export const webConfigSchema = z.strictObject({
    * omits it keeps the manifest's default config byte-identical.
    */
   capture: webCaptureConfigSchema.optional(),
+  /**
+   * How `act` finds its control. Omitted, or `resolver: "stagehand"`, is
+   * Stagehand's `act` exactly as before. `"compact"` lists the page's visible
+   * controls and asks the model for an index, replays a recorded plan with no
+   * model call while the control it was recorded on is still there, and hands
+   * anything else (frames, shadow roots, dropdown options) to Stagehand.
+   *
+   * `plans` are steps recorded by an earlier run (the `attest.web.act-plan`
+   * diagnostic). They reach the guest inside this config, so a run never
+   * writes a cache: the guest stays unable to write to the host.
+   */
+  act: z
+    .strictObject({
+      resolver: z.enum(["stagehand", "compact"]).default("stagehand"),
+      plans: z.array(actPlanSchema).default([]),
+    })
+    .optional(),
 });
 
 export type WebConfig = z.infer<typeof webConfigSchema>;
@@ -220,6 +249,8 @@ interface ResolvedWebConfig {
   inventory?: true;
   /** Extra views to capture of each distinct screen (ADR-009 D8); empty means none. */
   views?: readonly ViewName[];
+  /** Present only under `act.resolver: "compact"`: the recorded plans to replay. */
+  fastActPlans?: readonly ActPlan[];
 }
 
 export function resolveWebConfig(raw: unknown): ResolvedWebConfig {
@@ -242,6 +273,7 @@ export function resolveWebConfig(raw: unknown): ResolvedWebConfig {
     // Omitted rather than false/empty, so a config without them resolves exactly as before.
     ...(parsed.data.browser?.runOn !== undefined ? { inventory: true as const } : {}),
     ...(parsed.data.browser?.views !== undefined ? { views: parsed.data.browser.views } : {}),
+    ...(parsed.data.act?.resolver === "compact" ? { fastActPlans: parsed.data.act.plans } : {}),
   };
 }
 
@@ -744,6 +776,31 @@ function cacheSlug(action: string, key: string): string {
   return `${normalized}-${digest}`;
 }
 
+/**
+ * Removing the claim mark is one attribute write. Two seconds is far more than
+ * a live renderer needs and short enough that a stalled one costs the step
+ * little; a mark left behind is a random attribute nothing else reads.
+ */
+const ACT_RELEASE_TIMEOUT_MS = 2_000;
+
+/**
+ * How the compact resolver took an `act`, and the plan to keep when the step
+ * is replayable. The plan holds digests, a CSS selector and offsets only (see
+ * `actPlanSchema`), so it is safe to write to a committed plans file.
+ */
+function actPlanDiagnostic(outcome: FastActOutcome): Diagnostic {
+  const via = outcome.kind === "done" ? outcome.via : outcome.kind;
+  return {
+    severity: "info",
+    code: "attest.web.act-plan",
+    message: `web act resolved by the compact resolver: ${via}`,
+    detail: {
+      via,
+      ...(outcome.kind === "done" && outcome.plan !== undefined ? { plan: outcome.plan } : {}),
+    } as JsonObject,
+  };
+}
+
 function dispatchDiagnostic(action: string, kind: string, effectiveTimeoutMs: number): Diagnostic {
   return {
     severity: "info",
@@ -798,8 +855,12 @@ function llmFirstFailureHint(kind: string, message: string): Diagnostic {
 
 interface WebSessionState {
   nextSeq(): number;
+  /** When the action before this one began, on the network recorder's clock. */
+  readonly actionClock: { previous: number | undefined };
   /** Cache slugs seen this session. */
   readonly seen: Set<string>;
+  /** Compact-resolver plans by key: the configured ones, then this session's own. */
+  readonly actPlans: Map<string, ActPlan>;
   /** Screens already captured in each view this session, by {@link viewKey}. */
   readonly viewsDone: Set<string>;
   /** Whether this session already spent its one {@link llmFirstFailureHint}. */
@@ -1261,6 +1322,16 @@ interface StagehandDriver {
   ): Promise<ActResult>;
   extract(instruction: string, opts: { timeout?: number; schema?: z.ZodType }): Promise<unknown>;
   /**
+   * One closed-choice model request for the compact `act` resolver. Its tokens
+   * must land in {@link metrics}, which is how every model call is billed.
+   * Absent where no model is configured.
+   */
+  choose?(
+    messages: { role: "system" | "user"; content: string }[],
+    /** The shape to answer in; the `act` choice when omitted. */
+    schema?: z.ZodType,
+  ): Promise<unknown>;
+  /**
    * Snapshot of the session's console ring buffer, uncaught page exceptions
    * included. Like the readers below it never calls into the browser, so it is
    * safe on every path including post-abort.
@@ -1278,8 +1349,14 @@ interface StagehandDriver {
    * means nothing to say; see {@link SESSION_NETWORK_LOG_PATH}.
    */
   networkLog?(): string;
-  /** How long no request has awaited its response, in ms (0 while one does). */
-  networkQuietMs?(): number;
+  /**
+   * How long no request has awaited its response, in ms (0 while one does).
+   * With `since` (a `Date.now()` value), a request that started before it does
+   * not count as awaited.
+   */
+  networkQuietMs?(since?: number): number;
+  /** Tells the session's network clock an action is starting; it counts repeats per action. */
+  networkActionBegan?(): void;
   /**
    * The session's Stagehand token counters, cumulative and not per-call: one
    * call's spend is the difference between two reads ({@link llmUsageDelta}).
@@ -1377,6 +1454,68 @@ export function withDeadline<T>(op: Promise<T>, ms: number, what: string): Promi
   });
 }
 
+/**
+ * One step's time, shared by everything the compact path does in it. Nothing
+ * below it has a limit of its own: a model that never stops generating would
+ * otherwise hold the step until the whole invocation is killed. A part that
+ * runs out rejects, so a late model answer is dropped before it can click.
+ */
+function stepBudget(timeoutMs: number, what: string) {
+  const deadline = Date.now() + timeoutMs;
+  // At least 1: a zero timeout means "no limit" to some callees.
+  const left = () => Math.max(1, deadline - Date.now());
+  return {
+    left,
+    expired: () => Date.now() >= deadline,
+    timedOut: () => new Error(`${what} timed out after ${timeoutMs}ms`),
+    within: async <T>(op: Promise<T>): Promise<T> => {
+      try {
+        return await withDeadline(op, left(), what);
+      } catch (error) {
+        // An interaction cut off by its own signal at the deadline says
+        // "aborted"; the step ran out of time and must say so.
+        if (Date.now() >= deadline) throw new Error(`${what} timed out after ${timeoutMs}ms`);
+        throw error;
+      }
+    },
+  };
+}
+
+/**
+ * One browser call of the compact path, guarded as a direct click is: it does
+ * not start once the invocation has aborted or the browser was retired, and a
+ * call still in flight when the step gives up retires the browser, so a later
+ * step never runs beside it.
+ */
+function supervisedCall<T>(
+  budget: ReturnType<typeof stepBudget>,
+  invocation: AbortSignal,
+  operations: NonNullable<BrowserSessionResource["operations"]>,
+  start: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  if (invocation.aborted) return Promise.reject(new Error("web invocation aborted"));
+  if (operations.invalid)
+    return Promise.reject(
+      new Error("web browser resource is invalid after an abandoned operation"),
+    );
+  const signal = AbortSignal.any([invocation, AbortSignal.timeout(budget.left())]);
+  let settled = false;
+  const operation = operations.track(
+    start(signal).finally(() => {
+      settled = true;
+    }),
+  );
+  // Async, so the throw rejects the race instead of escaping the abort event.
+  return raceAbort(signal, operation, async () => {
+    if (!settled) operations.invalidate();
+    throw invocation.aborted ? new Error("web invocation aborted") : budget.timedOut();
+  }).catch((error: unknown) => {
+    // A call cut off by its own signal at the deadline says "aborted"; the
+    // step ran out of time and must say so.
+    throw budget.expired() && !invocation.aborted ? budget.timedOut() : error;
+  });
+}
+
 function looksLikeNetworkChanged(error: unknown): boolean {
   return (
     error instanceof Error &&
@@ -1411,14 +1550,20 @@ async function errorPageCode(page: StagehandDriver["page"], left: number): Promi
 /**
  * A bare `page.goto` returns on the load event, which for an SPA fires before
  * the framework mounts. This adds one retry when goto throws a network-changed
- * error, one retry when it lands on `chrome-error://`, and a capped
- * `networkidle` wait whose timeout is swallowed.
+ * error, one retry when it lands on `chrome-error://`, and a capped wait for
+ * the page to go quiet whose timeout is swallowed.
+ *
+ * `settle` is that wait when the caller has one. Without it the wait is the
+ * browser's own `networkidle`, which Chromium signals at most once per
+ * document and never for a page that fetches after load or holds a stream
+ * open: such a page then costs the whole cap on every navigation.
  */
 export async function stableGoto(
   page: StagehandDriver["page"],
   url: string,
   timeout: number,
-): Promise<void> {
+  settle?: () => Promise<unknown>,
+): Promise<GotoQuiesce> {
   // One deadline for the whole settle, so the retries cannot multiply the
   // caller's budget: every await is bounded by what is left of it.
   const deadline = Date.now() + timeout;
@@ -1448,14 +1593,34 @@ export async function stableGoto(
       );
     }
   }
-  if (page.waitForLoadState !== undefined) {
-    const left = Math.min(NETWORK_IDLE_QUIESCE_MS, deadline - Date.now());
-    if (left > 0) {
-      await withDeadline(page.waitForLoadState("networkidle", left), left, "network quiesce").catch(
-        () => undefined,
-      );
-    }
-  }
+  const wait =
+    settle !== undefined
+      ? settle
+      : page.waitForLoadState !== undefined
+        ? (left: number) => page.waitForLoadState?.("networkidle", left)
+        : undefined;
+  // The caller's settle carries its own caps and reports which one ran out;
+  // cutting it off here as well would leave it running behind the screenshot.
+  const left =
+    settle !== undefined
+      ? deadline - Date.now()
+      : Math.min(NETWORK_IDLE_QUIESCE_MS, deadline - Date.now());
+  if (wait === undefined || left <= 0) return { capped: false, waitedMs: 0, capMs: left };
+  const started = Date.now();
+  // The timeout is swallowed (the navigation itself succeeded) but reported.
+  const capped = await withDeadline(Promise.resolve(wait(left)), left, "page quiesce").then(
+    () => false,
+    () => true,
+  );
+  return { capped, waitedMs: Date.now() - started, capMs: left };
+}
+
+/** How {@link stableGoto}'s wait for a quiet page ended. */
+export interface GotoQuiesce {
+  /** The wait ran out its cap (or failed): the page may still be loading. */
+  capped: boolean;
+  waitedMs: number;
+  capMs: number;
 }
 
 /**
@@ -1617,6 +1782,67 @@ function goneExpression(selector: string): string {
     }
     return true;
   })()`;
+}
+
+/** How long one in-page wait runs before the host asks again. A wedged renderer is noticed within it. */
+const IN_PAGE_WAIT_SLICE_MS = 1_000;
+
+/**
+ * Waits inside the page for `condition` (an expression that is `true` once
+ * met) and resolves `true` on the DOM mutation that meets it, or `false` when
+ * the slice ends. One round trip per slice, where a host poll costs one per
+ * look and still answers up to a full interval late.
+ *
+ * A look costs what the condition costs, and serializing a large document can
+ * take many milliseconds of the page's own thread. So after each look the next
+ * one waits at least four times as long as it took: a page that never stops
+ * mutating keeps four fifths of its thread. The interval catches what no
+ * mutation reports (a stylesheet or a finished animation changing what is
+ * visible).
+ *
+ * The first look throws what the condition throws, so a malformed selector
+ * fails the step at once. A later throw is the page's doing and reads as unmet.
+ *
+ * The wait dies with its document. The caller re-asks through
+ * {@link pollInPage}, which is how it survives a navigation mid-wait.
+ */
+function waitInPageExpression(condition: string, sliceMs: number): string {
+  return `(function () {
+  var restUntil = 0;
+  function met() {
+    var started = performance.now();
+    try { return (${condition}) === true; }
+    finally { var ended = performance.now(); restUntil = ended + 4 * (ended - started); }
+  }
+  if (met()) return true;
+  return new Promise(function (resolve) {
+    var done = false, queued = false, observer = null;
+    function finish(value) {
+      if (done) return;
+      done = true;
+      if (observer) observer.disconnect();
+      clearInterval(ticker);
+      clearTimeout(end);
+      resolve(value);
+    }
+    function look() {
+      queued = false;
+      if (done) return;
+      try { if (met()) finish(true); } catch (e) {}
+    }
+    function queueLook() {
+      if (queued || done) return;
+      queued = true;
+      setTimeout(look, Math.max(0, restUntil - performance.now()));
+    }
+    try {
+      observer = new MutationObserver(queueLook);
+      observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+    } catch (e) {}
+    var ticker = setInterval(queueLook, ${IN_PAGE_POLL_INTERVAL_MS});
+    var end = setTimeout(function () { finish(false); }, ${JSON.stringify(sliceMs)});
+  });
+})()`;
 }
 
 /**
@@ -1954,7 +2180,34 @@ async function waitUntilSatisfied(
     );
     if (!selected) return false;
   }
-  if (wp.textContains !== null) {
+  const evaluateInPage = driver.page.evaluate?.bind(driver.page);
+  // Resolved by the mutation that meets the condition; `pollInPage` re-asks
+  // after each slice and after a navigation replaced the document.
+  const waitInPage = (condition: string, what: string): Promise<boolean> =>
+    pollInPage(
+      {
+        attempt: (remainingMs) =>
+          (evaluateInPage as NonNullable<typeof evaluateInPage>)(
+            waitInPageExpression(condition, Math.min(IN_PAGE_WAIT_SLICE_MS, remainingMs)),
+          ),
+        satisfied: (answer) => answer === true,
+        what,
+        // The attempt itself waits, so this only spaces re-asks while a new
+        // document commits.
+        intervalMs: SETTLE_POLL_INTERVAL_MS,
+      },
+      deadline,
+      signal,
+    );
+  if (wp.textContains !== null && evaluateInPage !== undefined) {
+    // The same serialization `content()` reads, searched where it lives: a
+    // host poll would ship the whole document across on every look.
+    const found = await waitInPage(
+      `document.documentElement.outerHTML.includes(${JSON.stringify(wp.textContains)})`,
+      "wait for text",
+    );
+    if (!found) return false;
+  } else if (wp.textContains !== null) {
     const needle = wp.textContains;
     for (;;) {
       if (signal.aborted) return false;
@@ -2005,18 +2258,7 @@ async function waitUntilSatisfied(
         "this driver cannot wait on an element leaving (the browser handle exposes no evaluate); wait on the next screen's selector or textContains instead",
       );
     }
-    const gone = wp.gone;
-    const evaluate = driver.page.evaluate.bind(driver.page);
-    const left = await pollInPage(
-      {
-        attempt: () => evaluate(goneExpression(gone)),
-        satisfied: (answer) => answer === true,
-        what: `gone poll for ${wp.gone}`,
-        intervalMs: IN_PAGE_POLL_INTERVAL_MS,
-      },
-      deadline,
-      signal,
-    );
+    const left = await waitInPage(goneExpression(wp.gone), `gone wait for ${wp.gone}`);
     if (!left) return false;
   }
   return true;
@@ -2028,11 +2270,27 @@ interface SettleOutcome {
   waitedMs: number;
 }
 
+const SETTLE_READ_TIMEOUT_MS = Math.max(LOAD_SETTLE_CAP_MS, BUSY_SETTLE_CAP_MS);
+const SCREENSHOT_SETTLE = { quietWindowMs: NETWORK_QUIET_WINDOW_MS, loadCapMs: LOAD_SETTLE_CAP_MS };
+/**
+ * After a navigation: a first load with a genuine multi-second fetch keeps the
+ * allowance the old `networkidle` wait gave it. It is only ever spent on a
+ * document still loading or a request still awaited; streams, polls and
+ * requests from before the action never hold it.
+ */
+const NAVIGATION_SETTLE = {
+  quietWindowMs: NAVIGATION_QUIET_WINDOW_MS,
+  loadCapMs: NETWORK_IDLE_QUIESCE_MS,
+};
+
 /**
  * A bounded, best-effort wait before an evidence screenshot: document loaded,
  * network quiet, no busy marker, then no finite animation running. Animations
  * get their own cap after the load wait because a fade-in begins only once its
  * content is in. Caps and their tradeoffs are in web-capture.ts.
+ *
+ * `since` is when the action began: a request already in flight then is not
+ * waited for (a long poll, a stream), see `networkQuietMs`.
  *
  * Never a verdict: an unmet condition is reported and the screenshot is taken
  * anyway. `undefined` means the page could not answer at all.
@@ -2041,20 +2299,25 @@ async function settleBeforeCapture(
   driver: StagehandDriver,
   busySelectors: readonly string[],
   signal: AbortSignal,
+  since?: number,
+  // A navigation gets the longer window and load cap a `goto` has always had.
+  { quietWindowMs, loadCapMs }: { quietWindowMs: number; loadCapMs: number } = SCREENSHOT_SETTLE,
 ): Promise<SettleOutcome | undefined> {
   const evaluate = driver.page.evaluate;
   if (evaluate === undefined || signal.aborted) return undefined;
   const expression = settleExpression(busySelectors);
   const started = Date.now();
   const quiet = () =>
-    driver.networkQuietMs === undefined || driver.networkQuietMs() >= NETWORK_QUIET_WINDOW_MS;
+    driver.networkQuietMs === undefined || driver.networkQuietMs(since) >= quietWindowMs;
   // A document being replaced reads as "not ready" and the wait goes on. Any
   // other failure ends it: a read that hangs or errors once will do so again.
   const read = async (until: number): Promise<SettleState | undefined> => {
     try {
       const answer = await withDeadline(
         evaluate.call(driver.page, expression),
-        Math.max(1, until - Date.now()),
+        // One read answers in milliseconds. The longer navigation cap is for a
+        // page that is loading, not for a renderer that has stopped answering.
+        Math.max(1, Math.min(until - Date.now(), SETTLE_READ_TIMEOUT_MS)),
         "capture settle read",
       );
       return settleStateFrom(answer);
@@ -2079,13 +2342,13 @@ async function settleBeforeCapture(
     return { capped, waitedMs: Date.now() - started };
   };
 
-  const loadUntil = started + Math.max(LOAD_SETTLE_CAP_MS, BUSY_SETTLE_CAP_MS);
+  const loadUntil = started + Math.max(loadCapMs, BUSY_SETTLE_CAP_MS);
   let state = await read(loadUntil);
   if (state === undefined) return undefined;
   for (;;) {
     if (signal.aborted) return undefined;
     const elapsed = Date.now() - started;
-    const loading = (!state.ready || !quiet()) && elapsed < LOAD_SETTLE_CAP_MS;
+    const loading = (!state.ready || !quiet()) && elapsed < loadCapMs;
     const busy = state.busy > 0 && elapsed < BUSY_SETTLE_CAP_MS;
     if (!loading && !busy) break;
     await pause(loadUntil);
@@ -2116,6 +2379,18 @@ function realExecute<A extends WebAction>(
   urlObservation?: { condition: ReturnType<typeof parseWaitForURL>; deadline: number },
 ): Promise<ExecutorOutcome<RawOf<A>>> {
   const seq = state.nextSeq();
+  // On the clock the session's network recorder stamps requests with.
+  const began = Date.now();
+  // A request the previous action started still holds this action's
+  // screenshot: a save slower than its own step would otherwise be
+  // photographed half done here, with nothing said. One older than that has
+  // already outlived a whole step's wait, and that step reported it, so it
+  // is not waited for a third time. A navigation owes the old page nothing.
+  const heldSince = action.kind === "goto" ? began : (state.actionClock.previous ?? began);
+  state.actionClock.previous = began;
+  driver.networkActionBegan?.();
+  // What a goto's own wait left pending; its screenshot reports it too.
+  let navigated: SettleOutcome | undefined;
   const p = action.payload;
   const timeout = (p.timeoutMs as number | null) ?? resolved.defaultTimeoutMs;
   const key = actionKeyOf(action);
@@ -2457,10 +2732,15 @@ function realExecute<A extends WebAction>(
     }
   };
 
-  const prepareScreenshot = (): Promise<SettleOutcome | undefined> =>
-    preparesScreenshot()
-      ? settleBeforeCapture(driver, resolved.capture.busySelectors, ctx.signal)
-      : Promise.resolve(undefined);
+  const prepareScreenshot = (): Promise<SettleOutcome | undefined> => {
+    if (!preparesScreenshot()) return Promise.resolve(undefined);
+    // The goto already waited out its caps on this page; waiting again here
+    // would pay them twice for the same pending work.
+    if (navigated !== undefined && navigated.capped.length > 0) return Promise.resolve(navigated);
+    // After a goto that settled this is one read: the overlays are hidden
+    // now, and the pixels must be taken from a page still at rest.
+    return settleBeforeCapture(driver, resolved.capture.busySelectors, ctx.signal, heldSince);
+  };
 
   const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -2803,6 +3083,30 @@ function realExecute<A extends WebAction>(
     }
   };
 
+  /**
+   * A model request held to the step's budget. The deadline does not stop the
+   * request: its reply can arrive during a later step and move the shared
+   * token counters there. Until it settles it is counted as abandoned, which
+   * is what tells the meter that a later delta is not that step's alone.
+   */
+  const withinBudget = <T>(budget: ReturnType<typeof stepBudget>, request: Promise<T>) => {
+    let settled = false;
+    const settle = (): void => {
+      settled = true;
+    };
+    void request.then(settle, settle);
+    return budget.within(request).catch((error: unknown) => {
+      if (!settled) {
+        state.llmMeter.abandoned += 1;
+        const done = (): void => {
+          state.llmMeter.abandoned -= 1;
+        };
+        void request.then(done, done);
+      }
+      throw error;
+    });
+  };
+
   const fail = (
     raw: RawOf<A>,
     message: string,
@@ -3137,8 +3441,29 @@ function realExecute<A extends WebAction>(
         }
         const documents = asked !== undefined ? driver.page.watchDocument?.(asked) : undefined;
         let settledDocument: WebSettledDocument | null = null;
+        let quiesce: GotoQuiesce | undefined;
         try {
-          await stableGoto(driver.page, key, timeout);
+          quiesce = await stableGoto(
+            driver.page,
+            key,
+            timeout,
+            // Only with both halves: without the session's own network clock
+            // the settle could not tell a loading page from a loaded one.
+            driver.page.evaluate === undefined || driver.networkQuietMs === undefined
+              ? undefined
+              : // Always before the URL below is read: an app that redirects a
+                // beat after load (an auth guard) must be reported where it
+                // landed, whether or not a screenshot follows.
+                async () => {
+                  navigated = await settleBeforeCapture(
+                    driver,
+                    resolved.capture.busySelectors,
+                    ctx.signal,
+                    began,
+                    NAVIGATION_SETTLE,
+                  );
+                },
+          );
           // Read when the goto settles: a later client-side navigation or reload
           // is not this navigation's document.
           settledDocument = documents?.read() ?? null;
@@ -3162,6 +3487,20 @@ function realExecute<A extends WebAction>(
           diagnostics: [
             dispatchDiagnostic(key, "goto", timeout),
             cacheDiagnostic(decide("goto", key, resolved.cacheRoot, true, state)),
+            ...(quiesce?.capped === true || (navigated?.capped.length ?? 0) > 0
+              ? [
+                  {
+                    severity: "info" as const,
+                    code: WEB_GOTO_UNSETTLED,
+                    message: `web goto stopped waiting for the page to go quiet after ${quiesce?.waitedMs ?? 0}ms (cap ${quiesce?.capMs ?? 0}ms${navigated !== undefined && navigated.capped.length > 0 ? `; still pending: ${navigated.capped.join(", ")}` : ""}); the next step starts on a page that may still be loading`,
+                    detail: {
+                      waitedMs: quiesce?.waitedMs ?? 0,
+                      capMs: quiesce?.capMs ?? 0,
+                      capped: [...(navigated?.capped ?? [])],
+                    },
+                  },
+                ]
+              : []),
           ],
           evidence: [],
           subAction: subDetail({ cacheStatus: "bypass" }),
@@ -3228,12 +3567,131 @@ function realExecute<A extends WebAction>(
 
       if (action.kind === "act") {
         const ap = action.payload as WebActPayload;
-        const r = await meterLlm(() =>
-          driver.act(ap.instruction, {
-            ...(ap.variables !== null ? { variables: ap.variables } : {}),
-            timeout,
-          }),
-        );
+        let fast: FastActOutcome | undefined;
+        const r = await meterLlm(async (): Promise<ActResult> => {
+          const budget = stepBudget(timeout, "web act");
+          const viaStagehand = (left = timeout) =>
+            driver.act(ap.instruction, {
+              ...(ap.variables !== null ? { variables: ap.variables } : {}),
+              timeout: left,
+            });
+          const { evaluate, interact } = driver.page;
+          const choose = driver.choose;
+          if (
+            resolved.fastActPlans === undefined ||
+            evaluate === undefined ||
+            interact === undefined ||
+            choose === undefined ||
+            // Without the operation guard a timed-out click could not retire
+            // the browser, and a later step would run beside it.
+            operations === undefined
+          ) {
+            return viaStagehand();
+          }
+          const browserCall = <T>(start: (signal: AbortSignal) => Promise<T>) =>
+            supervisedCall(budget, ctx.signal, operations, start);
+          for (const plan of resolved.fastActPlans) {
+            if (!state.actPlans.has(plan.key)) state.actPlans.set(plan.key, plan);
+          }
+          let pathname = "";
+          try {
+            pathname = new URL(driver.page.url()).pathname;
+          } catch {
+            // about:blank and friends: the instruction alone keys the plan.
+          }
+          fast = await runFastAct(
+            {
+              snapshot: () =>
+                browserCall(() => evaluate.call(driver.page, ACT_SNAPSHOT_EXPRESSION)),
+              choose: (messages) => withinBudget(budget, choose.call(driver, messages)),
+              claim: async (expected, unique) => {
+                const nonce = randomUUID();
+                const selector = `[${ACT_CLAIM_ATTRIBUTE}="${nonce}"]`;
+                const held = await browserCall(() =>
+                  evaluate.call(driver.page, actClaimExpression(expected, unique, nonce)),
+                );
+                if (held !== true) return null;
+                return {
+                  selector,
+                  // Best effort: the click may have navigated the element away.
+                  // On its own short clock, not the step's: a renderer that
+                  // stalls after the click would otherwise hold a finished
+                  // step until the whole invocation is killed.
+                  // Tracked but never a reason to retire the browser: late,
+                  // it can only remove this step's own mark.
+                  release: async () => {
+                    if (ctx.signal.aborted || operations.invalid) return;
+                    await withDeadline(
+                      operations.track(
+                        evaluate.call(
+                          driver.page,
+                          `document.querySelector(${JSON.stringify(selector)})?.removeAttribute(${JSON.stringify(ACT_CLAIM_ATTRIBUTE)})`,
+                        ),
+                      ),
+                      ACT_RELEASE_TIMEOUT_MS,
+                      "web act cleanup",
+                    ).catch(() => undefined);
+                  },
+                };
+              },
+              interact: (kind, selector, value) =>
+                browserCall((signal) =>
+                  interact.call(driver.page, kind, selector, value, signal).catch(() => {
+                    // A driver's error may quote the typed value or page text.
+                    throw new WebInteractionError("web browser interaction failed");
+                  }),
+                ),
+            },
+            {
+              instruction: ap.instruction,
+              pathname,
+              ...(ap.variables !== null ? { variables: ap.variables } : {}),
+              plans: state.actPlans,
+            },
+          );
+          if (fast.kind === "handoff") {
+            // Decided on a late answer, after the invocation gave up: a
+            // Stagehand call started now would act on a page in teardown.
+            if (ctx.signal.aborted) throw new Error("web invocation aborted");
+            return viaStagehand(budget.left());
+          }
+          if (fast.kind === "refused") {
+            return {
+              success: false,
+              message: `Failed to perform act: ${fast.message}`,
+              actionDescription: ap.instruction,
+              actions: [],
+            };
+          }
+          if (fast.plan !== undefined) state.actPlans.set(fast.plan.key, fast.plan);
+          return {
+            success: true,
+            // The selector only: a typed value never enters a message.
+            message:
+              fast.via === "already"
+                ? `Nothing to do, the control already holds the requested state: ${fast.selector}`
+                : `Action performed on selector: ${fast.selector}`,
+            actionDescription: ap.instruction,
+            // What was done and to which control, as Stagehand's record has
+            // it. No arguments: they would be the typed value.
+            actions:
+              fast.via === "already"
+                ? []
+                : [
+                    {
+                      method: fast.action,
+                      arguments: [],
+                      selector: fast.selector,
+                      description: `chosen by the compact resolver (${fast.via})`,
+                    },
+                  ],
+          };
+        });
+        // A replayed step reached no model, so it reports as the cache hit it is
+        // even on its first use this session.
+        if (fast?.kind === "done" && (fast.via === "replay" || fast.via === "relocated")) {
+          state.seen.add(cacheSlug("act", ap.instruction));
+        }
         // raw.cacheStatus comes from the session-local decision, not Stagehand's
         // r.cacheStatus, so it cannot contradict the cache diagnostic.
         const decision = decide("act", ap.instruction, resolved.cacheRoot, r.success, state);
@@ -3272,6 +3730,7 @@ function realExecute<A extends WebAction>(
           diagnostics: [
             dispatchDiagnostic(ap.instruction, "act", timeout),
             cacheDiagnostic(decision),
+            ...(fast !== undefined ? [actPlanDiagnostic(fast)] : []),
           ],
           evidence: [],
           subAction: subDetail({ cacheStatus: decision.status, r }),
@@ -3280,17 +3739,63 @@ function realExecute<A extends WebAction>(
 
       const ep = action.payload as WebExtractPayload;
       const schema = ep.schema === undefined ? undefined : extractResultSchema(ep.schema);
+      // Set by the one-request path; thrown after metering so the request
+      // that produced an unusable answer is still billed.
+      let fastExtractFailure: string | undefined;
       const extracted = await meterLlm(async () => {
         try {
-          return await driver.extract(ep.query, {
-            timeout,
-            ...(schema === undefined ? {} : { schema }),
-          });
+          const budget = stepBudget(timeout, "web extract");
+          const viaStagehand = (left = timeout) =>
+            driver.extract(ep.query, {
+              timeout: left,
+              ...(schema === undefined ? {} : { schema }),
+            });
+          const { evaluate } = driver.page;
+          const choose = driver.choose;
+          // Same opt-in as the compact `act` resolver. Without a schema the
+          // result shape is Stagehand's own, so Stagehand keeps that case.
+          if (
+            resolved.fastActPlans === undefined ||
+            schema === undefined ||
+            evaluate === undefined ||
+            choose === undefined ||
+            operations === undefined
+          ) {
+            return await viaStagehand();
+          }
+          const fast = await runFastExtract(
+            {
+              pageText: () =>
+                supervisedCall(budget, ctx.signal, operations, () =>
+                  evaluate.call(driver.page, EXTRACT_TEXT_EXPRESSION),
+                ),
+              ask: (messages, replySchema) =>
+                withinBudget(budget, choose.call(driver, messages, replySchema)),
+            },
+            { query: ep.query, schema },
+          );
+          // A model request that outran the step comes back as a handoff
+          // like any other failed request. It is a timeout: starting
+          // Stagehand then would spend a model call nobody waits for.
+          if (fast.kind === "handoff") {
+            if (ctx.signal.aborted) throw new Error("web invocation aborted");
+            if (budget.expired()) throw budget.timedOut();
+            return await viaStagehand(budget.left());
+          }
+          if (fast.kind === "done") return fast.data;
+          if (fast.kind === "failed") fastExtractFailure = fast.message;
+          // A schema that allows null gets null for a missing value; any
+          // other schema must fail rather than be handed a stand-in.
+          else if (!schema.safeParse(null).success) {
+            fastExtractFailure = "the page does not contain the requested value";
+          }
+          return null;
         } catch (error) {
           extractionDriverFailed = true;
           throw error;
         }
       });
+      if (fastExtractFailure !== undefined) throw new Error(`web.extract: ${fastExtractFailure}`);
       // Stagehand 3.3 returns the model output without a final schema parse.
       // Validate after metering so a malformed response still reports its cost.
       if (schema !== undefined) {
@@ -3389,6 +3894,7 @@ function realExecute<A extends WebAction>(
               "Browser capture unavailable: resource invalidated after an abandoned operation",
           },
         ],
+        llm: [...spent],
       };
     }
     const { refs, downgrades, page, highlight, offered } = await collectEvidence(
@@ -3446,7 +3952,9 @@ export const createWebExecutor: InteractionExecutorFactory<WebConfig, WebAction>
   let seq = 0;
   const state: WebSessionState = {
     nextSeq: () => ++seq,
+    actionClock: { previous: undefined },
     seen: new Set<string>(),
+    actPlans: new Map<string, ActPlan>(),
     viewsDone: new Set<string>(),
     llmHint: { issued: false },
     networkFlush: { tail: Promise.resolve() },

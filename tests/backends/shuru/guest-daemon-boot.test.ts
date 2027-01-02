@@ -10,6 +10,7 @@ import {
   SESSION_PROTOCOL_VERSION,
   SESSION_TOKEN_HEADER,
 } from "../../../src/backends/shuru/protocol.js";
+import { GUEST_RUNTIME_ENTRY_REL, stageSession } from "../../../src/backends/shuru/staging.js";
 import { sessionHelloSchema } from "../../../src/backends/shuru/wire.js";
 import { generateContractBundleInto } from "../../runtime/contract-bundle.js";
 
@@ -183,3 +184,61 @@ describe.skipIf(reason !== null)(
     }, 60_000);
   },
 );
+
+describe.skipIf(reason !== null)("the runtime the adapter stages boots as bundled", () => {
+  it("answersTheHandshakeFromTheBundledRuntimeAStagedSessionMounts", async () => {
+    // The bundled layout is what a VM runs; `dist/` above is only its input.
+    const stagingRoot = freshDir("attest-guest-bundled-staging-");
+    const staged = stageSession({
+      sessionId: "guest-bundled",
+      files: [],
+      stagingRoot,
+      sessionDir: "/attest/session",
+      descriptorFilename: "session.json",
+    });
+    const entry = join(staged.runtimeDir, GUEST_RUNTIME_ENTRY_REL);
+    // Bundled, not copied: the module the entry used to import is not staged.
+    expect(existsSync(join(staged.runtimeDir, "runtime", "daemon.js"))).toBe(false);
+
+    const bundleDir = freshDir("attest-guest-bundled-bundle-");
+    generateContractBundleInto(bundleDir, freshDir("attest-guest-bundled-src-"));
+    const port = await freePort();
+    const requestToken = "3".repeat(64);
+    const helloProof = "4".repeat(64);
+    const descriptorPath = join(freshDir("attest-guest-bundled-descriptor-"), "session.json");
+    writeFileSync(
+      descriptorPath,
+      JSON.stringify({
+        protocolVersion: SESSION_PROTOCOL_VERSION,
+        sessionId: "guest-bundled",
+        port,
+        bundleDir,
+        artifactsDir: freshDir("attest-guest-bundled-artifacts-"),
+        env: {},
+        secretNames: [],
+        requestToken,
+        helloProof,
+      }),
+    );
+    const daemon = spawn(process.execPath, [entry, descriptorPath], { stdio: "ignore" });
+    try {
+      let hello: Response | undefined;
+      for (let i = 0; i < 300 && hello === undefined; i++) {
+        if (daemon.exitCode !== null) throw new Error("the bundled daemon exited before answering");
+        hello = await fetch(`http://127.0.0.1:${port}/hello`, {
+          headers: { [SESSION_TOKEN_HEADER]: requestToken },
+        }).catch(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          return undefined;
+        });
+      }
+      expect(hello?.status).toBe(200);
+      const parsed = sessionHelloSchema.parse(await hello?.json());
+      expect(parsed.proof).toBe(helloProof);
+      expect(parsed.sessionId).toBe("guest-bundled");
+    } finally {
+      daemon.kill("SIGKILL");
+      staged.cleanup();
+    }
+  }, 60_000);
+});

@@ -7,6 +7,7 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -641,8 +642,7 @@ describe("fixture E2E: packed tarball installed into a clean consumer", () => {
     expect(reportOut).toContain("scenarios 1/1 passed");
 
     // The renderer's stylesheet and page chrome reach a consumer only as compiled
-    // `dist/dashboard/*`, and esbuild is not installed here, so a missing dist
-    // entry or a build-time dependency fails only on this path.
+    // `dist/dashboard/*`, so a missing dist entry fails only on this path.
     const htmlMatch = reportOut.match(/^html (.+)$/m);
     expect(htmlMatch, `no html line in:\n${reportOut}`).not.toBeNull();
     const htmlPath = (htmlMatch as RegExpMatchArray)[1] as string;
@@ -659,18 +659,22 @@ describe("fixture E2E: packed tarball installed into a clean consumer", () => {
     const unpacked = join(fixtureDir, "unpacked-artifact", "run_from_ci");
     cpSync(runDir, unpacked, { recursive: true });
     expect(existsSync(join(fixtureDir, "attest.server.ts"))).toBe(false);
-    const artifactOut = execFileSync(attestBin, ["report", unpacked], {
-      ...opts,
-      cwd: fixtureDir,
-    });
+    // esbuild is installed for the Shuru backend's guest bundle. Rendering a
+    // report must not need it, so it is moved out of reach for this one.
+    const esbuild = join(fixtureDir, "node_modules", "esbuild");
+    renameSync(esbuild, `${esbuild}.away`);
+    let artifactOut: string;
+    try {
+      artifactOut = execFileSync(attestBin, ["report", unpacked], { ...opts, cwd: fixtureDir });
+    } finally {
+      renameSync(`${esbuild}.away`, esbuild);
+    }
     expect(artifactOut).toContain("scenarios 1/1 passed");
     const artifactHtml = artifactOut.match(/^html (.+)$/m);
     expect(artifactHtml, `no html line in:\n${artifactOut}`).not.toBeNull();
     const artifactPage = readFileSync((artifactHtml as RegExpMatchArray)[1] as string, "utf8");
     expect(artifactPage).toContain(`Attest run ${report.runId}`);
     expect(artifactPage).not.toContain(SECRET);
-    // Nothing at install or report time may need the bundler that built the SPA.
-    expect(existsSync(join(fixtureDir, "node_modules", "esbuild"))).toBe(false);
     expect(
       existsSync(
         join(

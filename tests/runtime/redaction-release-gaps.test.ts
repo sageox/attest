@@ -552,7 +552,9 @@ describe("every assignment ahead of a command is read, not only the first", () =
     redactText("PASSWORD=a ".repeat(60_000));
     redactText(`${"A=1 ".repeat(60_000)}PASSWORD=hunter2 x`);
     redactText(`${" ".repeat(200_000)}PASSWORD=hunter2 x`);
-  }, 2_000);
+    // Linear takes about 1 s here and was seen at 2.4 s on a busy CI runner; a
+    // pattern that rescans the run takes longer than this on the last input alone.
+  }, 10_000);
 });
 
 describe("a Rack or Django HTTP_AUTHORIZATION entry is an Authorization header", () => {

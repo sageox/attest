@@ -22,6 +22,7 @@ const POST_ONLY: ReadonlySet<string> = new Set([
   ROUTE.invoke,
   ROUTE.prepareForCollection,
   ROUTE.shutdown,
+  ROUTE.rearm,
 ]);
 
 export interface GateRefusal {

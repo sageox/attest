@@ -1016,7 +1016,7 @@ export class Orchestrator {
     const provisioned = record.provisioned;
     if (provisioned === undefined) return undefined;
     try {
-      await provisioned.teardown();
+      await provisioned.teardown(record.scenarioOutcome);
       // Set only after the provider returned: setting it first would make every
       // later teardown a no-op and turn a transient failure into a leak.
       record.tornDown = true;

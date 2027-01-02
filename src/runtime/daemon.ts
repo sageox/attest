@@ -240,6 +240,12 @@ export interface DaemonClient {
   /** Release resources and flush evidence while retaining artifact transport. */
   prepareForCollection(): Promise<{ diagnostics: Diagnostic[] }>;
   dispose(): Promise<void>;
+  /**
+   * Whether the session was given a secret name or has learned a private value
+   * (a private input, a private export, a subprocess-learned secret). Optional:
+   * a caller that decides on it must read an absent method as `true`.
+   */
+  holdsSecrets?(): boolean;
 }
 
 export interface CreateDaemonSessionOptions {
@@ -1213,6 +1219,10 @@ export async function createDaemonSession(
       },
       prepareForCollection,
       dispose,
+      // Names, not resolved values: a named secret the environment lacks is
+      // still a session that was meant to hold one.
+      holdsSecrets: () =>
+        (options.secretNames ?? []).length > 0 || learnedSecrets.values.length > 0,
     };
   } catch (bootError) {
     await unwind();

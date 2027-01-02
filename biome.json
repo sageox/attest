@@ -6,11 +6,13 @@
       "coverage",
       "examples/*/.attest",
       "examples/*/acceptance/compiled",
+      "scripts/evals/*/results*",
       "node_modules",
       ".beads",
       ".context",
       ".sageox",
       "tests/publication/contract",
+      "tests/fixtures/golden-runs/runs",
       "src/dashboard/scenario-view.ts",
       "src/dashboard/spa"
     ]

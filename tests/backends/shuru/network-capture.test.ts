@@ -6,6 +6,7 @@ import {
   NETWORK_SPAN_CAP,
   type NetworkRecord,
   type NetworkSpanRecord,
+  REPEAT_REQUEST_ANSWERS,
   createNetworkRecorder,
   redactCapturedUrl,
 } from "../../../src/backends/shuru/guest/network-capture.js";
@@ -738,6 +739,7 @@ describe("ambient network capture — the quiet clock", () => {
       requestId: "1",
       response: { url: "https://app.example/api/team", status: 200 },
     });
+    r.loadingFinished({ requestId: "1" });
     c.advance(120);
     expect(r.quietMs()).toBe(120);
   });
@@ -760,6 +762,554 @@ describe("ambient network capture — the quiet clock", () => {
     expect(r.quietMs()).toBe(0);
     c.advance(1);
     expect(r.quietMs()).toBe(IN_FLIGHT_HORIZON_MS);
+  });
+});
+
+describe("ambient network capture — what never holds the quiet clock", () => {
+  const headers = (r: ReturnType<typeof createNetworkRecorder>, id: string, url: string) =>
+    r.responseReceived({ requestId: id, response: { url, status: 200 } });
+  /** Headers and the whole body. */
+  const answer = (r: ReturnType<typeof createNetworkRecorder>, id: string, url: string) => {
+    headers(r, id, url);
+    r.loadingFinished({ requestId: id });
+  };
+
+  it.each(["EventSource", "WebSocket"])("aStreamNeitherHoldsNorResetsTheClock (%s)", (type) => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    r.requestWillBeSent(request("1", "https://app.example/api/team"));
+    answer(r, "1", "https://app.example/api/team");
+    c.advance(300);
+    r.requestWillBeSent(request("stream", "https://app.example/events", { type }));
+    c.advance(40);
+    // Still open, and the clock reads as if it had never started.
+    expect(r.quietMs()).toBe(340);
+    expect(parseSpans(r.toJsonl()).map((span) => span.requestId)).toEqual(["1", "stream"]);
+  });
+
+  it("anIdenticalRequestThatKeepsAnsweringStopsCountingAsAPoll", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    const poll = "https://app.example/api/status?room=7";
+    for (let i = 0; i < REPEAT_REQUEST_ANSWERS; i++) {
+      r.requestWillBeSent(request(`p${i}`, poll));
+      expect(r.quietMs()).toBe(0);
+      answer(r, `p${i}`, poll);
+      c.advance(200);
+    }
+    r.requestWillBeSent(request("p-next", poll));
+    c.advance(50);
+    expect(r.quietMs()).toBe(250);
+    // The same path with another query is another request, and counts.
+    r.requestWillBeSent(request("other", "https://app.example/api/status?room=8"));
+    expect(r.quietMs()).toBe(0);
+  });
+
+  it("everyDistinctCallToOneUrlHoldsTheClockHoweverManyCameBefore", () => {
+    // GraphQL, tRPC and JSON-RPC send everything to one URL: only the body
+    // tells a fifth, different query from a poll.
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    const url = "https://app.example/graphql";
+    const post = (id: string, query: string) =>
+      request(id, url, {
+        request: { method: "POST", url, postData: JSON.stringify({ query }), hasPostData: true },
+      });
+    for (let i = 1; i <= 5; i++) {
+      r.requestWillBeSent(post(`q${i}`, `query Q${i} { item${i} }`));
+      c.advance(50);
+      expect(r.quietMs()).toBe(0);
+      answer(r, `q${i}`, url);
+    }
+    // The identical body, repeated, is a poll from its fourth send on.
+    for (let i = 0; i < REPEAT_REQUEST_ANSWERS; i++) {
+      r.requestWillBeSent(post(`same${i}`, "query Unread { count }"));
+      expect(r.quietMs()).toBe(0);
+      answer(r, `same${i}`, url);
+    }
+    c.advance(70);
+    r.requestWillBeSent(post("same-next", "query Unread { count }"));
+    expect(r.quietMs()).toBe(70);
+  });
+
+  it("aPostWhoseBodyTheEventDidNotCarryIsNeverTakenForAPoll", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    const url = "https://app.example/rpc";
+    for (let i = 0; i < REPEAT_REQUEST_ANSWERS + 2; i++) {
+      r.requestWillBeSent(
+        request(`big${i}`, url, { request: { method: "POST", url, hasPostData: true } }),
+      );
+      c.advance(40);
+      expect(r.quietMs()).toBe(0);
+      answer(r, `big${i}`, url);
+    }
+  });
+
+  it("theBodyOfACountedRequestIsNeverWrittenToTheLog", () => {
+    const r = createNetworkRecorder();
+    const url = "https://app.example/graphql";
+    r.requestWillBeSent(
+      request("q", url, {
+        request: { method: "POST", url, postData: '{"query":"SEEKRIT-BODY"}', hasPostData: true },
+      }),
+    );
+    expect(r.toJsonl()).not.toContain("SEEKRIT-BODY");
+  });
+
+  it("aShortChainToOneEndpointStillHoldsTheClockOnEveryLeg", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    for (let i = 0; i < REPEAT_REQUEST_ANSWERS; i++) {
+      r.requestWillBeSent(request(`c${i}`, "https://app.example/api/page"));
+      c.advance(100);
+      expect(r.quietMs()).toBe(0);
+      answer(r, `c${i}`, "https://app.example/api/page");
+    }
+  });
+
+  it("aRequestInFlightBeforeTheActionBeganDoesNotHoldItsClock", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    r.requestWillBeSent(request("long-poll", "https://app.example/hmr"));
+    c.advance(500);
+    const began = c.now();
+    c.advance(20);
+    expect(r.quietMs()).toBe(0);
+    expect(r.quietMs(began)).toBe(520);
+    // One the action caused does hold it.
+    r.requestWillBeSent(request("mine", "https://app.example/api/save"));
+    expect(r.quietMs(began)).toBe(0);
+  });
+
+  it("aNavigationOfThePageForgetsWhatTheOldDocumentAwaitedAndItsPolls", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now, mainFrameId: () => "main" });
+    const poll = "https://app.example/api/status";
+    for (let i = 0; i < REPEAT_REQUEST_ANSWERS; i++) {
+      r.requestWillBeSent(request(`p${i}`, poll));
+      answer(r, `p${i}`, poll);
+    }
+    // Never answered and never reported failed: the old document's request.
+    r.requestWillBeSent(request("orphan", "https://app.example/api/slow"));
+    c.advance(100);
+    // An iframe's document is not the page navigating.
+    r.requestWillBeSent(
+      request("frame", "https://ads.example/", { type: "Document", frameId: "child" }),
+    );
+    answer(r, "frame", "https://ads.example/");
+    expect(r.quietMs()).toBe(0);
+    r.requestWillBeSent(
+      request("nav", "https://app.example/next", {
+        type: "Document",
+        frameId: "main",
+        loaderId: "nav",
+      }),
+    );
+    // Still the old page until the new document commits.
+    expect(r.quietMs()).toBe(0);
+    r.frameNavigated({ frame: { id: "main", loaderId: "nav" } });
+    answer(r, "nav", "https://app.example/next");
+    c.advance(300);
+    expect(r.quietMs()).toBe(300);
+    // The new document's first call to the old poll endpoint counts again.
+    r.requestWillBeSent(request("fresh", poll));
+    expect(r.quietMs()).toBe(0);
+  });
+
+  it("aRequestHoldsUntilItsBodyHasArrivedNotJustItsHeaders", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    const url = "https://app.example/api/report";
+    r.requestWillBeSent(request("1", url));
+    headers(r, "1", url);
+    c.advance(900);
+    // The page draws after response.json(): until then it is still loading.
+    expect(r.quietMs()).toBe(0);
+    r.loadingFinished({ requestId: "1" });
+    c.advance(120);
+    expect(r.quietMs()).toBe(120);
+  });
+
+  it("aBodyThePageNeverReadsStopsHoldingOnceItsDeclaredLengthHasArrived", () => {
+    // Chromium sends no loadingFinished for a fetch that only checks response.ok.
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    const url = "https://app.example/api/save";
+    r.requestWillBeSent(request("1", url, { type: "Fetch" }));
+    r.responseReceived({
+      requestId: "1",
+      response: { url, status: 200, headers: { "Content-Length": "10" } },
+    });
+    r.dataReceived({ requestId: "1", dataLength: 4, encodedDataLength: 0 });
+    c.advance(50);
+    expect(r.quietMs()).toBe(0);
+    r.dataReceived({ requestId: "1", dataLength: 6, encodedDataLength: 0 });
+    c.advance(70);
+    expect(r.quietMs()).toBe(70);
+  });
+
+  it("aCompressedBodyIsMeasuredInTheBytesItsLengthCounts", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    const url = "https://app.example/api/report";
+    r.requestWillBeSent(request("1", url, { type: "Fetch" }));
+    r.responseReceived({
+      requestId: "1",
+      response: {
+        url,
+        status: 200,
+        headers: { "content-length": "100", "content-encoding": "gzip" },
+      },
+    });
+    // 900 unpacked bytes are only 40 of the 100 on the wire.
+    r.dataReceived({ requestId: "1", dataLength: 900, encodedDataLength: 40 });
+    expect(r.quietMs()).toBe(0);
+    r.dataReceived({ requestId: "1", dataLength: 1_400, encodedDataLength: 60 });
+    c.advance(30);
+    expect(r.quietMs()).toBe(30);
+  });
+
+  it.each([
+    { name: "a 204", extra: {}, response: { status: 204 } },
+    {
+      name: "an empty body",
+      extra: {},
+      response: { status: 200, headers: { "content-length": "0" } },
+    },
+    {
+      name: "a HEAD",
+      extra: { request: { method: "HEAD", url: "https://app.example/api/ping" } },
+      response: { status: 200, headers: { "content-length": "512" } },
+    },
+  ])("$nameHasNoBodyToWaitFor", ({ extra, response }) => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    const url = "https://app.example/api/ping";
+    r.requestWillBeSent(request("1", url, extra));
+    r.responseReceived({ requestId: "1", response: { url, ...response } });
+    c.advance(25);
+    expect(r.quietMs()).toBe(25);
+  });
+
+  it("aFetchThatDeclaresItselfAnEventStreamStopsHoldingAtItsHeaders", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    const url = "https://app.example/events";
+    r.requestWillBeSent(request("1", url, { type: "Fetch" }));
+    expect(r.quietMs()).toBe(0);
+    r.responseReceived({
+      requestId: "1",
+      response: { url, status: 200, mimeType: "text/event-stream" },
+    });
+    c.advance(10);
+    expect(r.quietMs()).toBeGreaterThan(0);
+  });
+
+  it.each([
+    { name: "GET refetch", extra: {} },
+    {
+      name: "POST",
+      extra: {
+        request: {
+          method: "POST",
+          url: "https://app.example/api/todos",
+          postData: '{"op":"increment"}',
+          hasPostData: true,
+        },
+      },
+    },
+  ])("theSame$nameSentOncePerActionAlwaysHolds", ({ extra }) => {
+    // Four clicks, each refetching the same list or sending the same POST.
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    const url = "https://app.example/api/todos";
+    for (let click = 1; click <= 6; click++) {
+      r.actionBegan();
+      r.requestWillBeSent(request(`c${click}`, url, extra));
+      c.advance(300);
+      expect(r.quietMs(), `click ${click}`).toBe(0);
+      answer(r, `c${click}`, url);
+      c.advance(400);
+    }
+  });
+
+  it("aRequestThatRepeatsItselfWithinOneActionIsAPollInLaterActionsToo", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    const poll = "https://app.example/api/status";
+    r.actionBegan();
+    for (let i = 0; i < REPEAT_REQUEST_ANSWERS; i++) {
+      r.requestWillBeSent(request(`p${i}`, poll));
+      answer(r, `p${i}`, poll);
+      c.advance(200);
+    }
+    r.actionBegan();
+    r.requestWillBeSent(request("later", poll));
+    c.advance(50);
+    expect(r.quietMs()).toBe(250);
+  });
+
+  it("copiesOfOneRequestSentSideBySideAreNotAPoll", () => {
+    // Three components mount and each fetches the same list.
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    const url = "https://app.example/api/me";
+    for (let round = 0; round < 2; round++) {
+      r.actionBegan();
+      for (const id of ["a", "b", "c", "d"]) r.requestWillBeSent(request(`${round}${id}`, url));
+      expect(r.quietMs()).toBe(0);
+      for (const id of ["a", "b", "c", "d"]) answer(r, `${round}${id}`, url);
+      c.advance(300);
+    }
+    r.requestWillBeSent(request("again", url));
+    expect(r.quietMs()).toBe(0);
+  });
+
+  it("aPageRestoredFromTheBackForwardCacheHasItsRequestsWaitedFor", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now, mainFrameId: () => "main" });
+    const doc = (id: string, url: string) =>
+      request(id, url, { type: "Document", frameId: "main", loaderId: id });
+    r.requestWillBeSent(doc("list", "https://app.example/list"));
+    answer(r, "list", "https://app.example/list");
+    r.requestWillBeSent(doc("detail", "https://app.example/detail"));
+    answer(r, "detail", "https://app.example/detail");
+    // Back: the list page returns with no document request of its own.
+    r.frameNavigated({ frame: { id: "main", loaderId: "list" } });
+    r.frameNavigated({ frame: { id: "child", parentId: "main", loaderId: "ad" } });
+    c.advance(100);
+    r.requestWillBeSent(
+      request("refresh", "https://app.example/api/list", { frameId: "main", loaderId: "list" }),
+    );
+    expect(r.quietMs()).toBe(0);
+  });
+
+  it("aRequestTheOutgoingDocumentSendsAfterTheNavigationBeganNeverHoldsTheNewPage", () => {
+    // Until the new document commits, the old one keeps running its timers. A
+    // poll it sends in that gap is torn down with it, and Chromium reports
+    // neither an answer nor a failure for it.
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now, mainFrameId: () => "main" });
+    const doc = (id: string, url: string) =>
+      request(id, url, { type: "Document", frameId: "main", loaderId: id });
+    r.requestWillBeSent(doc("old-doc", "https://app.example/"));
+    answer(r, "old-doc", "https://app.example/");
+    r.requestWillBeSent(doc("new-doc", "https://app.example/next"));
+    r.requestWillBeSent(
+      request("late", "https://app.example/poll", { frameId: "main", loaderId: "old-doc" }),
+    );
+    r.frameNavigated({ frame: { id: "main", loaderId: "new-doc" } });
+    answer(r, "new-doc", "https://app.example/next");
+    // One more, whose event was still on its way when the page changed.
+    r.requestWillBeSent(
+      request("later", "https://app.example/poll", { frameId: "main", loaderId: "old-doc" }),
+    );
+    c.advance(300);
+    expect(r.quietMs()).toBe(300);
+    // The new document's own request, and an iframe's, still hold it.
+    r.requestWillBeSent(
+      request("own", "https://app.example/api", { frameId: "main", loaderId: "new-doc" }),
+    );
+    expect(r.quietMs()).toBe(0);
+    answer(r, "own", "https://app.example/api");
+    r.requestWillBeSent(
+      request("framed", "https://ads.example/x", { frameId: "child", loaderId: "child-doc" }),
+    );
+    expect(r.quietMs()).toBe(0);
+  });
+
+  it.each([
+    {
+      name: "is canceled or becomes a download",
+      end: (r: ReturnType<typeof createNetworkRecorder>) =>
+        r.loadingFailed({ requestId: "nav", errorText: "net::ERR_ABORTED" }),
+    },
+    {
+      name: "answers 204",
+      end: (r: ReturnType<typeof createNetworkRecorder>) => {
+        r.responseReceived({
+          requestId: "nav",
+          response: { url: "https://app.example/export", status: 204 },
+        });
+        r.loadingFinished({ requestId: "nav" });
+      },
+    },
+    { name: "is still undecided", end: () => undefined },
+  ])("aSaveAlreadyRunningStillHoldsWhenANavigation$name", ({ name, end }) => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now, mainFrameId: () => "main" });
+    const doc = (id: string, url: string) =>
+      request(id, url, { type: "Document", frameId: "main", loaderId: id });
+    r.requestWillBeSent(doc("page", "https://app.example/"));
+    answer(r, "page", "https://app.example/");
+    r.frameNavigated({ frame: { id: "main", loaderId: "page" } });
+    // A poll the page has proved, and a save it is waiting on.
+    const poll = "https://app.example/api/status";
+    for (let i = 0; i < REPEAT_REQUEST_ANSWERS; i++) {
+      r.requestWillBeSent(request(`p${i}`, poll, { frameId: "main", loaderId: "page" }));
+      answer(r, `p${i}`, poll);
+    }
+    r.requestWillBeSent(
+      request("save", "https://app.example/api/save", { frameId: "main", loaderId: "page" }),
+    );
+    r.requestWillBeSent(doc("nav", "https://app.example/export"));
+    end(r);
+    c.advance(400);
+    // The page never left: its save still holds, and its poll is still a poll.
+    expect(r.quietMs()).toBe(0);
+    answer(r, "save", "https://app.example/api/save");
+    // A navigation still under way is itself something to wait for.
+    if (name === "is still undecided") {
+      expect(r.quietMs()).toBe(0);
+      return;
+    }
+    c.advance(300);
+    r.requestWillBeSent(request("p-next", poll, { frameId: "main", loaderId: "page" }));
+    c.advance(50);
+    expect(r.quietMs()).toBe(350);
+  });
+
+  it("aNewDocumentsOwnRequestCommitsItWhenNoFrameEventWasHeard", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now, mainFrameId: () => "main" });
+    const doc = (id: string, url: string) =>
+      request(id, url, { type: "Document", frameId: "main", loaderId: id });
+    r.requestWillBeSent(doc("page", "https://app.example/"));
+    answer(r, "page", "https://app.example/");
+    r.requestWillBeSent(
+      request("orphan", "https://app.example/api/slow", { frameId: "main", loaderId: "page" }),
+    );
+    r.requestWillBeSent(doc("next", "https://app.example/next"));
+    r.responseReceived({
+      requestId: "next",
+      response: { url: "https://app.example/next", status: 200 },
+    });
+    r.requestWillBeSent(
+      request("css", "https://app.example/app.css", { frameId: "main", loaderId: "next" }),
+    );
+    answer(r, "css", "https://app.example/app.css");
+    r.loadingFinished({ requestId: "next" });
+    c.advance(250);
+    expect(r.quietMs()).toBe(250);
+  });
+
+  it("aRequestFromADocumentNeverSeenReplacedIsWaitedForNotPresumedStale", () => {
+    // A commit that went unheard (a frame swapped with its renderer): the
+    // requests of the page now on screen carry a loader nothing announced.
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now, mainFrameId: () => "main" });
+    const doc = (id: string, url: string) =>
+      request(id, url, { type: "Document", frameId: "main", loaderId: id });
+    r.requestWillBeSent(doc("page", "https://app.example/"));
+    answer(r, "page", "https://app.example/");
+    r.frameNavigated({ frame: { id: "main", loaderId: "page" } });
+    c.advance(500);
+    r.requestWillBeSent(
+      request("x", "https://other.example/api", { frameId: "main", loaderId: "unannounced" }),
+    );
+    c.advance(100);
+    expect(r.quietMs()).toBe(0);
+  });
+
+  it("aPendingRequestPushedOutOfTheLogByABurstStillHolds", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now, cap: 4 });
+    r.requestWillBeSent(request("save", "https://app.example/api/save"));
+    for (let i = 0; i < 6; i++) {
+      r.requestWillBeSent(request(`img${i}`, `https://app.example/img/${i}.png`));
+      answer(r, `img${i}`, `https://app.example/img/${i}.png`);
+    }
+    c.advance(400);
+    expect(r.quietMs()).toBe(0);
+    // Its answer still ends the wait, though the log no longer has the request.
+    r.loadingFinished({ requestId: "save" });
+    c.advance(90);
+    expect(r.quietMs()).toBe(90);
+  });
+
+  it("aRequestThatFailsAfterABurstPushedItOutOfTheLogStopsHolding", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now, cap: 4 });
+    r.requestWillBeSent(request("save", "https://app.example/api/save"));
+    for (let i = 0; i < 6; i++) {
+      r.requestWillBeSent(request(`img${i}`, `https://app.example/img/${i}.png`));
+      answer(r, `img${i}`, `https://app.example/img/${i}.png`);
+    }
+    expect(r.quietMs()).toBe(0);
+    r.loadingFailed({ requestId: "save", errorText: "net::ERR_FAILED" });
+    c.advance(90);
+    expect(r.quietMs()).toBe(90);
+  });
+
+  it("aPendingRequestDroppedToBoundMemoryIsStillReportedToAStepThatAskedAboutIt", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now, mainFrameId: () => "main" });
+    const since = c.now();
+    r.requestWillBeSent(request("save", "https://app.example/api/save"));
+    c.advance(IN_FLIGHT_HORIZON_MS + 1);
+    for (let i = 0; i < 600; i++)
+      r.requestWillBeSent(request(`img${i}`, `https://app.example/img/${i}.png`));
+    for (let i = 0; i < 600; i++) answer(r, `img${i}`, `https://app.example/img/${i}.png`);
+    c.advance(400);
+    expect(r.quietMs(since)).toBe(0);
+    // A later step did not ask about it, and a new page has nothing to do with it.
+    expect(r.quietMs(c.now() - 400)).toBeGreaterThan(0);
+    r.frameNavigated({ frame: { id: "main", loaderId: "next" } });
+    expect(r.quietMs(since)).toBeGreaterThan(0);
+  });
+
+  it("aRequestStartedWithinTheAskedSpanHoldsHoweverLongItHasRun", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now });
+    const since = c.now();
+    c.advance(1_000);
+    r.requestWillBeSent(request("export", "https://app.example/api/export"));
+    // The step before this one waited 12 s on something else.
+    c.advance(IN_FLIGHT_HORIZON_MS + 2_000);
+    expect(r.quietMs(since)).toBe(0);
+    // With no span asked for, a request that old is taken for lost, as before.
+    expect(r.quietMs()).toBeGreaterThan(0);
+  });
+
+  it("aNavigationReplacedByAnotherCommitsOnlyTheOneThatArrives", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now, mainFrameId: () => "main" });
+    const doc = (id: string, url: string) =>
+      request(id, url, { type: "Document", frameId: "main", loaderId: id });
+    r.requestWillBeSent(doc("page", "https://app.example/"));
+    answer(r, "page", "https://app.example/");
+    r.frameNavigated({ frame: { id: "main", loaderId: "page" } });
+    r.requestWillBeSent(
+      request("save", "https://app.example/api/save", { frameId: "main", loaderId: "page" }),
+    );
+    r.requestWillBeSent(doc("first", "https://app.example/a"));
+    r.requestWillBeSent(doc("second", "https://app.example/b"));
+    r.loadingFailed({ requestId: "first", errorText: "net::ERR_ABORTED" });
+    // Still on the old page until the second one arrives.
+    expect(r.quietMs()).toBe(0);
+    answer(r, "second", "https://app.example/b");
+    r.frameNavigated({ frame: { id: "main", loaderId: "second" } });
+    c.advance(200);
+    // The old page's save left with it.
+    expect(r.quietMs()).toBe(200);
+  });
+
+  it("aNavigationThatNeverCommitsLeavesTheStayingDocumentsRequestsCounting", () => {
+    // A download or a 204 starts a navigation the page never makes.
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now, mainFrameId: () => "main" });
+    const doc = (id: string, url: string) =>
+      request(id, url, { type: "Document", frameId: "main", loaderId: id });
+    r.requestWillBeSent(doc("page", "https://app.example/"));
+    answer(r, "page", "https://app.example/");
+    r.requestWillBeSent(doc("download", "https://app.example/report.csv"));
+    r.loadingFailed({ requestId: "download", errorText: "net::ERR_ABORTED" });
+    c.advance(100);
+    r.requestWillBeSent(
+      request("after", "https://app.example/api", { frameId: "main", loaderId: "page" }),
+    );
+    expect(r.quietMs()).toBe(0);
   });
 });
 
