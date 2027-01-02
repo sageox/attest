@@ -386,7 +386,7 @@ npx --no-install attest unpack .attest/runs/run_….attestpack
 - **How much it saves** depends on repetition: six real runs shrank 3 to 137 times.
 - **What comes back:** text byte for byte; a PNG with the same pixels and metadata, though its file bytes may differ. Export a run before packing it if something recorded its image hashes.
 - **`--remove`** deletes the run directory, and only after the pack has been read back and matches it. Without it, the run stays.
-- **Refused:** a run with no `run-report.json`, an existing target, and a damaged or truncated pack.
+- **Refused:** a run with no `run-report.json`, a file over 512 MiB, an existing target, and a damaged or truncated pack.
 - **Cost:** about 0.5 GB of memory, and seconds to a few minutes for a run of tens of megabytes. Nothing packs automatically.
 
 ## `attest baseline`

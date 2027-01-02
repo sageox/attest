@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -7,15 +8,37 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { crc32, deflateSync, inflateSync } from "node:zlib";
-import { afterAll, describe, expect, it } from "vitest";
+import { constants, crc32, deflateSync, inflateSync, zstdCompressSync } from "node:zlib";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
 import { joinPng, splitPng } from "../../src/archive/png-pixels.js";
 import { packRun, unpackRun } from "../../src/archive/run-pack.js";
+
+/** Runs in place of `link`, the first step after a pack has been read back. */
+const onLink = vi.hoisted(() => ({
+  run: undefined as undefined | ((from: string, to: string) => void),
+}));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...real,
+    link: async (from: string, to: string) => {
+      onLink.run?.(from, to);
+      return real.link(from, to);
+    },
+  };
+});
+afterEach(() => {
+  onLink.run = undefined;
+});
+const noLinks = (): never => {
+  throw Object.assign(new Error("links are not supported here"), { code: "ENOTSUP" });
+};
 
 const tempDirs: string[] = [];
 afterAll(() => {
@@ -90,6 +113,33 @@ function makeRun(files: Record<string, Buffer | string> = {}): string {
   }
   return runDir;
 }
+
+/** A pack written by hand, for contents `packRun` would never produce. */
+function handmadePack(records: (object | string)[]): string {
+  const frames = records.flatMap((record) => {
+    if (typeof record === "string") return [Buffer.from(record)];
+    const json = Buffer.from(JSON.stringify(record));
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(json.length);
+    return [length, json];
+  });
+  const path = join(scratch(), "handmade.attestpack");
+  writeFileSync(
+    path,
+    zstdCompressSync(Buffer.concat(frames), { params: { [constants.ZSTD_c_checksumFlag]: 1 } }),
+  );
+  return path;
+}
+const opening = (files: number) => ({ kind: "pack", version: 1, runId: "run_x", files });
+const textRecord = (path: string, text: string) => [
+  {
+    kind: "bytes",
+    path,
+    size: text.length,
+    sha256: createHash("sha256").update(text).digest("hex"),
+  },
+  text,
+];
 
 const listing = (dir: string): string[] =>
   readdirSync(dir, { recursive: true, withFileTypes: true })
@@ -187,5 +237,77 @@ describe("packing a finished run", () => {
     writeFileSync(join(runDir, "run-report.json"), "edited since");
     await expect(unpackRun({ pack: path })).rejects.toThrow("already exists");
     expect(readFileSync(join(runDir, "run-report.json"), "utf8")).toBe("edited since");
+  });
+
+  it("keepsARunEditedAfterTheReadBack, even when the size did not change", async () => {
+    const runDir = makeRun({ "notes.log": "before" });
+    onLink.run = () => writeFileSync(join(runDir, "notes.log"), "after!");
+    await expect(packRun({ runDir, remove: true })).rejects.toThrow("so it was kept");
+    expect(readFileSync(join(runDir, "notes.log"), "utf8")).toBe("after!");
+  });
+
+  it("worksWithoutHardLinks, and still never replaces a pack that appeared meanwhile", async () => {
+    onLink.run = noLinks;
+    const { path } = await packRun({ runDir: makeRun(), remove: true });
+    expect(listing(await unpackRun({ pack: path }))).toContain(REPEAT);
+
+    const runDir = makeRun();
+    onLink.run = (_from, to) => {
+      writeFileSync(to, "someone else's");
+      noLinks();
+    };
+    await expect(packRun({ runDir, remove: true })).rejects.toThrow("already exists");
+    expect(readFileSync(`${runDir}.attestpack`, "utf8")).toBe("someone else's");
+    expect(existsSync(join(runDir, SHOT))).toBe(true);
+  });
+
+  it("refusesAPackClippedAnywhereInItsLastBytesOrCarryingMoreThanItLists", async () => {
+    const bytes = readFileSync((await packRun({ runDir: makeRun() })).path);
+    for (const missing of [1, 2, 3, 4]) {
+      const pack = join(scratch(), "clipped.attestpack");
+      writeFileSync(pack, bytes.subarray(0, bytes.length - missing));
+      await expect(unpackRun({ pack })).rejects.toThrow("cannot be read");
+    }
+    const pack = handmadePack([
+      opening(1),
+      ...textRecord("a.log", "one"),
+      { kind: "end", files: 1 },
+      "more",
+    ]);
+    await expect(unpackRun({ pack })).rejects.toThrow("after its last file");
+  });
+
+  it("refusesAFileTooLargeToHold, before reading it, in both directions", async () => {
+    const size = 512 * 1024 * 1024 + 1;
+    const pack = handmadePack([
+      opening(1),
+      { kind: "bytes", path: "a.log", size, sha256: "0".repeat(64) },
+    ]);
+    await expect(unpackRun({ pack })).rejects.toThrow("512 MiB");
+
+    const runDir = makeRun({ "huge.log": "" });
+    truncateSync(join(runDir, "huge.log"), size);
+    await expect(packRun({ runDir, remove: true })).rejects.toThrow("512 MiB");
+    expect(existsSync(join(runDir, "huge.log"))).toBe(true);
+  });
+
+  it("neverMixesUpFilesWhoseNamesDifferOnlyInCase", async () => {
+    const pack = handmadePack([
+      opening(3),
+      ...textRecord("A.log", "first"),
+      ...textRecord("B.log", "second"),
+      { kind: "same", path: "a.log", as: "B.log" },
+      { kind: "end", files: 3 },
+    ]);
+    const probe = scratch();
+    writeFileSync(join(probe, "X"), "");
+    if (existsSync(join(probe, "x"))) {
+      await expect(unpackRun({ pack })).rejects.toThrow("same name");
+      expect(readdirSync(dirname(pack))).toEqual(["handmade.attestpack"]);
+    } else {
+      const restored = await unpackRun({ pack });
+      expect(readFileSync(join(restored, "A.log"), "utf8")).toBe("first");
+      expect(readFileSync(join(restored, "a.log"), "utf8")).toBe("second");
+    }
   });
 });

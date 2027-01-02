@@ -12,12 +12,13 @@
  */
 
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream, constants as fsConstants } from "node:fs";
 import {
   copyFile,
   link,
   lstat,
   mkdir,
+  open,
   readFile,
   readdir,
   rename,
@@ -45,6 +46,13 @@ const WINDOW_LOG = 27;
 
 /** A record header is a path and a few numbers. */
 const MAX_HEADER_BYTES = 64 * 1024;
+
+/**
+ * Each file is held in memory whole, and a pack states its own sizes, so this is
+ * what stops a few crafted kilobytes from claiming all of it. Far above any
+ * evidence file seen; packing refuses the same size, so every pack unpacks.
+ */
+const MAX_FILE_BYTES = 512 * 1024 * 1024;
 
 const count = z.number().int().nonnegative();
 const digest = z.string().regex(/^[0-9a-f]{64}$/);
@@ -120,22 +128,50 @@ export async function packRun(opts: PackRunOptions): Promise<PackRunResult> {
     );
     // Read back before anything is published or deleted.
     await verifyAgainst(tmp, runDir, files);
-    await link(tmp, out).catch(async (error: NodeJS.ErrnoException) => {
-      // `link` refuses an existing name where `rename` would replace it; a
-      // filesystem without links falls back to rename.
-      if (error.code === "EEXIST") throw new RunPackError(`${out} already exists`);
-      await rename(tmp, out);
-    });
+    await publish(tmp, out);
   } finally {
     await rm(tmp, { force: true });
   }
-  if (opts.remove === true) await removePacked(runDir, files);
+  if (opts.remove === true) {
+    // The read-back may have come from the OS cache. The pack is about to be the
+    // only copy, so it must survive a power cut first.
+    await flush(out);
+    await flush(dirname(out));
+    await removePacked(runDir, files);
+  }
   return {
     path: out,
     files: files.length,
     sourceBytes: uniqueBytes(files),
     packedBytes: (await lstat(out)).size,
   };
+}
+
+/** Never replaces a file that appeared at `out` while the pack was being written. */
+async function publish(tmp: string, out: string): Promise<void> {
+  await linkOrCopy(tmp, out).catch((error: NodeJS.ErrnoException) => {
+    throw error.code === "EEXIST" ? new RunPackError(`${out} already exists`) : error;
+  });
+}
+
+/**
+ * Some filesystems have no hard links. The copy is exclusive as `link` is:
+ * `rename` and a plain copy would both replace an existing file.
+ */
+async function linkOrCopy(from: string, to: string): Promise<void> {
+  await link(from, to).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "EEXIST") throw error;
+    return copyFile(from, to, fsConstants.COPYFILE_EXCL);
+  });
+}
+
+async function flush(path: string): Promise<void> {
+  const handle = await open(path, "r");
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
 }
 
 export interface UnpackRunOptions {
@@ -162,12 +198,16 @@ export async function unpackRun(opts: UnpackRunOptions): Promise<string> {
       }
       const target = join(staging, item.path);
       await mkdir(dirname(target), { recursive: true });
-      if (item.kind === "same") {
-        const earlier = join(staging, item.as);
-        await link(earlier, target).catch(() => copyFile(earlier, target));
-      } else {
-        await writeFile(target, item.file, { flag: "wx" });
-      }
+      const written =
+        item.kind === "same"
+          ? linkOrCopy(join(staging, item.as), target)
+          : writeFile(target, item.file, { flag: "wx" });
+      await written.catch((error: NodeJS.ErrnoException) => {
+        // Paths in a pack are unique, so only a case-insensitive disk gets here.
+        throw error.code === "EEXIST"
+          ? new RunPackError(`${item.path} has the same name as another file on this disk`)
+          : error;
+      });
     }
     await rename(staging, join(into, runId));
   } catch (error) {
@@ -181,6 +221,8 @@ interface SourceFile {
   path: string;
   size: number;
   inode: string;
+  /** Modified and changed times: an edit in place can leave the size alone. */
+  times: string;
 }
 
 async function listFiles(runDir: string): Promise<SourceFile[]> {
@@ -197,7 +239,13 @@ async function listFiles(runDir: string): Promise<SourceFile[]> {
       if (!relativePathSchema.safeParse(path).success)
         throw new RunPackError(`${JSON.stringify(path)} is not a portable path`);
       const info = await lstat(join(runDir, path), { bigint: true });
-      files.push({ path, size: Number(info.size), inode: `${info.dev}:${info.ino}` });
+      if (info.size > MAX_FILE_BYTES) throw tooLarge(path);
+      files.push({
+        path,
+        size: Number(info.size),
+        inode: `${info.dev}:${info.ino}`,
+        times: `${info.mtimeNs}:${info.ctimeNs}`,
+      });
     }
   };
   await walk("");
@@ -214,7 +262,7 @@ function uniqueBytes(files: readonly SourceFile[]): number {
   );
 }
 
-/** A report rebuilt or a file added since the listing is not in the pack. */
+/** A report rebuilt, a file edited or one added since the listing is not in the pack. */
 async function removePacked(runDir: string, packed: readonly SourceFile[]): Promise<void> {
   const state = (files: readonly SourceFile[]) => JSON.stringify(files);
   if (state(await listFiles(runDir)) !== state(packed))
@@ -235,7 +283,7 @@ async function* writeRecords(runDir: string, files: readonly SourceFile[]): Asyn
     }
     seen.set(key, path);
     const png = splitPng(file);
-    if (png === undefined) {
+    if (png === undefined || png.body.length > MAX_FILE_BYTES) {
       yield frame({ kind: "bytes", path, size: file.length, sha256: key });
       yield file;
     } else {
@@ -282,6 +330,9 @@ async function* readRecords(pack: string): AsyncGenerator<ReadItem> {
       if (record.kind === "end") {
         if (record.files !== opening.files || paths.size !== opening.files)
           throw new RunPackError(`${pack} holds ${paths.size} of ${opening.files} files`);
+        // Reading on to the end is what makes zstd check its closing checksum.
+        if (!(await take.atEnd()))
+          throw new RunPackError(`${pack} has more data after its last file`);
         return;
       }
       if (paths.has(record.path)) throw new RunPackError(`${pack} names ${record.path} twice`);
@@ -292,6 +343,7 @@ async function* readRecords(pack: string): AsyncGenerator<ReadItem> {
         yield record;
         continue;
       }
+      if (record.size > MAX_FILE_BYTES) throw tooLarge(record.path);
       paths.add(record.path);
       const body = await take(record.size);
       if (sha256(body) !== record.sha256)
@@ -313,10 +365,13 @@ async function* readRecords(pack: string): AsyncGenerator<ReadItem> {
 }
 
 /** Reads exactly `size` bytes at a time; running out is an error, never a short read. */
-function reader(stream: Readable): (size: number) => Promise<Buffer> {
+function reader(stream: Readable): {
+  (size: number): Promise<Buffer>;
+  atEnd(): Promise<boolean>;
+} {
   const chunks = stream[Symbol.asyncIterator]() as AsyncIterator<Buffer>;
   let rest: Buffer = Buffer.alloc(0);
-  return async (size) => {
+  const take = async (size: number): Promise<Buffer> => {
     const parts: Buffer[] = [];
     let missing = size;
     while (missing > 0) {
@@ -332,6 +387,9 @@ function reader(stream: Readable): (size: number) => Promise<Buffer> {
     }
     return Buffer.concat(parts);
   };
+  const atEnd = async (): Promise<boolean> =>
+    rest.length === 0 && (await chunks.next()).done === true;
+  return Object.assign(take, { atEnd });
 }
 
 /** Compares the written pack with the run on disk, file by file. */
@@ -357,6 +415,10 @@ function sameContent(a: Buffer, b: Buffer): boolean {
   const left = splitPng(a);
   const right = left === undefined ? undefined : splitPng(b);
   return left !== undefined && right !== undefined && left.body.equals(right.body);
+}
+
+function tooLarge(path: string): RunPackError {
+  return new RunPackError(`${path} is over the 512 MiB a packed file can be`);
 }
 
 function sha256(bytes: Uint8Array): string {
