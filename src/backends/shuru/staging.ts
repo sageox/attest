@@ -577,8 +577,8 @@ function computeRuntimeDigest(
         .digest("hex")}`,
     );
   }
-  // Every installed package the tree is built from, by version and by the
-  // directory it was read from (a patched install lives in another one).
+  // Every installed package the tree is built from. Version and directory are
+  // not enough: a patch tool or a hand edit changes the files in place.
   const closure = walkPackageClosure(
     guestDependencyEntries(realBrowser, frameworkApi),
     closureEdgesOf,
@@ -586,9 +586,37 @@ function computeRuntimeDigest(
   );
   for (const dir of [...closure.instances.keys()].sort()) {
     const instance = closure.instances.get(dir) as PackageInstance;
-    line(`${instance.name}@${String(instance.manifest.version)} ${dir}`);
+    line(`${instance.name}@${String(instance.manifest.version)} ${dir} ${installedStamp(dir)}`);
   }
   return hash.digest("hex").slice(0, 32);
+}
+
+/**
+ * Changes when a file of one installed package does. Size and times, not
+ * content: the closure is thousands of files and every run pays for this.
+ *
+ * @internal exported for its test only.
+ */
+export function installedStamp(dir: string): string {
+  const hash = createHash("sha256");
+  const visit = (at: string): void => {
+    for (const entry of readdirSync(at, { withFileTypes: true }).sort((a, b) =>
+      a.name < b.name ? -1 : 1,
+    )) {
+      // A nested install is a package of its own in the closure.
+      if (entry.name === "node_modules") continue;
+      const path = join(at, entry.name);
+      if (entry.isDirectory()) visit(path);
+      else {
+        const stat = lstatSync(path);
+        // Not the change time: pnpm hard-links packages from one store, so
+        // installing any other project would change it here too.
+        hash.update(`${path} ${stat.size} ${stat.mtimeMs}\n`);
+      }
+    }
+  };
+  visit(dir);
+  return hash.digest("hex");
 }
 
 /** Every file under `dir`, relative and sorted; symlinks are not followed. */
