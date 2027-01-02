@@ -776,6 +776,14 @@ export async function execCommand(cliOpts: CommandOptions): Promise<number> {
   // baseline is read here, once, so a malformed file stops the run before any
   // session starts rather than after it (ADR-009 D7).
   const judgeDeviceRun = (devicePlanFromWebConfig(webConfigOf(registry))?.runOn.length ?? 0) > 0;
+  // Such a run names a device per outcome, so export refuses a run-wide one. Said
+  // here, or every scenario runs first and the admitted label blocks each export.
+  if (judgeDeviceRun && opts.runLabels?.device !== undefined) {
+    opts.stderr(
+      "attest exec: --run-device names one device for the whole run, but this suite sets browser.runOn and records a device per outcome; drop --run-device\n",
+    );
+    return EXIT.INFRA;
+  }
   let deviceBaseline: BaselineFile | undefined;
   let deviceBaselinePath: string | null = null;
   if (judgeDeviceRun) {
