@@ -1228,6 +1228,37 @@ describe("ambient network capture — what never holds the quiet clock", () => {
     expect(r.quietMs()).toBe(90);
   });
 
+  it("aRequestThatFailsAfterABurstPushedItOutOfTheLogStopsHolding", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now, cap: 4 });
+    r.requestWillBeSent(request("save", "https://app.example/api/save"));
+    for (let i = 0; i < 6; i++) {
+      r.requestWillBeSent(request(`img${i}`, `https://app.example/img/${i}.png`));
+      answer(r, `img${i}`, `https://app.example/img/${i}.png`);
+    }
+    expect(r.quietMs()).toBe(0);
+    r.loadingFailed({ requestId: "save", errorText: "net::ERR_FAILED" });
+    c.advance(90);
+    expect(r.quietMs()).toBe(90);
+  });
+
+  it("aPendingRequestDroppedToBoundMemoryIsStillReportedToAStepThatAskedAboutIt", () => {
+    const c = clock();
+    const r = createNetworkRecorder({ now: c.now, mainFrameId: () => "main" });
+    const since = c.now();
+    r.requestWillBeSent(request("save", "https://app.example/api/save"));
+    c.advance(IN_FLIGHT_HORIZON_MS + 1);
+    for (let i = 0; i < 600; i++)
+      r.requestWillBeSent(request(`img${i}`, `https://app.example/img/${i}.png`));
+    for (let i = 0; i < 600; i++) answer(r, `img${i}`, `https://app.example/img/${i}.png`);
+    c.advance(400);
+    expect(r.quietMs(since)).toBe(0);
+    // A later step did not ask about it, and a new page has nothing to do with it.
+    expect(r.quietMs(c.now() - 400)).toBeGreaterThan(0);
+    r.frameNavigated({ frame: { id: "main", loaderId: "next" } });
+    expect(r.quietMs(since)).toBeGreaterThan(0);
+  });
+
   it("aRequestStartedWithinTheAskedSpanHoldsHoweverLongItHasRun", () => {
     const c = clock();
     const r = createNetworkRecorder({ now: c.now });

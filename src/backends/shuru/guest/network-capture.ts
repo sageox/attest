@@ -535,7 +535,14 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
     inFlight.clear();
     answers.clear();
     polls.clear();
+    droppedStartMs = Number.NEGATIVE_INFINITY;
   };
+  /**
+   * When the newest pending request dropped to bound memory began. Whether it
+   * ever finished is unknown, so a caller asking about that time is never told
+   * the page is quiet.
+   */
+  let droppedStartMs = Number.NEGATIVE_INFINITY;
   /** Ends a counted request and moves the quiet clock. No-op for one that never counted. */
   const settleHeld = (key: string, at: number): void => {
     const held = holding.get(key);
@@ -829,7 +836,10 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
           const twin = identity !== undefined && inFlight.has(identity);
           if (holding.size >= HOLDING_PRUNE_ABOVE) {
             for (const [heldKey, held] of holding)
-              if (startedAt - held.started >= IN_FLIGHT_HORIZON_MS) holding.delete(heldKey);
+              if (startedAt - held.started >= IN_FLIGHT_HORIZON_MS) {
+                holding.delete(heldKey);
+                droppedStartMs = Math.max(droppedStartMs, held.started);
+              }
           }
           holding.set(key, {
             started: startedAt,
@@ -969,14 +979,15 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
         const requestId = p?.requestId;
         if (typeof requestId !== "string" || requestId === "") return;
         const key = keyOf(source, requestId);
+        // Before the log is consulted: a request pushed out of it still holds.
+        settleHeld(key, now());
+        if (navigation?.key === key) navigation = undefined;
         // `loadingFailed` carries no URL; the span has one unless the request
         // itself was never seen.
         const span = ensureSpan(key, requestId, "", source);
         if (span === undefined) return;
         noteSpanSource(source);
         startedMs.delete(key);
-        settleHeld(key, now());
-        if (navigation?.key === key) navigation = undefined;
         span.failed = true;
         span.errorText = typeof p.errorText === "string" ? p.errorText : "unknown";
         span.outcome = "failed";
@@ -1058,6 +1069,7 @@ export function createNetworkRecorder(opts: NetworkRecorderOptions = {}): Networ
 
     quietMs(since) {
       const at = now();
+      if (since !== undefined && droppedStartMs >= since) return 0;
       for (const { started } of holding.values()) {
         if (since !== undefined) {
           if (started >= since) return 0;

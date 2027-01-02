@@ -3894,6 +3894,7 @@ function realExecute<A extends WebAction>(
               "Browser capture unavailable: resource invalidated after an abandoned operation",
           },
         ],
+        llm: [...spent],
       };
     }
     const { refs, downgrades, page, highlight, offered } = await collectEvidence(

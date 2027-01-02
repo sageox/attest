@@ -3858,6 +3858,24 @@ describe("web executor — waitFor gone condition", () => {
         5_000,
       );
 
+      it("aModelAnswerIsBilledEvenWhenTheClickAfterItTimesOut", async () => {
+        const counters = sessionCounters();
+        const driver = {
+          ...fakeDriver({ evaluate, interact: never, metrics: counters.read }),
+          choose: async () => {
+            counters.spend(ONE_ACT_COST);
+            return click();
+          },
+        };
+        const { exec } = await buildReal(driver as FakeDriver, {
+          act: { resolver: "compact" },
+          model: USAGE_MODEL,
+        });
+        const outcome = await exec.execute(act(200), ctx());
+        expect(outcome.status).toBe("timeout");
+        expect(outcome.llm).toMatchObject([{ promptTokens: 650, completionTokens: 55 }]);
+      }, 5_000);
+
       it("aModelThatOutlivesTheStepLeavesTheBrowserUsable: nothing is pending in it", async () => {
         const { exec, resource } = await guarded({ choose: never });
         expect((await exec.execute(act(200), ctx())).status).toBe("timeout");
