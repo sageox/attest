@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { copyFile, mkdir, rm, writeFile } from "node:fs/promises";
+import { copyFile, link, mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
 import { z } from "zod";
@@ -528,7 +528,37 @@ function adaptFrozenRunWithInstances(
   return { run, instances, admission };
 }
 
+/**
+ * Copies evidence into an export, writing each stored file once: refs that
+ * share an inode in the run share one in the export. Never linked to the run
+ * itself, so nothing that edits an export can change the run it came from.
+ */
+class EvidenceCopier {
+  private readonly copied = new Map<string, Promise<string>>();
+
+  async copy(source: string, destination: string): Promise<void> {
+    await mkdir(dirname(destination), { recursive: true });
+    const { dev, ino, nlink } = await stat(source, { bigint: true });
+    if (nlink < 2n) return copyFile(source, destination);
+    const key = `${dev}:${ino}`;
+    const earlier = this.copied.get(key);
+    if (earlier === undefined) {
+      const first = copyFile(source, destination).then(() => destination);
+      this.copied.set(key, first);
+      await first;
+      return;
+    }
+    try {
+      await link(await earlier, destination);
+    } catch {
+      // The first copy failed or the output filesystem has no hard links.
+      await copyFile(source, destination);
+    }
+  }
+}
+
 function safeCopySource(
+  copier: EvidenceCopier,
   source: string,
   root: string,
   destination: string,
@@ -538,9 +568,7 @@ function safeCopySource(
     const sourceReal = realpathSync(source);
     const rootReal = realpathSync(root);
     if (sourceReal !== rootReal && !sourceReal.startsWith(rootReal + sep)) return undefined;
-    return mkdir(dirname(destination), { recursive: true })
-      .then(() => copyFile(sourceReal, destination))
-      .catch(() => undefined);
+    return copier.copy(sourceReal, destination).catch(() => undefined);
   } catch {
     // Evidence is optional at publication time.
     return undefined;
@@ -631,11 +659,13 @@ export async function exportFrozenRun(opts: {
       .filter((name) => existsSync(join(runDir, name)))
       .map((name) => copyFile(join(runDir, name), join(directory, name))),
   );
+  const copier = new EvidenceCopier();
   await Promise.all(
     report.evidence.flatMap((scenario) =>
       scenario.refs
         .map((evidence) =>
           safeCopySource(
+            copier,
             join(
               runDir,
               "scenarios",

@@ -292,6 +292,7 @@ Each run streams its events to `<runsRoot>/<runId>/events.jsonl` as it goes: one
 - **`run-report.json` stays the durable record** ([ADR-007](../adr/007-the-runner-is-the-single-writer-of-an-event-journal.md)). Read the journal to follow a run, the report to judge one.
 - **A failed journal write stops journaling, not the run.** The file is then a prefix of the run, and the report says so with an `attest.runner.journal-write-failed` diagnostic.
 - **Event shapes carry no version.** They are read by the release that wrote them; for a stable contract, read the report.
+- **`envelope.diagnosticsShared: n`** in an `operation-finished` line means the envelope's diagnostics are the first `n` entries of that operation's `diagnostics`. They are written once because response bodies ride in them.
 
 ### In CI
 
@@ -367,6 +368,27 @@ Writes a run as a publication package: `run.json`, the static report and the run
 - **`--allow-incomplete`** exports a run that never wrote `run-report.json`, from its journal. Only use it once nothing is still writing to that run.
 - **Exit 0** when the package is written; **exit 2** with the reason otherwise.
 
+## `attest pack` and `attest unpack`
+
+Keep an old run without keeping its size. `pack` writes a finished run as one file; `unpack` restores the directory, ready for `report` and `export`.
+
+```bash
+npx --no-install attest pack run_… --remove
+npx --no-install attest unpack .attest/runs/run_….attestpack
+```
+
+| A real run's contents | Before | Packed | Smaller by |
+|---|---|---|---|
+| Mostly response bodies and logs | 57.2 MB | 0.42 MB | 137x |
+| Many near-identical screenshots | 94.7 MB | 2.09 MB | 45x |
+| Mostly screenshots of changing pages | 49.1 MB | 8.05 MB | 6x |
+
+- **How much it saves** depends on repetition: six real runs shrank 3 to 137 times.
+- **What comes back:** text byte for byte; a PNG with the same pixels and metadata, though its file bytes may differ. Export a run before packing it if something recorded its image hashes.
+- **`--remove`** deletes the run directory, and only after the pack has been read back and matches it. Without it, the run stays.
+- **Refused:** a run with no `run-report.json`, an existing target, and a damaged or truncated pack.
+- **Cost:** about 0.5 GB of memory, and seconds to a few minutes for a run of tens of megabytes. Nothing packs automatically.
+
 ## `attest baseline`
 
 ```bash
@@ -411,6 +433,8 @@ Attest copies evidence out of each session before teardown, so a backend that de
 ```text
 <runsRoot>/<runId>/scenarios/<scenarioInstanceId>/<persona>/<ref path>
 ```
+
+Identical files of 4 KB or more are stored once per run, as hard links, so several paths can share one file. Edit a copy, never the file in place. Copying a run with a tool that ignores hard links gives each path its own file again; `rsync -H` keeps them.
 
 An `EvidenceRef` in the run report resolves against that path. It is **per session**, so two personas in one scenario never overwrite each other.
 

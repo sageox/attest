@@ -42,78 +42,7 @@
             "startedAt": "2026-08-26T12:00:00.000Z",
             "durationMs": 0,
             "operations": [
-              {
-                "call": {
-                  "surface": "ops",
-                  "module": "orders",
-                  "verb": "submit"
-                },
-                "status": "failed",
-                "durationMs": 0,
-                "body": {
-                  "sku": "sku-1001"
-                },
-                "diagnostics": [
-                  {
-                    "severity": "error",
-                    "code": "attest.runtime.verb-threw",
-                    "message": "verb ops/orders/submit threw: fulfilment queue orders-main refused order sku-1001: the queue connection is gone",
-                    "detail": {
-                      "offender": "ops/orders/submit"
-                    }
-                  },
-                  {
-                    "severity": "error",
-                    "code": "attest.runner.step-failed",
-                    "message": "verb did not complete (status=failed): verb ops/orders/submit threw: fulfilment queue orders-main refused order sku-1001: the queue connection is gone"
-                  }
-                ],
-                "evidence": [],
-                "envelope": {
-                  "version": 1,
-                  "status": "failed",
-                  "data": null,
-                  "diagnostics": [
-                    {
-                      "severity": "error",
-                      "code": "attest.runtime.verb-threw",
-                      "message": "verb ops/orders/submit threw: fulfilment queue orders-main refused order sku-1001: the queue connection is gone",
-                      "detail": {
-                        "offender": "ops/orders/submit"
-                      }
-                    }
-                  ],
-                  "evidence": [],
-                  "llm": [],
-                  "subActions": [
-                    {
-                      "seq": 1,
-                      "executor": "fulfilment",
-                      "kind": "enqueue",
-                      "label": "fulfilment enqueue",
-                      "status": "failed",
-                      "durationMs": 0,
-                      "failureMessage": "fulfilment queue orders-main refused order sku-1001: the queue connection is gone",
-                      "cacheStatus": null,
-                      "llm": null,
-                      "evidence": []
-                    }
-                  ],
-                  "verbTitle": "Submit the order to fulfilment",
-                  "timing": {
-                    "startedAt": "2026-08-26T12:00:00.000Z",
-                    "durationMs": 0
-                  }
-                },
-                "checks": [
-                  {
-                    "check": "verb completed",
-                    "expr": null,
-                    "outcome": "failed",
-                    "actual": "failed"
-                  }
-                ]
-              }
+              {"call":{"surface":"ops","module":"orders","verb":"submit"},"status":"failed","durationMs":0,"body":{"sku":"sku-1001"},"diagnostics":[{"severity":"error","code":"attest.runtime.verb-threw","message":"verb ops/orders/submit threw: fulfilment queue orders-main refused order sku-1001: the queue connection is gone","detail":{"offender":"ops/orders/submit"}},{"severity":"error","code":"attest.runner.step-failed","message":"verb did not complete (status=failed): verb ops/orders/submit threw: fulfilment queue orders-main refused order sku-1001: the queue connection is gone"}],"evidence":[],"envelope":{"version":1,"status":"failed","data":null,"diagnostics":[{"severity":"error","code":"attest.runtime.verb-threw","message":"verb ops/orders/submit threw: fulfilment queue orders-main refused order sku-1001: the queue connection is gone","detail":{"offender":"ops/orders/submit"}}],"evidence":[],"llm":[],"subActions":[{"seq":1,"executor":"fulfilment","kind":"enqueue","label":"fulfilment enqueue","status":"failed","durationMs":0,"failureMessage":"fulfilment queue orders-main refused order sku-1001: the queue connection is gone","cacheStatus":null,"llm":null,"evidence":[]}],"verbTitle":"Submit the order to fulfilment","timing":{"startedAt":"2026-08-26T12:00:00.000Z","durationMs":0}},"checks":[{"check":"verb completed","expr":null,"outcome":"failed","actual":"failed"}]}
             ]
           }
         ],

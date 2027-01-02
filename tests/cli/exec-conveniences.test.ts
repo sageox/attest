@@ -783,7 +783,7 @@ describe.concurrent("usage", () => {
     [["export", "--out", "x"], "export needs the run to export"],
     [["compile", "--rerun", "run_x"], "--rerun is an exec option"],
     [["report", "--json"], "--json is an exec option"],
-    [["exec", "--out", "x"], "--out is an export option"],
+    [["exec", "--out", "x"], "--out is an export, pack and unpack option"],
   ])("%j is a usage error", async (argv, message) => {
     const result = await runCli(templateRoot, argv);
     expect(result.status).toBe(1);

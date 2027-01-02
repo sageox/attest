@@ -3,11 +3,13 @@
 
 import {
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -151,5 +153,22 @@ describe("exporting a journey (one persona on two devices)", () => {
     writeFileSync(reportPath, JSON.stringify(report, null, 2));
     const { run } = await exportOf(runDir);
     expect(plainOutcomes(run).map((o) => o.instance.device)).toEqual([undefined]);
+  });
+});
+
+describe("exporting evidence the run stored once", () => {
+  it("storesSharedEvidenceOnceInTheExportAndNeverLinksItToTheRun", async () => {
+    const runDir = journeyRun(false);
+    const desktop = join("scenarios", PLAIN, "violet@desktop", "web/001-goto.png");
+    const phone = join("scenarios", PLAIN, "violet@phone", "web/002-act.png");
+    rmSync(join(runDir, phone));
+    linkSync(join(runDir, desktop), join(runDir, phone));
+    const { outDir } = await exportOf(runDir);
+
+    const inode = (root: string, path: string) => statSync(join(root, path)).ino;
+    expect(inode(outDir, phone)).toBe(inode(outDir, desktop));
+    // an edit to the export must not reach the run it came from
+    expect(inode(outDir, desktop)).not.toBe(inode(runDir, desktop));
+    expect(readFileSync(join(outDir, phone))).toEqual(readFileSync(join(runDir, desktop)));
   });
 });

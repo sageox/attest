@@ -5,6 +5,7 @@
 import { join } from "node:path";
 
 import type { CorpusSnapshot } from "../contracts/corpus-snapshot.js";
+import { serializeRecordJson } from "./record-json.js";
 import { assertRunIdSegment } from "./run-dir.js";
 import { writeRunFileAtomic } from "./run-file.js";
 
@@ -15,8 +16,11 @@ export function corpusSnapshotPath(runsRoot: string, runId: string): string {
   return join(runsRoot, assertRunIdSegment(runId), CORPUS_SNAPSHOT_FILENAME);
 }
 
+// Opens features and their `scenarios`, so each scenario is one line.
+const SNAPSHOT_OUTLINE_DEPTH = 4;
+
 export function serializeCorpusSnapshot(snapshot: CorpusSnapshot): string {
-  return `${JSON.stringify(snapshot, null, 2)}\n`;
+  return serializeRecordJson(snapshot, SNAPSHOT_OUTLINE_DEPTH);
 }
 
 export function writeCorpusSnapshotFile(

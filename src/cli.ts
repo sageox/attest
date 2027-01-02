@@ -10,8 +10,10 @@ import {
   compileCommand,
   execCommand,
   exportCommand,
+  packCommand,
   pruneCommand,
   reportCommand,
+  unpackCommand,
   verifyCommand,
 } from "./cli/commands.js";
 import { initCommand } from "./cli/init.js";
@@ -42,6 +44,8 @@ Usage:
               [--suite <name>] [--rerun <run>] [--export <dir>] [--json]
   attest report [run]
   attest export <run> --out <dir>
+  attest pack <run> [--out <file>] [--remove]
+  attest unpack <file> [--out <dir>]
   attest baseline [run]
 
 Commands:
@@ -69,6 +73,10 @@ Commands:
             partial report.
   export    Write <run> (a run directory or a run id) as a publication
             package under --out <dir>, which must be empty or absent.
+  pack      Write finished <run> as one small <run>.attestpack file, for runs you
+            keep but rarely open. Text comes back byte for byte, a PNG with the
+            same pixels. Needs about 0.5 GB of memory.
+  unpack    Restore a packed run directory beside <file>, or under --out <dir>.
   baseline  Record the uncovered controls of [run] (default: the newest) in
             <acceptanceRoot>/uncovered-controls.baseline.json, so a device
             gate that has known gaps can fail only on new ones. Refuses a run
@@ -116,6 +124,10 @@ Options:
                       every other line goes to stderr.
   --quiet             exec: no per-scenario progress lines.
   --out <dir>         export: where the package goes (empty or absent).
+                      pack: the file to write. unpack: the directory to
+                      restore the run under.
+  --remove            pack: delete the run directory once the pack has been
+                      read back and matches it.
   --allow-incomplete  export: export a run that never wrote run-report.json.
   --dry-run           exec: simulate web scenarios instead of driving the real
                       browser (deterministic outcomes, no model, no network).
@@ -159,6 +171,8 @@ const KNOWN_COMMANDS = new Set([
   "exec",
   "report",
   "export",
+  "pack",
+  "unpack",
   "prune",
   "baseline",
 ]);
@@ -168,6 +182,8 @@ const POSITIONAL_OPERANDS: Record<string, number> = {
   init: 1,
   report: 1,
   export: 1,
+  pack: 1,
+  unpack: 1,
   baseline: 1,
   exec: Number.POSITIVE_INFINITY,
 };
@@ -204,6 +220,8 @@ const COMMAND_OPTIONS: Record<string, ReadonlySet<string>> = {
   ]),
   report: new Set(["app", "runs-root", "open", "no-html"]),
   export: new Set(["app", "runs-root", "out", "allow-incomplete"]),
+  pack: new Set(["app", "runs-root", "out", "remove"]),
+  unpack: new Set(["out"]),
   prune: new Set(["app"]),
   baseline: new Set(["app", "runs-root"]),
 };
@@ -279,6 +297,7 @@ export async function main(argv: string[]): Promise<number> {
     json?: boolean;
     quiet?: boolean;
     out?: string;
+    remove?: boolean;
     "allow-incomplete"?: boolean;
     version?: boolean;
     help?: boolean;
@@ -313,6 +332,7 @@ export async function main(argv: string[]): Promise<number> {
         json: { type: "boolean" },
         quiet: { type: "boolean" },
         out: { type: "string" },
+        remove: { type: "boolean" },
         "allow-incomplete": { type: "boolean" },
         version: { type: "boolean", short: "v" },
         help: { type: "boolean", short: "h" },
@@ -426,6 +446,12 @@ export async function main(argv: string[]): Promise<number> {
     );
     return EXIT.USAGE;
   }
+  if ((command === "pack" || command === "unpack") && positionals[1] === undefined) {
+    writeErr(
+      `attest: ${command} needs ${command === "pack" ? "the run to pack" : "the file to unpack"}\nRun 'attest --help' for usage.\n`,
+    );
+    return EXIT.USAGE;
+  }
   // Digits only: coercing `--serve-port 80x0` to 80 would bind a port nobody
   // asked for.
   let servePort: number | undefined;
@@ -462,8 +488,7 @@ export async function main(argv: string[]): Promise<number> {
     ...(values.open === true ? { open: true } : {}),
     ...(values.report === true ? { report: true } : {}),
     ...(values["no-html"] === true ? { html: false } : {}),
-    ...((command === "report" || command === "export" || command === "baseline") &&
-    positionals[1] !== undefined
+    ...(command !== "exec" && command !== "init" && positionals[1] !== undefined
       ? { run: positionals[1] }
       : {}),
     ...(values.suite !== undefined ? { suite: values.suite } : {}),
@@ -473,6 +498,7 @@ export async function main(argv: string[]): Promise<number> {
     ...(values.json === true ? { json: true } : {}),
     ...(values.quiet === true ? { quiet: true } : {}),
     ...(values.out !== undefined ? { out: values.out } : {}),
+    ...(values.remove === true ? { remove: true } : {}),
     ...(values["allow-incomplete"] === true ? { allowIncomplete: true } : {}),
     // Passed through verbatim; exec resolves the scopes against cwd.
     ...(command === "exec" && positionals.length > 1 ? { scopes: positionals.slice(1) } : {}),
@@ -496,6 +522,10 @@ export async function main(argv: string[]): Promise<number> {
       return reportCommand(opts);
     case "export":
       return exportCommand(opts);
+    case "pack":
+      return packCommand(opts);
+    case "unpack":
+      return unpackCommand(opts);
     case "prune":
       return pruneCommand(opts);
     case "baseline":

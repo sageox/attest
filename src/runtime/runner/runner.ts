@@ -1,3 +1,4 @@
+import { join } from "node:path";
 /**
  * The plan runner (ADR-007). Its only output is `emit(event)`: the
  * {@link RunReport} is the reducer's fold of that stream, and the journal
@@ -66,6 +67,8 @@ import {
   substituteAssertionExpr,
   substituteBody,
 } from "./assertion-eval.js";
+import { compactScreenshots } from "./evidence-compact.js";
+import { EvidenceDedupe } from "./evidence-dedupe.js";
 import { type PullScenarioEvidenceResult, pullScenarioEvidence } from "./evidence-sink.js";
 
 /** Wall-clock source in epoch milliseconds. Injectable for deterministic tests. */
@@ -439,6 +442,7 @@ export async function runPlans(
       const cap = orch.sessionPool().stats().cap;
       const active = new Set<Promise<void>>();
       let reserved = 0;
+      const evidenceDedupe = new EvidenceDedupe();
       for (const [instanceId, groupPlans] of groups) {
         // An oversized gang reserves nothing, so the pool's too_large fast
         // failure cannot block valid followers.
@@ -452,6 +456,7 @@ export async function runPlans(
           runId: run.runId,
           baseUrl: opts.baseUrl,
           runsRoot: opts.runsRoot,
+          evidenceDedupe,
           env: opts.env,
           secretNames: opts.secretNames,
           allowHosts: opts.allowHosts,
@@ -543,6 +548,9 @@ export async function runPlans(
     // fail here rather than produce a malformed document.
     const report = buildRunReport(foldRunEvents(emitter.events));
 
+    // Before the report: once it exists, nothing in the run directory changes.
+    if (opts.runsRoot !== undefined) await compactScreenshots(join(opts.runsRoot, run.runId));
+
     // The report's presence is the run's finality marker (ADR-007), so it is
     // written atomically.
     if (opts.runsRoot !== undefined) writeRunReportFile(opts.runsRoot, report);
@@ -584,6 +592,8 @@ interface ScenarioContext {
   baseUrl: string;
   /** Absent means no per-scenario artifact pull. */
   runsRoot?: string;
+  /** One per run: scenarios that captured the same image share its file. */
+  evidenceDedupe: EvidenceDedupe;
   env?: Record<string, string>;
   secretNames?: readonly string[];
   allowHosts?: readonly string[];
@@ -934,6 +944,7 @@ async function pullEvidence(
   const result = await pullScenarioEvidence({
     source: ctx.orch,
     runsRoot: ctx.runsRoot,
+    dedupe: ctx.evidenceDedupe,
     runId: ctx.runId,
     scenarioInstanceId: ctx.instanceId,
     sessions: sidByPersona,
