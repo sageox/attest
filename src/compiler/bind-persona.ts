@@ -46,7 +46,7 @@ export function loadPersonaKeysFromFile(personasPath: string): Set<string> {
       `could not read persona corpus at ${personasPath}: ${(err as Error).message}`,
     );
   }
-  const lines = raw.split("\n");
+  const lines = raw.split(/\r?\n/);
   if (lines[0] !== "---") {
     throw new PersonaBindError(`${personasPath} must open with a "---" frontmatter fence`);
   }

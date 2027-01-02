@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A project checked out on Windows compiles.** `personas.md` with Windows line endings was refused with
+  `must open with a "---" frontmatter fence`.
+
 ## [0.5.3] - 2027-01-01
 
 ### Added
