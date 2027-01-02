@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { type Server, createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { ATTEST_BASE_REVISION } from "../../../src/backends/shuru/base-image.js";
@@ -520,5 +520,59 @@ describe("an idle VM does not outlive its time limit", () => {
     expect(pool.idleCount()).toBe(0);
     expect(vm.killed).toBe(true);
     expect(vm.released).toBe(true);
+  });
+});
+
+describe("a VM that is stopping still counts against the VM limit", () => {
+  /** Ignores the kill until told to exit, as a loaded host makes a real VM do. */
+  function slowVm() {
+    const vm = fakeWarmVm();
+    const child = vm.child as unknown as EventEmitter & { exitCode: number | null };
+    (child as unknown as { kill: () => boolean }).kill = () => true;
+    return Object.assign(vm, {
+      exit: () => {
+        child.exitCode = 0;
+        child.emit("exit", 0, null);
+      },
+    });
+  }
+  const until = async (done: () => boolean) => {
+    for (let i = 0; i < 200 && !done(); i++) await new Promise((r) => setTimeout(r, 10));
+  };
+
+  it("holdsAFreshBootUntilAnIdleVmThatTimedOutIsReallyGone", async () => {
+    const pool = new WarmVmPool(20);
+    const first = pool.admit();
+    const vm = slowVm();
+    pool.park("key", vm);
+    first();
+    await until(() => pool.idleCount() === 0);
+
+    pool.admit();
+    let booted = false;
+    const boot = pool.makeRoomForBoot().then(() => {
+      booted = true;
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(booted).toBe(false);
+    vm.exit();
+    await boot;
+    expect(vm.released).toBe(true);
+  });
+
+  it("refusesToBootBesideAVmThatCannotBeKilled", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const pool = new WarmVmPool();
+      pool.admit();
+      const outcome = pool.discard(slowVm()).then(
+        () => "booted",
+        (err: Error) => err.message,
+      );
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await outcome).toMatch(/could not be killed/);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

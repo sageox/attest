@@ -218,6 +218,12 @@ export class SessionReuseVerdict<V extends WarmVm = WarmVm> {
  */
 export const DEFAULT_IDLE_LIMIT_MS = 2 * 60 * 1000;
 
+function unkillable(): Error {
+  return new Error(
+    "a reused microVM could not be killed, so a fresh one is not booted beside it; run `attest prune` once nothing is running",
+  );
+}
+
 /**
  * Idle VMs by {@link reuseKeyFor}. One per provider, so two configs never
  * share a VM.
@@ -230,6 +236,8 @@ export const DEFAULT_IDLE_LIMIT_MS = 2 * 60 * 1000;
  */
 export class WarmVmPool<V extends WarmVm = WarmVm> {
   private readonly idle = new Map<string, { vm: V; expiry: NodeJS.Timeout }[]>();
+  /** VMs told to stop and not yet seen gone. They still hold their memory. */
+  private readonly stopping = new Map<V, Promise<boolean>>();
   private drainArmed = false;
   /** Sessions between `admit` and their release: provisioning, running or tearing down. */
   private live = 0;
@@ -262,27 +270,40 @@ export class WarmVmPool<V extends WarmVm = WarmVm> {
     };
   }
 
+  /** Ends a VM that left the idle set. It counts against the limit until it is gone. */
+  private stop(vm: V, graceful: boolean): Promise<boolean> {
+    const gone = reapVm(vm, graceful).then((dead) => {
+      if (dead) this.stopping.delete(vm);
+      return dead;
+    });
+    this.stopping.set(vm, gone);
+    return gone;
+  }
+
+  /** Kills a VM that must not be used again; throws when it will not die. */
+  async discard(vm: V): Promise<void> {
+    if (!(await this.stop(vm, false))) throw unkillable();
+  }
+
   /**
-   * Call before booting a fresh VM for an admitted session. Evicts idle VMs
-   * until this boot keeps idle plus live within the high-water mark, and
-   * throws rather than boot beside a VM that would not die.
+   * Call before booting a fresh VM for an admitted session. Waits for stopping
+   * VMs and evicts idle ones until this boot keeps every VM within the
+   * high-water mark, and throws rather than boot beside one that would not die.
    */
   async makeRoomForBoot(): Promise<void> {
-    while (this.idleCount() + this.live > this.liveHighWater) {
-      const evicted = this.takeAny();
-      if (evicted === undefined) return;
-      if (!(await reapVm(evicted, true))) {
-        throw new Error(
-          "an idle reused microVM could not be killed, so a fresh one is not booted beside it; run `attest prune` once nothing is running",
-        );
-      }
+    while (this.idleCount() + this.stopping.size + this.live > this.liveHighWater) {
+      const [stopping] = this.stopping.values();
+      const evicted = stopping === undefined ? this.takeAny() : undefined;
+      const gone = stopping ?? (evicted === undefined ? undefined : this.stop(evicted, true));
+      if (gone === undefined) return;
+      if (!(await gone)) throw unkillable();
     }
   }
 
   park(key: string, vm: V): void {
     const expiry = setTimeout(() => {
       // Still idle after the limit: give the memory back.
-      if (this.remove(key, vm)) void reapVm(vm, true);
+      if (this.remove(key, vm)) void this.stop(vm, true);
     }, this.idleLimitMs);
     // Neither the timer nor the idle VM may hold the process open: the CLI
     // exits by letting the event loop drain, and `beforeExit` then shuts the
@@ -331,7 +352,8 @@ export class WarmVmPool<V extends WarmVm = WarmVm> {
   async drain(): Promise<void> {
     const vms: V[] = [];
     for (let vm = this.takeAny(); vm !== undefined; vm = this.takeAny()) vms.push(vm);
-    await Promise.all(vms.map((vm) => reapVm(vm, true)));
+    for (const vm of vms) void this.stop(vm, true);
+    await Promise.all(this.stopping.values());
   }
 
   /**
@@ -376,7 +398,7 @@ export class WarmVmPool<V extends WarmVm = WarmVm> {
       } catch {
         // Refused (the guest saw a secret), failed its reset, or died: never
         // handed another session.
-        await reapVm(vm, false);
+        await this.discard(vm);
       }
     }
     return undefined;

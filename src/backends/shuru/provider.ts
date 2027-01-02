@@ -77,13 +77,7 @@ import {
   stagingBaseFor,
 } from "./staging.js";
 import { DaemonResponseLimitError, DaemonTransport, MAX_ARTIFACT_BYTES } from "./transport.js";
-import {
-  type SessionReuseVerdict,
-  type WarmVm,
-  WarmVmPool,
-  reapVm,
-  reuseKeyFor,
-} from "./vm-reuse.js";
+import { type SessionReuseVerdict, type WarmVm, WarmVmPool, reuseKeyFor } from "./vm-reuse.js";
 import {
   isWireContractError,
   parseArtifactsResponse,
@@ -1504,7 +1498,7 @@ async function rearmedSession(
     };
   } catch {
     // An unfit VM is killed here, and gone before the caller boots a fresh one.
-    await reapVm(vm, false);
+    await warm.discard(vm);
     return undefined;
   }
 }
