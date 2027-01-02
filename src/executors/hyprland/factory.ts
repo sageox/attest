@@ -933,8 +933,12 @@ export function createHyprlandExecutorWith(
     return monitor.name;
   };
 
+  // `-l 1` is the fastest PNG compression. At grim's default of 6, compressing one
+  // 1920x1080 frame took a 4-CPU VM about 880 ms and capturing it about 60; at 1
+  // the whole call takes about 195 ms, for the same pixels in a file 20% larger.
+  // A wait for a still screen needs several frames, so this decides if it can end.
   const grab = async (call: Call, output: string, capMs?: number): Promise<Buffer> =>
-    (await ok(call, "grim", ["-o", output, "-"], capMs)).stdout;
+    (await ok(call, "grim", ["-l", "1", "-o", output, "-"], capMs)).stdout;
 
   /** Writes one piece of evidence; false when it was not kept. Never fails the step. */
   const keep = async (

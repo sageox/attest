@@ -1,4 +1,4 @@
-# @sageox/attest (308)
+# @sageox/attest (309)
 type  ActionConstructor
 type  ActionConstructors
 type  AliasCorpus
@@ -187,6 +187,7 @@ type  RestCallRaw
 type  RouteSegment
 type  RouteSource
 value RUN_REPORT_VERSION
+type  RunLabels
 type  RunPlanV1
 type  RunReport
 type  RunSpecV2

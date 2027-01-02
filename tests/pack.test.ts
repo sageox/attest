@@ -85,6 +85,8 @@ const EXPECTED_PATHS = [
   "dist/publication/export.d.ts",
   "dist/publication/frozen-record.js",
   "dist/publication/frozen-record.d.ts",
+  "dist/publication/labels.js",
+  "dist/publication/labels.d.ts",
   "dist/publication/admission.js",
   "dist/publication/admission.d.ts",
   "dist/publication/screens/png.js",

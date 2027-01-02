@@ -69,6 +69,7 @@ import type {
   WarmupPlan,
 } from "../index.js";
 import {
+  type RunLabels,
   capturePublicationCorpusKey,
   captureRunAdmission,
   exportFrozenRun,
@@ -201,6 +202,8 @@ export interface CommandOptions {
   exportDir?: string;
   /** export `--out <dir>`: where the export is written. Must be empty or absent. */
   out?: string;
+  /** exec, export `--run-title`, `--run-tag`, `--run-device`, `--run-device-name`. */
+  runLabels?: RunLabels;
   /** export `--allow-incomplete`: export a run that never wrote its report. */
   allowIncomplete?: boolean;
   /**
@@ -979,6 +982,7 @@ export async function execCommand(cliOpts: CommandOptions): Promise<number> {
               featuresDir: tree.compiler.featuresDir,
             }),
             firstParentReferences: config.publication?.firstParentReferences,
+            ...(opts.runLabels === undefined ? {} : { labels: opts.runLabels }),
           });
           writeCorpusSnapshotFile(
             runsRoot,
@@ -1262,6 +1266,7 @@ export async function exportCommand(opts: CommandOptions): Promise<number> {
       runDir,
       outDir: resolve(opts.cwd, opts.out),
       ...(opts.allowIncomplete === true ? { allowIncomplete: true } : {}),
+      ...(opts.runLabels === undefined ? {} : { labels: opts.runLabels }),
     });
   } catch (err) {
     opts.stderr(`attest export: ${(err as Error).message}\n`);
