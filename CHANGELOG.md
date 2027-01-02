@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.4] - 2027-01-01
+
 ### Changed
 
 - **Scenarios reuse microVMs by default.** On the Shuru backend, a scenario that passes and never held a secret leaves its microVM to a later scenario with the same setup. Each scenario still gets its own daemon process and browser, and the guest is reset in between. Files written outside `/tmp`, the home directory and the artifacts directory, and kernel state such as the clock, can carry over. Set `sessionReuse: "off"` on the Shuru adapter for a fresh microVM every time, as before.
@@ -258,6 +260,7 @@ Initial public release of Attest (`@sageox/attest`).
 - **Exports for other tools**: `exportFrozenRun` freezes a run directory with `run.json` and `screens.json`.
 - **Platforms**: Node.js 22.15 or newer, on Apple Silicon macOS or ARM64 Linux with `/dev/kvm`.
 
+[0.5.4]: https://github.com/sageox/attest/releases/tag/v0.5.4
 [0.5.3]: https://github.com/sageox/attest/releases/tag/v0.5.3
 [0.5.2]: https://github.com/sageox/attest/releases/tag/v0.5.2
 [0.5.1]: https://github.com/sageox/attest/releases/tag/v0.5.1
