@@ -29,6 +29,8 @@ Each lives in its own repository and is built from source for now: none is on np
 | Package | What it drives | Needs |
 |---|---|---|
 | [`attest-exec-ios-simulator`](https://github.com/sageox/attest-exec-ios-simulator) | An app on an iOS Simulator: launch, tap, type, swipe, wait, with a screenshot per action | A Mac with Xcode and [AXe](https://github.com/cameroncooke/AXe) |
+| [`attest-exec-android`](https://github.com/sageox/attest-exec-android) | An app on an Android emulator: launch, tap, type, swipe, wait, with a screenshot per action. Never touches a physical phone | The Android SDK with a virtual device |
+| [`attest-exec-windows`](https://github.com/sageox/attest-exec-windows) | A Windows desktop through UI Automation: launch, click, type, wait, with a screenshot per step. Experimental | A Windows machine you can throw away, signed in and unlocked, with [winapp](https://github.com/microsoft/winappcli) |
 | [`attest-exec-physical-iphone`](https://github.com/sageox/attest-exec-physical-iphone) | A real iPhone or iPad. Early: not proven end to end from a session VM, and reports carry no screenshots yet | A Mac with [iphone-control](https://github.com/Derrors/iphone-control) |
 
 ## Community executors
